@@ -19,7 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import { useLanguage } from '../../context/LanguageContext';
-import { CalendarEventItem } from '../../types/spaces';
+import { CalendarEventItem, CollabSpace } from '../../types/spaces';
 import {
   AnniversaryOccurrence,
   computeAnniversaryDDay,
@@ -28,6 +28,7 @@ import {
 import { ExpandedEventInstance, formatShortDate } from '../../utils/calendarUtils';
 import { CompactShiftBadge } from '../../utils/shiftDisplay';
 import { TranslateButton } from '../common/TranslateButton';
+import { SpaceOriginBadge } from '../spaces/SpaceOriginBadge';
 import { useContentTranslation } from '../../hooks/useContentTranslation';
 import { useModalBackHandler } from '../../utils/modalHistory';
 
@@ -40,6 +41,8 @@ interface MobileDayBottomSheetProps {
   dayEvents: ExpandedEventInstance[];
   dayAnniversaries: AnniversaryOccurrence[];
   dayShiftBadge?: CompactShiftBadge | null;
+  spacesById?: Map<number, CollabSpace>;
+  showSpaceBadge?: boolean;
   onOpenEventDetail: (eventId: number) => void;
   onOpenAnniversaryDetail: (occ: AnniversaryOccurrence) => void;
   onOpenNewEvent: (ymd: string) => void;
@@ -66,6 +69,8 @@ export const MobileDayBottomSheet: React.FC<MobileDayBottomSheetProps> = ({
   dayEvents,
   dayAnniversaries,
   dayShiftBadge,
+  spacesById,
+  showSpaceBadge = false,
   onOpenEventDetail,
   onOpenAnniversaryDetail,
   onOpenNewEvent,
@@ -450,6 +455,7 @@ export const MobileDayBottomSheet: React.FC<MobileDayBottomSheetProps> = ({
                   </span>
                   <div className="min-w-0 flex-1 space-y-1.5">
                     <div className="flex flex-wrap items-center gap-1.5">
+                      {showSpaceBadge && <SpaceOriginBadge space={spacesById?.get(ann.space_id)} />}
                       {dday && (
                         <span
                           className={`px-1.5 py-0.5 rounded-full text-[10px] font-extrabold shrink-0 ${
@@ -664,7 +670,8 @@ export const MobileDayBottomSheet: React.FC<MobileDayBottomSheetProps> = ({
                     />
                     <div className="min-w-0 flex-1 space-y-1.5">
                       <div className="flex items-center justify-between gap-2">
-                        <div className="text-sm font-bold text-charcoal-900 truncate flex items-center gap-1.5">
+                        <div className="text-sm font-bold text-charcoal-900 truncate flex items-center gap-1.5 min-w-0">
+                          {showSpaceBadge && <SpaceOriginBadge space={spacesById?.get(ev.space_id)} />}
                           {isProposed && (
                             <span className="px-1.5 py-0.5 rounded bg-amber-200 text-amber-950 text-[10px] font-bold shrink-0">
                               {L('제안', '提案', 'Proposed')}

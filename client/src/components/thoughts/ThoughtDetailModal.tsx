@@ -34,18 +34,20 @@ import { formatJstTime, getJstDateKey } from '../../utils/dateTime';
 import { Modal } from '../common/Modal';
 import { Button } from '../common/Button';
 import { TranslateButton } from '../common/TranslateButton';
+import { SpaceOriginBadge } from '../spaces/SpaceOriginBadge';
 import { useContentTranslation } from '../../hooks/useContentTranslation';
 
 interface ThoughtDetailModalProps {
   isOpen: boolean;
   onClose: () => void;
-  space: CollabSpace;
+  space: CollabSpace | null;
+  showSpaceBadge?: boolean;
   thoughtId: number | null;
   initialEditMode?: boolean;
   realtimeTick: number;
   onOpenProposeDate: (thought: SharedThought) => void;
   onOpenSendToMindmap: (thought: SharedThought) => void;
-  onJumpToCalendarEvent: (eventId: number, startDate: string) => void;
+  onJumpToCalendarEvent: (eventId: number, startDate: string, spaceId?: number) => void;
   onJumpToMindmapProject: (projectId: number) => void;
   onMutated: () => void;
 }
@@ -54,6 +56,7 @@ export const ThoughtDetailModal: React.FC<ThoughtDetailModalProps> = ({
   isOpen,
   onClose,
   space,
+  showSpaceBadge = false,
   thoughtId,
   initialEditMode = false,
   realtimeTick,
@@ -90,7 +93,7 @@ export const ThoughtDetailModal: React.FC<ThoughtDetailModalProps> = ({
   const [mergedPreview, setMergedPreview] = useState('');
 
   const fetchDetail = useCallback(async (autoOpenEdit = false) => {
-    if (!thoughtId) return;
+    if (!thoughtId || !space) return;
     try {
       const res = await api.get<{
         thought: SharedThought;
@@ -110,7 +113,7 @@ export const ThoughtDetailModal: React.FC<ThoughtDetailModalProps> = ({
     } catch {
       // ignore if deleted
     }
-  }, [space.id, thoughtId]);
+  }, [space?.id, thoughtId]);
 
   useEffect(() => {
     if (!isOpen || !thoughtId) return;
@@ -138,7 +141,7 @@ export const ThoughtDetailModal: React.FC<ThoughtDetailModalProps> = ({
 
   const handleSaveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!thought || !editContent.trim()) return;
+    if (!space || !thought || !editContent.trim()) return;
     const tags = editTagsText
       .split(/[,\s]+/)
       .map((s) => s.replace(/^#/, '').trim())
@@ -155,7 +158,7 @@ export const ThoughtDetailModal: React.FC<ThoughtDetailModalProps> = ({
   };
 
   const handleToggleImportant = async (nextImportant: boolean) => {
-    if (!thought) return;
+    if (!space || !thought) return;
     await api.patch(`/spaces/${space.id}/thoughts/${thought.id}`, {
       is_important: nextImportant,
     });
@@ -164,7 +167,7 @@ export const ThoughtDetailModal: React.FC<ThoughtDetailModalProps> = ({
   };
 
   const handleTogglePin = async () => {
-    if (!thought) return;
+    if (!space || !thought) return;
     await api.patch(`/spaces/${space.id}/thoughts/${thought.id}`, {
       is_pinned: !thought.is_pinned,
     });
@@ -173,7 +176,7 @@ export const ThoughtDetailModal: React.FC<ThoughtDetailModalProps> = ({
   };
 
   const handleDelete = async () => {
-    if (!thought) return;
+    if (!space || !thought) return;
     const ok = window.confirm(
       L('이 생각 카드를 삭제할까요?', 'このアイデアを削除しますか？', 'Delete this thought?')
     );
@@ -184,7 +187,7 @@ export const ThoughtDetailModal: React.FC<ThoughtDetailModalProps> = ({
   };
 
   const handleReact = async (stance: ThoughtStance) => {
-    if (!thought) return;
+    if (!space || !thought) return;
     await api.post(`/spaces/${space.id}/thoughts/${thought.id}/react`, { stance });
     await fetchDetail();
     onMutated();
@@ -192,7 +195,7 @@ export const ThoughtDetailModal: React.FC<ThoughtDetailModalProps> = ({
 
   const handleSubmitComment = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!thought || !commentInput.trim() || submitting) return;
+    if (!space || !thought || !commentInput.trim() || submitting) return;
     try {
       setSubmitting(true);
       await api.post(`/spaces/${space.id}/thoughts/${thought.id}/comments`, {
@@ -219,7 +222,7 @@ export const ThoughtDetailModal: React.FC<ThoughtDetailModalProps> = ({
   };
 
   const confirmMergeProposal = async () => {
-    if (!thought || !mergingComment) return;
+    if (!space || !thought || !mergingComment) return;
     await api.post(`/spaces/${space.id}/thoughts/${thought.id}/comments/${mergingComment.id}/apply`, {
       mergedContent: mergedPreview.trim(),
     });
@@ -230,12 +233,14 @@ export const ThoughtDetailModal: React.FC<ThoughtDetailModalProps> = ({
   };
 
   const handleVoteEvent = async (eventId: number, vote: 'AVAILABLE' | 'UNAVAILABLE') => {
+    if (!space) return;
     await api.post(`/spaces/${space.id}/events/${eventId}/vote`, { vote });
     await fetchDetail();
     onMutated();
   };
 
   const handleConfirmEvent = async (eventId: number, hasOtherProposals: boolean) => {
+    if (!space) return;
     await api.post(`/spaces/${space.id}/events/${eventId}/confirm`, {
       cancelOtherProposals: hasOtherProposals,
     });
@@ -294,7 +299,8 @@ export const ThoughtDetailModal: React.FC<ThoughtDetailModalProps> = ({
       size="4xl"
       title={
         thought ? (
-          <div className="flex items-center gap-2 min-w-0">
+          <div className="flex items-center gap-2 min-w-0 flex-wrap">
+            {showSpaceBadge && <SpaceOriginBadge space={space} size="sm" />}
             {thought.is_important ? (
               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border bg-rose-100 text-rose-900 border-rose-300 shrink-0">
                 <AlertCircle className="w-2.5 h-2.5 text-rose-600 shrink-0" />
@@ -658,7 +664,7 @@ export const ThoughtDetailModal: React.FC<ThoughtDetailModalProps> = ({
                           type="button"
                           onClick={() => {
                             onClose();
-                            onJumpToCalendarEvent(ev.id, ev.start_date);
+                            onJumpToCalendarEvent(ev.id, ev.start_date, ev.space_id);
                           }}
                           className="inline-flex items-center gap-1 text-[11px] font-bold text-forest-800 hover:underline shrink-0"
                         >

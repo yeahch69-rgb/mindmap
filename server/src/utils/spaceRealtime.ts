@@ -49,6 +49,57 @@ export function subscribeSpaceStream(spaceId: number, userId: number, res: Respo
   return cleanup;
 }
 
+export function subscribeUserSpacesStream(
+  spaceIds: number[],
+  userId: number,
+  res: Response
+): () => void {
+  const uniqueIds = Array.from(new Set(spaceIds.filter((id) => Number.isInteger(id) && id > 0)));
+  const clients: SseClient[] = [];
+
+  for (const spaceId of uniqueIds) {
+    const client: SseClient = {
+      id: `${Date.now()}-${spaceId}-${Math.random().toString(36).slice(2)}`,
+      userId,
+      spaceId,
+      res,
+    };
+    let set = clientsBySpace.get(spaceId);
+    if (!set) {
+      set = new Set();
+      clientsBySpace.set(spaceId, set);
+    }
+    set.add(client);
+    clients.push(client);
+  }
+
+  const heartbeat = setInterval(() => {
+    try {
+      res.write(`: ping\n\n`);
+    } catch {
+      cleanup();
+    }
+  }, 25_000);
+
+  let cleaned = false;
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    clearInterval(heartbeat);
+    for (const client of clients) {
+      const group = clientsBySpace.get(client.spaceId);
+      if (group) {
+        group.delete(client);
+        if (group.size === 0) {
+          clientsBySpace.delete(client.spaceId);
+        }
+      }
+    }
+  };
+
+  return cleanup;
+}
+
 export function broadcastSpaceUpdate(
   spaceId: number,
   eventType: string,

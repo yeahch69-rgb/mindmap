@@ -15,10 +15,11 @@ import { ActivityFeedModal } from './components/spaces/ActivityFeedModal';
 import { SharedCalendarPage } from './components/calendar/SharedCalendarPage';
 import { SharedThoughtsPage } from './components/thoughts/SharedThoughtsPage';
 import { ProjectJournal } from './pages/ProjectJournal';
-import { CollabSpace, MainNavTab, MyPendingJoinRequest } from './types/spaces';
+import { CollabSpace, MainNavTab, MyPendingJoinRequest, SpaceSelection } from './types/spaces';
 
 const ACTIVE_TAB_KEY = 'pj_active_tab';
 const ACTIVE_SPACE_KEY = 'pj_active_space_id';
+const LAST_INDIVIDUAL_SPACE_KEY = 'pj_last_individual_space_id';
 const SIDEBAR_COLLAPSED_KEY = 'pj_sidebar_collapsed';
 
 const AppShell: React.FC = () => {
@@ -75,12 +76,23 @@ const AppShell: React.FC = () => {
 
   const [spaces, setSpaces] = useState<CollabSpace[]>([]);
   const [myPendingJoinRequests, setMyPendingJoinRequests] = useState<MyPendingJoinRequest[]>([]);
-  const [activeSpaceId, setActiveSpaceIdState] = useState<number | null>(() => {
+  const [spaceSelection, setSpaceSelectionState] = useState<SpaceSelection | null>(() => {
     try {
       const urlSpace = Number(new URLSearchParams(window.location.search).get('space'));
       if (Number.isFinite(urlSpace) && urlSpace > 0) return urlSpace;
-      const saved = Number(localStorage.getItem(ACTIVE_SPACE_KEY));
+      const saved = localStorage.getItem(ACTIVE_SPACE_KEY);
+      if (saved === 'all') return 'all';
+      const parsed = saved ? Number(saved) : NaN;
+      if (Number.isFinite(parsed) && parsed > 0) return parsed;
+    } catch {}
+    return null;
+  });
+  const [lastIndividualSpaceId, setLastIndividualSpaceId] = useState<number | null>(() => {
+    try {
+      const saved = Number(localStorage.getItem(LAST_INDIVIDUAL_SPACE_KEY));
       if (Number.isFinite(saved) && saved > 0) return saved;
+      const savedActive = Number(localStorage.getItem(ACTIVE_SPACE_KEY));
+      if (Number.isFinite(savedActive) && savedActive > 0) return savedActive;
     } catch {}
     return null;
   });
@@ -102,6 +114,7 @@ const AppShell: React.FC = () => {
       return null;
     }
   });
+  const [calendarFocusSpaceId, setCalendarFocusSpaceId] = useState<number | null>(null);
   const [thoughtFocusId, setThoughtFocusId] = useState<number | null>(() => {
     try {
       const raw = Number(new URLSearchParams(window.location.search).get('thought'));
@@ -110,6 +123,7 @@ const AppShell: React.FC = () => {
       return null;
     }
   });
+  const [thoughtFocusSpaceId, setThoughtFocusSpaceId] = useState<number | null>(null);
 
   // SSE realtime tick
   const [realtimeTick, setRealtimeTick] = useState(0);
@@ -133,13 +147,28 @@ const AppShell: React.FC = () => {
     } catch {}
   }, []);
 
-  const setActiveSpaceId = useCallback((spaceId: number | null) => {
-    setActiveSpaceIdState(spaceId);
+  const setActiveSpaceId = useCallback((selection: SpaceSelection | null) => {
+    setSpaceSelectionState(selection);
     try {
-      if (spaceId) localStorage.setItem(ACTIVE_SPACE_KEY, String(spaceId));
-      else localStorage.removeItem(ACTIVE_SPACE_KEY);
+      if (selection === 'all') {
+        localStorage.setItem(ACTIVE_SPACE_KEY, 'all');
+      } else if (selection && selection > 0) {
+        localStorage.setItem(ACTIVE_SPACE_KEY, String(selection));
+        localStorage.setItem(LAST_INDIVIDUAL_SPACE_KEY, String(selection));
+      } else {
+        localStorage.removeItem(ACTIVE_SPACE_KEY);
+      }
     } catch {}
   }, []);
+
+  useEffect(() => {
+    if (typeof spaceSelection === 'number' && spaceSelection > 0) {
+      setLastIndividualSpaceId(spaceSelection);
+      try {
+        localStorage.setItem(LAST_INDIVIDUAL_SPACE_KEY, String(spaceSelection));
+      } catch {}
+    }
+  }, [spaceSelection]);
 
   const toggleSidebar = useCallback(() => {
     setSidebarCollapsed((prev) => {
@@ -181,13 +210,39 @@ const AppShell: React.FC = () => {
         const list = res.spaces || [];
         setSpaces(list);
         setMyPendingJoinRequests(res.my_pending_join_requests || []);
-        setActiveSpaceIdState((cur) => {
-          const desired = preferSpaceId || cur;
-          if (desired && list.some((s) => s.id === desired)) {
+        setSpaceSelectionState((cur) => {
+          if (preferSpaceId && list.some((s) => s.id === preferSpaceId)) {
             try {
-              localStorage.setItem(ACTIVE_SPACE_KEY, String(desired));
+              localStorage.setItem(ACTIVE_SPACE_KEY, String(preferSpaceId));
             } catch {}
-            return desired;
+            return preferSpaceId;
+          }
+          if (cur === 'all') {
+            if (list.length >= 2) {
+              try {
+                localStorage.setItem(ACTIVE_SPACE_KEY, 'all');
+              } catch {}
+              return 'all';
+            }
+            const single = list[0]?.id ?? null;
+            if (single) {
+              try {
+                localStorage.setItem(ACTIVE_SPACE_KEY, String(single));
+              } catch {}
+            }
+            return single;
+          }
+          if (typeof cur === 'number' && list.some((s) => s.id === cur)) {
+            try {
+              localStorage.setItem(ACTIVE_SPACE_KEY, String(cur));
+            } catch {}
+            return cur;
+          }
+          if (list.length >= 2) {
+            try {
+              localStorage.setItem(ACTIVE_SPACE_KEY, 'all');
+            } catch {}
+            return 'all';
           }
           const fallback = list[0]?.id ?? null;
           if (fallback) {
@@ -267,13 +322,40 @@ const AppShell: React.FC = () => {
     };
   }, [user?.id, pendingSpaceInviteToken, loadSpaces, setActiveTab, L]);
 
-  // Subscribe to SSE realtime stream for the active space
+  const isAllSpacesMode = spaceSelection === 'all' && spaces.length >= 2;
+  const activeSpace = useMemo(() => {
+    if (isAllSpacesMode) return null;
+    if (typeof spaceSelection === 'number') {
+      const found = spaces.find((s) => s.id === spaceSelection);
+      if (found) return found;
+    }
+    return spaces[0] || null;
+  }, [spaces, spaceSelection, isAllSpacesMode]);
+
+  const defaultWriteSpace = useMemo(() => {
+    if (activeSpace) return activeSpace;
+    if (lastIndividualSpaceId) {
+      const found = spaces.find((s) => s.id === lastIndividualSpaceId);
+      if (found) return found;
+    }
+    return spaces.find((s) => s.is_personal) || spaces[0] || null;
+  }, [activeSpace, lastIndividualSpaceId, spaces]);
+
+  const spacesKey = useMemo(() => spaces.map((s) => s.id).join(','), [spaces]);
+
+  // Subscribe to SSE realtime stream for the active space (or all member spaces)
   useEffect(() => {
-    if (!user || !activeSpaceId) return;
+    if (!user) return;
+    if (!isAllSpacesMode && !activeSpace?.id) return;
+    if (isAllSpacesMode && spaces.length === 0) return;
     const token = getStoredToken();
     if (!token) return;
 
-    const es = new EventSource(`/api/spaces/${activeSpaceId}/stream?token=${encodeURIComponent(token)}`);
+    const streamUrl = isAllSpacesMode
+      ? `/api/spaces/all/stream?token=${encodeURIComponent(token)}`
+      : `/api/spaces/${activeSpace!.id}/stream?token=${encodeURIComponent(token)}`;
+
+    const es = new EventSource(streamUrl);
     const onSpaceUpdate = () => {
       setRealtimeTick((t) => t + 1);
       void loadSpaces();
@@ -291,7 +373,7 @@ const AppShell: React.FC = () => {
       es.close();
       window.removeEventListener('focus', onWindowFocus);
     };
-  }, [user?.id, activeSpaceId, loadSpaces]);
+  }, [user?.id, isAllSpacesMode, activeSpace?.id, spacesKey, loadSpaces]);
 
   // PWA Install Prompt
   useEffect(() => {
@@ -363,12 +445,17 @@ const AppShell: React.FC = () => {
   const handleConsumeCalendarFocus = useCallback(() => {
     setCalendarFocusEventId(null);
     setCalendarFocusDate(null);
+    setCalendarFocusSpaceId(null);
   }, []);
-  const handleConsumeThoughtFocus = useCallback(() => setThoughtFocusId(null), []);
+  const handleConsumeThoughtFocus = useCallback(() => {
+    setThoughtFocusId(null);
+    setThoughtFocusSpaceId(null);
+  }, []);
 
   const handleJumpToCalendarEvent = useCallback(
-    (eventId: number, startDate?: string) => {
+    (eventId: number, startDate?: string, spaceId?: number) => {
       if (startDate) setCalendarFocusDate(startDate);
+      if (spaceId) setCalendarFocusSpaceId(spaceId);
       setCalendarFocusEventId(eventId);
       setActiveTab('calendar');
     },
@@ -379,6 +466,7 @@ const AppShell: React.FC = () => {
     (spaceId: number, eventId: number, startDate?: string) => {
       setActiveSpaceId(spaceId);
       if (startDate) setCalendarFocusDate(startDate);
+      setCalendarFocusSpaceId(spaceId);
       setCalendarFocusEventId(eventId);
       setActiveTab('calendar');
     },
@@ -386,7 +474,8 @@ const AppShell: React.FC = () => {
   );
 
   const handleJumpToThought = useCallback(
-    (thoughtId: number) => {
+    (thoughtId: number, spaceId?: number) => {
+      if (spaceId) setThoughtFocusSpaceId(spaceId);
       setThoughtFocusId(thoughtId);
       setActiveTab('thoughts');
     },
@@ -396,6 +485,7 @@ const AppShell: React.FC = () => {
   const handleJumpToSpaceThought = useCallback(
     (spaceId: number, thoughtId: number) => {
       setActiveSpaceId(spaceId);
+      setThoughtFocusSpaceId(spaceId);
       setThoughtFocusId(thoughtId);
       setActiveTab('thoughts');
     },
@@ -423,11 +513,6 @@ const AppShell: React.FC = () => {
     if (!spaceModalTarget) return null;
     return spaces.find((s) => s.id === spaceModalTarget.id) || spaceModalTarget;
   }, [spaces, spaceModalTarget]);
-
-  const activeSpace = useMemo(
-    () => spaces.find((s) => s.id === activeSpaceId) || spaces[0] || null,
-    [spaces, activeSpaceId]
-  );
 
   const totalUnread = useMemo(() => spaces.reduce((sum, s) => sum + (s.unread_count || 0), 0), [spaces]);
   const totalProposed = useMemo(() => spaces.reduce((sum, s) => sum + (s.proposed_event_count || 0), 0), [spaces]);
@@ -571,7 +656,7 @@ const AppShell: React.FC = () => {
           collapsed={sidebarCollapsed}
           onToggleCollapse={toggleSidebar}
           spaces={spaces}
-          activeSpaceId={activeSpace?.id ?? null}
+          activeSpaceSelection={isAllSpacesMode ? 'all' : activeSpace?.id ?? null}
           onSelectSpace={(sid) => setActiveSpaceId(sid)}
           onOpenCreateSpace={() => {
             setSpaceModalTarget(null);
@@ -595,7 +680,7 @@ const AppShell: React.FC = () => {
               initialProjectId={initialProjectId}
               onConsumeInitialProjectId={handleConsumeInitialProjectId}
               spaces={spaces}
-              activeSpaceId={activeSpace?.id ?? null}
+              activeSpaceId={activeSpace?.id ?? defaultWriteSpace?.id ?? null}
               onJumpToSpaceThought={handleJumpToSpaceThought}
               onJumpToSpaceEvent={handleJumpToSpaceEvent}
               onJumpToLinkedSpace={handleJumpToLinkedSpace}
@@ -608,6 +693,8 @@ const AppShell: React.FC = () => {
             <SharedCalendarPage
               spaces={spaces}
               activeSpace={activeSpace}
+              isAllSpaces={isAllSpacesMode}
+              defaultWriteSpace={defaultWriteSpace}
               onSelectSpace={(sid) => setActiveSpaceId(sid)}
               onOpenCreateSpace={() => {
                 setSpaceModalTarget(null);
@@ -624,6 +711,7 @@ const AppShell: React.FC = () => {
               realtimeTick={realtimeTick}
               initialFocusEventId={calendarFocusEventId}
               initialFocusDate={calendarFocusDate}
+              initialFocusSpaceId={calendarFocusSpaceId}
               onConsumeInitialFocus={handleConsumeCalendarFocus}
             />
           )}
@@ -632,6 +720,8 @@ const AppShell: React.FC = () => {
             <SharedThoughtsPage
               spaces={spaces}
               activeSpace={activeSpace}
+              isAllSpaces={isAllSpacesMode}
+              defaultWriteSpace={defaultWriteSpace}
               onSelectSpace={(sid) => setActiveSpaceId(sid)}
               onOpenCreateSpace={() => {
                 setSpaceModalTarget(null);
@@ -647,6 +737,7 @@ const AppShell: React.FC = () => {
               onSpacesNeedRefresh={() => void loadSpaces()}
               realtimeTick={realtimeTick}
               initialFocusThoughtId={thoughtFocusId}
+              initialFocusSpaceId={thoughtFocusSpaceId}
               onConsumeInitialFocus={handleConsumeThoughtFocus}
             />
           )}
@@ -710,8 +801,10 @@ const AppShell: React.FC = () => {
         isOpen={activityFeedOpen}
         onClose={() => setActivityFeedOpen(false)}
         space={activeSpace}
-        onJumpToEvent={(eventId, startDate) => handleJumpToCalendarEvent(eventId, startDate)}
-        onJumpToThought={(thoughtId) => handleJumpToThought(thoughtId)}
+        spaces={spaces}
+        isAllSpaces={isAllSpacesMode}
+        onJumpToEvent={(eventId, startDate, spaceId) => handleJumpToCalendarEvent(eventId, startDate, spaceId)}
+        onJumpToThought={(thoughtId, spaceId) => handleJumpToThought(thoughtId, spaceId)}
         onMarkedRead={() => void loadSpaces()}
       />
     </div>

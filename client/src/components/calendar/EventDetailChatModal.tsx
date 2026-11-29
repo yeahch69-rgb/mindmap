@@ -32,18 +32,20 @@ import { formatJstTime, getJstDateKey } from '../../utils/dateTime';
 import { Modal } from '../common/Modal';
 import { Button } from '../common/Button';
 import { TranslateButton } from '../common/TranslateButton';
+import { SpaceOriginBadge } from '../spaces/SpaceOriginBadge';
 import { useContentTranslation } from '../../hooks/useContentTranslation';
 
 interface EventDetailChatModalProps {
   isOpen: boolean;
   onClose: () => void;
-  space: CollabSpace;
+  space: CollabSpace | null;
+  showSpaceBadge?: boolean;
   eventId: number | null;
   realtimeTick: number;
   onEdit: (event: CalendarEventItem) => void;
   onStartMove: (event: CalendarEventItem) => void;
   onStartCopy: (event: CalendarEventItem) => void;
-  onJumpToThought: (thoughtId: number) => void;
+  onJumpToThought: (thoughtId: number, spaceId?: number) => void;
   onJumpToMindmapProject: (projectId: number) => void;
   onMutated: () => void;
 }
@@ -52,6 +54,7 @@ export const EventDetailChatModal: React.FC<EventDetailChatModalProps> = ({
   isOpen,
   onClose,
   space,
+  showSpaceBadge = false,
   eventId,
   realtimeTick,
   onEdit,
@@ -75,7 +78,7 @@ export const EventDetailChatModal: React.FC<EventDetailChatModalProps> = ({
   const chatEndRef = useRef<HTMLDivElement | null>(null);
 
   const fetchDetail = useCallback(async () => {
-    if (!eventId) return;
+    if (!eventId || !space) return;
     try {
       const res = await api.get<{
         event: CalendarEventItem;
@@ -88,7 +91,7 @@ export const EventDetailChatModal: React.FC<EventDetailChatModalProps> = ({
     } catch {
       // event may have been deleted
     }
-  }, [space.id, eventId]);
+  }, [space?.id, eventId]);
 
   useEffect(() => {
     if (!isOpen || !eventId) return;
@@ -110,7 +113,7 @@ export const EventDetailChatModal: React.FC<EventDetailChatModalProps> = ({
 
   const handleSendChat = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!event || !chatInput.trim() || sending) return;
+    if (!space || !event || !chatInput.trim() || sending) return;
     try {
       setSending(true);
       const res = await api.post<{ comment: CalendarEventComment }>(
@@ -126,14 +129,14 @@ export const EventDetailChatModal: React.FC<EventDetailChatModalProps> = ({
   };
 
   const handleDeleteComment = async (commentId: number) => {
-    if (!event) return;
+    if (!space || !event) return;
     await api.delete(`/spaces/${space.id}/events/${event.id}/comments/${commentId}`);
     setComments((prev) => prev.filter((c) => c.id !== commentId));
     onMutated();
   };
 
   const handleVote = async (vote: 'AVAILABLE' | 'UNAVAILABLE') => {
-    if (!event) return;
+    if (!space || !event) return;
     const res = await api.post<{ event: CalendarEventItem }>(
       `/spaces/${space.id}/events/${event.id}/vote`,
       { vote }
@@ -143,7 +146,7 @@ export const EventDetailChatModal: React.FC<EventDetailChatModalProps> = ({
   };
 
   const handleConfirmProposal = async () => {
-    if (!event) return;
+    if (!space || !event) return;
     await api.post(`/spaces/${space.id}/events/${event.id}/confirm`, {
       cancelOtherProposals: siblingProposals.length > 0 ? cancelOthersOnConfirm : false,
     });
@@ -152,7 +155,7 @@ export const EventDetailChatModal: React.FC<EventDetailChatModalProps> = ({
   };
 
   const handleDeleteEvent = async () => {
-    if (!event) return;
+    if (!space || !event) return;
     const ok = window.confirm(
       L(`'${event.title}' 일정을 삭제할까요?`, `「${event.title}」を削除しますか？`, `Delete '${event.title}'?`)
     );
@@ -162,13 +165,13 @@ export const EventDetailChatModal: React.FC<EventDetailChatModalProps> = ({
     onClose();
   };
 
-  const labelObj = space.labels.find((l) => l.key === event?.label_key);
+  const labelObj = space?.labels.find((l) => l.key === event?.label_key);
   const availableVotes = (event?.votes || []).filter((v) => v.vote === 'AVAILABLE');
   const unavailableVotes = (event?.votes || []).filter((v) => v.vote === 'UNAVAILABLE');
   const myVote = (event?.votes || []).find((v) => v.user_id === user?.id)?.vote || null;
 
   const attendees = (event?.attendee_ids || [])
-    .map((id) => space.members.find((m) => m.user_id === id))
+    .map((id) => space?.members.find((m) => m.user_id === id))
     .filter(Boolean);
 
   const recurrenceText = (rec?: string) => {
@@ -203,7 +206,8 @@ export const EventDetailChatModal: React.FC<EventDetailChatModalProps> = ({
       size="4xl"
       title={
         event ? (
-          <div className="flex items-center gap-2 min-w-0">
+          <div className="flex items-center gap-2 min-w-0 flex-wrap">
+            {showSpaceBadge && <SpaceOriginBadge space={space} size="sm" />}
             <span className="w-3 h-3 rounded-full shrink-0" style={{ backgroundColor: event.color }} />
             <span className="truncate">{displayTitle}</span>
             {event.event_status === 'PROPOSED' && (
@@ -473,7 +477,7 @@ export const EventDetailChatModal: React.FC<EventDetailChatModalProps> = ({
               type="button"
               onClick={() => {
                 onClose();
-                onJumpToThought(event.linked_thought!.id);
+                onJumpToThought(event.linked_thought!.id, event.space_id);
               }}
               className="w-full p-3 rounded-xl bg-forest-50 hover:bg-forest-100 border border-forest-200 flex items-center justify-between gap-3 text-left transition group"
             >

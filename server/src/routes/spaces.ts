@@ -10,7 +10,11 @@ import {
 import { authenticateToken, JWT_SECRET } from '../middleware/auth.js';
 import { getJstDateStr, getJstDateTimeStr, getJstTimeStr } from '../utils/jstTime.js';
 import { PushNotificationPayload, sendPushToUsers } from '../utils/webPush.js';
-import { broadcastSpaceUpdate, subscribeSpaceStream } from '../utils/spaceRealtime.js';
+import {
+  broadcastSpaceUpdate,
+  subscribeSpaceStream,
+  subscribeUserSpacesStream,
+} from '../utils/spaceRealtime.js';
 import {
   addUserToSpaceOnly,
   createJoinRequest,
@@ -83,6 +87,12 @@ function getMembership(spaceId: number, userId: number): { role: string; last_re
     .prepare('SELECT role, last_read_activity_id FROM collab_space_members WHERE space_id = ? AND user_id = ?')
     .get(spaceId, userId) as { role: string; last_read_activity_id: number } | undefined;
   return row || null;
+}
+
+function getUserMemberships(userId: number): Array<{ space_id: number; role: string; last_read_activity_id: number }> {
+  return db
+    .prepare('SELECT space_id, role, last_read_activity_id FROM collab_space_members WHERE user_id = ? ORDER BY space_id ASC')
+    .all(userId) as Array<{ space_id: number; role: string; last_read_activity_id: number }>;
 }
 
 function getSpaceMembers(spaceId: number) {
@@ -459,6 +469,43 @@ function hydrateThoughtRows(rows: any[]) {
 // ==========================================
 // 1. REALTIME SSE STREAM (query token auth)
 // ==========================================
+router.get('/all/stream', (req: Request, res: Response) => {
+  const rawToken =
+    (typeof req.query.token === 'string' ? req.query.token : '') ||
+    (req.headers.authorization?.startsWith('Bearer ') ? req.headers.authorization.slice(7) : '');
+
+  if (!rawToken) {
+    res.status(401).end();
+    return;
+  }
+
+  let userId = 0;
+  try {
+    const decoded = jwt.verify(rawToken, JWT_SECRET) as any;
+    userId = Number(decoded.id);
+  } catch {
+    res.status(401).end();
+    return;
+  }
+
+  const memberships = getUserMemberships(userId);
+  const spaceIds = memberships.map((m) => Number(m.space_id));
+
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  res.flushHeaders?.();
+
+  res.write(`event: connected\ndata: ${JSON.stringify({ spaceId: 'all', spaceIds, ok: true })}\n\n`);
+  const cleanup = subscribeUserSpacesStream(spaceIds, userId, res);
+
+  req.on('close', () => {
+    cleanup();
+    res.end();
+  });
+});
+
 router.get('/:spaceId/stream', (req: Request, res: Response) => {
   const spaceId = Number(req.params.spaceId);
   const rawToken =
@@ -1073,6 +1120,72 @@ router.post('/:spaceId/join-requests/:requestId/reject', (req: Request, res: Res
 // ==========================================
 // 3. ACTIVITIES (WHAT'S NEW / 새 소식)
 // ==========================================
+router.get('/all/activities', (req: Request, res: Response) => {
+  const userId = req.user!.id;
+  const memberships = getUserMemberships(userId);
+  if (memberships.length === 0) {
+    res.json({ activities: [] });
+    return;
+  }
+
+  const spaceIds = memberships.map((m) => Number(m.space_id));
+  const lastReadBySpace = new Map<number, number>(
+    memberships.map((m) => [Number(m.space_id), Number(m.last_read_activity_id || 0)])
+  );
+  const placeholders = spaceIds.map(() => '?').join(',');
+
+  const rows = db
+    .prepare(`
+      SELECT a.*, u.name as actor_name
+      FROM space_activities a
+      INNER JOIN users u ON u.id = a.actor_id
+      WHERE a.space_id IN (${placeholders})
+      ORDER BY a.id DESC
+      LIMIT 80
+    `)
+    .all(...spaceIds) as any[];
+
+  const activities = rows.map((a) => {
+    const sid = Number(a.space_id);
+    const lastReadId = lastReadBySpace.get(sid) ?? 0;
+    return {
+      id: Number(a.id),
+      space_id: sid,
+      actor_id: Number(a.actor_id),
+      actor_name: a.actor_name,
+      activity_type: a.activity_type,
+      target_type: a.target_type,
+      target_id: a.target_id ? Number(a.target_id) : null,
+      summary: a.summary,
+      meta: safeJsonParse<Record<string, unknown>>(a.meta_json, {}),
+      is_unread: Number(a.id) > lastReadId && Number(a.actor_id) !== userId,
+      created_at: a.created_at,
+    };
+  });
+
+  res.json({ activities });
+});
+
+router.post('/all/activities/read', (req: Request, res: Response) => {
+  const userId = req.user!.id;
+  const memberships = getUserMemberships(userId);
+  for (const m of memberships) {
+    const sid = Number(m.space_id);
+    const latest = db
+      .prepare('SELECT MAX(id) as max_id FROM space_activities WHERE space_id = ?')
+      .get(sid) as { max_id: number | null };
+    const maxId = Number(latest?.max_id || 0);
+    if (maxId > 0) {
+      db.prepare(`
+        UPDATE collab_space_members
+        SET last_read_activity_id = MAX(COALESCE(last_read_activity_id, 0), ?)
+        WHERE space_id = ? AND user_id = ?
+      `).run(maxId, sid, userId);
+    }
+  }
+  res.json({ ok: true });
+});
+
 router.get('/:spaceId/activities', (req: Request, res: Response) => {
   const userId = req.user!.id;
   const spaceId = Number(req.params.spaceId);
@@ -1137,6 +1250,44 @@ router.post('/:spaceId/activities/read', (req: Request, res: Response) => {
 // ==========================================
 // 4. CALENDAR EVENTS (TimeTree Core)
 // ==========================================
+router.get('/all/events', (req: Request, res: Response) => {
+  const userId = req.user!.id;
+  const memberships = getUserMemberships(userId);
+  if (memberships.length === 0) {
+    res.json({ events: [], recentEvents: [] });
+    return;
+  }
+
+  const spaceIds = memberships.map((m) => Number(m.space_id));
+  const placeholders = spaceIds.map(() => '?').join(',');
+
+  const rows = db
+    .prepare(`
+      SELECT e.*, u.name as creator_name
+      FROM calendar_events e
+      LEFT JOIN users u ON u.id = e.created_by
+      WHERE e.space_id IN (${placeholders}) AND e.event_status != 'CANCELLED'
+      ORDER BY e.start_date ASC, e.is_all_day DESC, COALESCE(e.start_time, '00:00') ASC, e.id ASC
+    `)
+    .all(...spaceIds) as any[];
+
+  const recentRows = db
+    .prepare(`
+      SELECT e.*, u.name as creator_name
+      FROM calendar_events e
+      LEFT JOIN users u ON u.id = e.created_by
+      WHERE e.space_id IN (${placeholders}) AND e.event_status != 'CANCELLED'
+      ORDER BY e.id DESC
+      LIMIT 10
+    `)
+    .all(...spaceIds) as any[];
+
+  res.json({
+    events: hydrateEventRows(rows),
+    recentEvents: hydrateEventRows(recentRows),
+  });
+});
+
 router.get('/:spaceId/events', (req: Request, res: Response) => {
   const userId = req.user!.id;
   const spaceId = Number(req.params.spaceId);
@@ -1969,6 +2120,31 @@ router.delete('/:spaceId/events/:eventId/comments/:commentId', (req: Request, re
 // ==========================================
 // 5. SHARED THOUGHT PAD ("하나의 의식체")
 // ==========================================
+router.get('/all/thoughts', (req: Request, res: Response) => {
+  const userId = req.user!.id;
+  const memberships = getUserMemberships(userId);
+  if (memberships.length === 0) {
+    res.json({ thoughts: [] });
+    return;
+  }
+
+  const spaceIds = memberships.map((m) => Number(m.space_id));
+  const placeholders = spaceIds.map(() => '?').join(',');
+
+  const rows = db
+    .prepare(`
+      SELECT t.*, au.name as author_name, uu.name as updated_by_name
+      FROM shared_thoughts t
+      INNER JOIN users au ON au.id = t.author_id
+      LEFT JOIN users uu ON uu.id = t.updated_by
+      WHERE t.space_id IN (${placeholders})
+      ORDER BY t.is_pinned DESC, t.updated_at DESC, t.id DESC
+    `)
+    .all(...spaceIds) as any[];
+
+  res.json({ thoughts: hydrateThoughtRows(rows) });
+});
+
 router.get('/:spaceId/thoughts', (req: Request, res: Response) => {
   const userId = req.user!.id;
   const spaceId = Number(req.params.spaceId);
@@ -3227,6 +3403,30 @@ function validateAnniversaryPayload(raw: {
   };
 }
 
+router.get('/all/anniversaries', (req: Request, res: Response) => {
+  const userId = req.user!.id;
+  const memberships = getUserMemberships(userId);
+  if (memberships.length === 0) {
+    res.json({ anniversaries: [] });
+    return;
+  }
+
+  const spaceIds = memberships.map((m) => Number(m.space_id));
+  const placeholders = spaceIds.map(() => '?').join(',');
+
+  const rows = db
+    .prepare(`
+      SELECT a.*, u.name as creator_name
+      FROM space_anniversaries a
+      LEFT JOIN users u ON u.id = a.created_by
+      WHERE a.space_id IN (${placeholders})
+      ORDER BY a.id ASC
+    `)
+    .all(...spaceIds) as any[];
+
+  res.json({ anniversaries: rows.map(hydrateAnniversaryRow) });
+});
+
 router.get('/:spaceId/anniversaries', (req: Request, res: Response) => {
   const userId = req.user!.id;
   const spaceId = Number(req.params.spaceId);
@@ -3431,6 +3631,31 @@ router.delete('/:spaceId/anniversaries/:anniversaryId', (req: Request, res: Resp
   );
 
   res.json({ ok: true });
+});
+
+// Read-only NYGC synced shifts across all member spaces where shift sync is enabled
+router.get('/all/synced-shifts', (req: Request, res: Response) => {
+  const userId = req.user!.id;
+  const memberships = getUserMemberships(userId);
+  const byDate = new Map<string, { work_date: string; shift_type: string; secondary_shift_type?: string | null }>();
+  let anyEnabled = false;
+
+  for (const m of memberships) {
+    const data = getSyncedShiftsForSpace(Number(m.space_id), req.query.startDate, req.query.endDate);
+    if (data?.enabled) {
+      anyEnabled = true;
+      for (const row of data.shifts || []) {
+        if (row?.work_date && !byDate.has(row.work_date)) {
+          byDate.set(row.work_date, row);
+        }
+      }
+    }
+  }
+
+  res.json({
+    enabled: anyEnabled,
+    shifts: Array.from(byDate.values()).sort((a, b) => a.work_date.localeCompare(b.work_date)),
+  });
 });
 
 // Read-only NYGC synced shifts for members of an enabled shared space (returns ONLY work_date, shift_type, secondary_shift_type)

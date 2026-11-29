@@ -15,11 +15,15 @@ import { TranslateButton } from '../common/TranslateButton';
 import { useContentTranslation } from '../../hooks/useContentTranslation';
 import { EventColorControls } from './EventColorControls';
 import { SpaceMemberPicker } from '../spaces/SpaceMemberPicker';
+import { SpaceOriginBadge } from '../spaces/SpaceOriginBadge';
 
 interface EventEditorModalProps {
   isOpen: boolean;
   onClose: () => void;
-  space: CollabSpace;
+  space: CollabSpace | null;
+  availableSpaces?: CollabSpace[];
+  showSpaceSelector?: boolean;
+  showSpaceBadge?: boolean;
   initialDate: string;
   editingEvent?: CalendarEventItem | null;
   onSaved: (event: CalendarEventItem) => void;
@@ -29,6 +33,9 @@ export const EventEditorModal: React.FC<EventEditorModalProps> = ({
   isOpen,
   onClose,
   space,
+  availableSpaces = [],
+  showSpaceSelector = false,
+  showSpaceBadge = false,
   initialDate,
   editingEvent,
   onSaved,
@@ -37,7 +44,16 @@ export const EventEditorModal: React.FC<EventEditorModalProps> = ({
   const { L } = useLanguage();
   const translator = useContentTranslation();
 
-  const defaultLabel = space.labels[0] || { key: 'emerald', color: '#1B4D3E', name: '기본 일정' };
+  const [selectedSpaceId, setSelectedSpaceId] = useState<number>(
+    space?.id ?? availableSpaces[0]?.id ?? 0
+  );
+
+  const effectiveSpace =
+    (!editingEvent && showSpaceSelector
+      ? availableSpaces.find((s) => s.id === selectedSpaceId) || space || availableSpaces[0]
+      : space || availableSpaces.find((s) => s.id === editingEvent?.space_id) || availableSpaces[0]) || null;
+
+  const defaultLabel = effectiveSpace?.labels?.[0] || { key: 'emerald', color: '#1B4D3E', name: '기본 일정' };
 
   const [title, setTitle] = useState('');
   const [startDate, setStartDate] = useState(initialDate);
@@ -62,6 +78,13 @@ export const EventEditorModal: React.FC<EventEditorModalProps> = ({
   useEffect(() => {
     if (!isOpen) return;
     setError('');
+    const initSpace = editingEvent
+      ? availableSpaces.find((s) => s.id === editingEvent.space_id) || space || availableSpaces[0]
+      : space || availableSpaces[0];
+    if (initSpace) {
+      setSelectedSpaceId(initSpace.id);
+    }
+    const initDefaultLabel = initSpace?.labels?.[0] || { key: 'emerald', color: '#1B4D3E', name: '기본 일정' };
     if (editingEvent) {
       setTitle(editingEvent.title);
       setStartDate(editingEvent.start_date);
@@ -69,8 +92,8 @@ export const EventEditorModal: React.FC<EventEditorModalProps> = ({
       setIsAllDay(editingEvent.is_all_day);
       setStartTime(editingEvent.start_time || '10:00');
       setEndTime(editingEvent.end_time || '11:00');
-      setLabelKey(editingEvent.label_key || defaultLabel.key);
-      setColor(editingEvent.color || defaultLabel.color);
+      setLabelKey(editingEvent.label_key || initDefaultLabel.key);
+      setColor(editingEvent.color || initDefaultLabel.color);
       setTextColor(editingEvent.text_color || '#FFFFFF');
       setLocation(editingEvent.location || '');
       setUrl(editingEvent.url || '');
@@ -91,22 +114,33 @@ export const EventEditorModal: React.FC<EventEditorModalProps> = ({
       setIsAllDay(true);
       setStartTime('10:00');
       setEndTime('11:00');
-      setLabelKey(defaultLabel.key);
-      setColor(defaultLabel.color);
+      setLabelKey(initDefaultLabel.key);
+      setColor(initDefaultLabel.color);
       setTextColor('#FFFFFF');
       setLocation('');
       setUrl('');
       setDescription('');
-      setAttendeeIds(space.members.map((m) => m.user_id));
+      setAttendeeIds((initSpace?.members || []).map((m) => m.user_id));
       setRecurrenceType('NONE');
       setRecurrenceUntil('');
       setReminderMinutes('30');
       setEventStatus('CONFIRMED');
     }
-  }, [isOpen, editingEvent, initialDate, space.id]);
+  }, [isOpen, editingEvent, initialDate, space?.id]);
+
+  const handleChangeTargetSpace = (nextSpaceId: number) => {
+    setSelectedSpaceId(nextSpaceId);
+    const nextSp = availableSpaces.find((s) => s.id === nextSpaceId);
+    if (!nextSp) return;
+    const nextLabel = nextSp.labels?.[0] || { key: 'emerald', color: '#1B4D3E', name: '기본 일정' };
+    setLabelKey(nextLabel.key);
+    setColor(nextLabel.color);
+    setAttendeeIds(nextSp.members.map((m) => m.user_id));
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!effectiveSpace) return;
     if (!title.trim()) {
       setError(L('일정 제목을 입력해 주세요.', '予定タイトルを入力してください。', 'Please enter a title.'));
       return;
@@ -136,12 +170,12 @@ export const EventEditorModal: React.FC<EventEditorModalProps> = ({
 
       if (editingEvent) {
         const res = await api.patch<{ event: CalendarEventItem }>(
-          `/spaces/${space.id}/events/${editingEvent.id}`,
+          `/spaces/${effectiveSpace.id}/events/${editingEvent.id}`,
           payload
         );
         onSaved(res.event);
       } else {
-        const res = await api.post<{ event: CalendarEventItem }>(`/spaces/${space.id}/events`, payload);
+        const res = await api.post<{ event: CalendarEventItem }>(`/spaces/${effectiveSpace.id}/events`, payload);
         onSaved(res.event);
       }
       onClose();
@@ -152,21 +186,54 @@ export const EventEditorModal: React.FC<EventEditorModalProps> = ({
     }
   };
 
+  if (!effectiveSpace) return null;
+
   return (
     <Modal
       isOpen={isOpen}
       onClose={onClose}
       size="3xl"
       title={
-        editingEvent
-          ? L('일정 수정', '予定を編集', 'Edit Event')
-          : L('새 일정 추가', '新しい予定を追加', 'New Event')
+        <div className="flex items-center gap-2 min-w-0 flex-wrap">
+          <span>
+            {editingEvent
+              ? L('일정 수정', '予定を編集', 'Edit Event')
+              : L('새 일정 추가', '新しい予定を追加', 'New Event')}
+          </span>
+          {editingEvent && showSpaceBadge && <SpaceOriginBadge space={effectiveSpace} size="sm" />}
+        </div>
       }
     >
       <form onSubmit={handleSubmit} className="space-y-4">
         {error && (
           <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-xs font-bold">
             {error}
+          </div>
+        )}
+
+        {/* Target Space Selector when creating in All Spaces mode */}
+        {!editingEvent && showSpaceSelector && availableSpaces.length > 1 && (
+          <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-ivory-50 border border-ivory-200">
+            <span className="text-xs font-bold text-charcoal-700 shrink-0">
+              {L('저장할 스페이스', '保存先スペース', 'Target Space')}
+            </span>
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span
+                className="w-2.5 h-2.5 rounded-full shrink-0"
+                style={{ backgroundColor: effectiveSpace.color }}
+              />
+              <select
+                value={effectiveSpace.id}
+                onChange={(e) => handleChangeTargetSpace(Number(e.target.value))}
+                className="text-xs font-bold text-charcoal-900 bg-white border border-ivory-300 rounded-lg px-2 py-1 focus:outline-none focus:ring-2 focus:ring-forest-600 max-w-[240px]"
+              >
+                {availableSpaces.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name} ({s.members.length})
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
         )}
 
@@ -259,7 +326,7 @@ export const EventEditorModal: React.FC<EventEditorModalProps> = ({
 
         {/* Category + Independent Label Color & Text Color Pickers */}
         <EventColorControls
-          categories={space.labels}
+          categories={effectiveSpace.labels}
           categoryKey={labelKey}
           onSelectCategory={(cat) => {
             setLabelKey(cat.key);
@@ -406,7 +473,7 @@ export const EventEditorModal: React.FC<EventEditorModalProps> = ({
 
         {/* Attendees */}
         <SpaceMemberPicker
-          members={space.members}
+          members={effectiveSpace.members}
           selectedIds={attendeeIds}
           onChange={setAttendeeIds}
           currentUserId={user?.id}

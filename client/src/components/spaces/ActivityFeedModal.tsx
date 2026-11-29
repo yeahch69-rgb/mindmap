@@ -15,13 +15,16 @@ import { useLanguage } from '../../context/LanguageContext';
 import { CollabSpace, SpaceActivity } from '../../types/spaces';
 import { formatJstTime, getJstDateKey } from '../../utils/dateTime';
 import { Modal } from '../common/Modal';
+import { SpaceOriginBadge } from './SpaceOriginBadge';
 
 interface ActivityFeedModalProps {
   isOpen: boolean;
   onClose: () => void;
   space: CollabSpace | null;
-  onJumpToEvent: (eventId: number, startDate?: string) => void;
-  onJumpToThought: (thoughtId: number) => void;
+  spaces?: CollabSpace[];
+  isAllSpaces?: boolean;
+  onJumpToEvent: (eventId: number, startDate?: string, spaceId?: number) => void;
+  onJumpToThought: (thoughtId: number, spaceId?: number) => void;
   onMarkedRead: () => void;
 }
 
@@ -29,6 +32,8 @@ export const ActivityFeedModal: React.FC<ActivityFeedModalProps> = ({
   isOpen,
   onClose,
   space,
+  spaces = [],
+  isAllSpaces = false,
   onJumpToEvent,
   onJumpToThought,
   onMarkedRead,
@@ -37,15 +42,20 @@ export const ActivityFeedModal: React.FC<ActivityFeedModalProps> = ({
   const [activities, setActivities] = useState<SpaceActivity[]>([]);
   const [loading, setLoading] = useState(false);
 
+  const spacesById = React.useMemo(() => new Map(spaces.map((s) => [s.id, s])), [spaces]);
+
   useEffect(() => {
-    if (!isOpen || !space) return;
+    if (!isOpen) return;
+    if (!isAllSpaces && !space) return;
     let active = true;
     const load = async () => {
       setLoading(true);
       try {
-        const res = await api.get<{ activities: SpaceActivity[] }>(`/spaces/${space.id}/activities`);
+        const endpoint = isAllSpaces ? '/spaces/all/activities' : `/spaces/${space!.id}/activities`;
+        const readEndpoint = isAllSpaces ? '/spaces/all/activities/read' : `/spaces/${space!.id}/activities/read`;
+        const res = await api.get<{ activities: SpaceActivity[] }>(endpoint);
         if (active) setActivities(res.activities || []);
-        await api.post(`/spaces/${space.id}/activities/read`);
+        await api.post(readEndpoint);
         onMarkedRead();
       } catch {
         // ignore
@@ -57,7 +67,7 @@ export const ActivityFeedModal: React.FC<ActivityFeedModalProps> = ({
     return () => {
       active = false;
     };
-  }, [isOpen, space?.id]);
+  }, [isOpen, isAllSpaces, space?.id]);
 
   const renderIcon = (act: SpaceActivity) => {
     if (act.activity_type.startsWith('ANNIVERSARY_')) return <Cake className="w-4 h-4 text-rose-600" />;
@@ -126,7 +136,8 @@ export const ActivityFeedModal: React.FC<ActivityFeedModalProps> = ({
         <div className="flex items-center gap-2">
           <Bell className="w-4 h-4 text-forest-700" />
           <span>
-            {space?.name} · {L('새 소식 (활동 피드)', '新着フィード', 'Activity Feed')}
+            {isAllSpaces ? L('전체 스페이스', 'すべてのスペース', 'All Spaces') : space?.name} ·{' '}
+            {L('새 소식 (활동 피드)', '新着フィード', 'Activity Feed')}
           </span>
         </div>
       }
@@ -166,10 +177,14 @@ export const ActivityFeedModal: React.FC<ActivityFeedModalProps> = ({
                   onClick={() => {
                     if (!act.target_id) return;
                     if (act.target_type === 'EVENT') {
-                      onJumpToEvent(act.target_id, typeof act.meta?.startDate === 'string' ? act.meta.startDate : undefined);
+                      onJumpToEvent(
+                        act.target_id,
+                        typeof act.meta?.startDate === 'string' ? act.meta.startDate : undefined,
+                        act.space_id
+                      );
                       onClose();
                     } else if (act.target_type === 'THOUGHT') {
-                      onJumpToThought(act.target_id);
+                      onJumpToThought(act.target_id, act.space_id);
                       onClose();
                     }
                   }}
@@ -181,6 +196,11 @@ export const ActivityFeedModal: React.FC<ActivityFeedModalProps> = ({
                     {renderIcon(act)}
                   </div>
                   <div className="min-w-0 flex-1">
+                    {isAllSpaces && (
+                      <div className="mb-1">
+                        <SpaceOriginBadge space={spacesById.get(act.space_id)} />
+                      </div>
+                    )}
                     <div className="text-xs text-charcoal-900 font-medium leading-snug break-words">
                       {act.is_unread && (
                         <span className="inline-block w-1.5 h-1.5 rounded-full bg-rose-600 mr-1.5 align-middle" />

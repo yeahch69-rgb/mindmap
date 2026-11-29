@@ -2,6 +2,7 @@ import React from 'react';
 import {
   BookMarked,
   CalendarDays,
+  Layers,
   Lightbulb,
   Link2,
   PanelLeftClose,
@@ -11,7 +12,7 @@ import {
   Lock,
   Settings,
 } from 'lucide-react';
-import { CollabSpace, MainNavTab } from '../../types/spaces';
+import { CollabSpace, MainNavTab, SpaceSelection } from '../../types/spaces';
 import { useLanguage } from '../../context/LanguageContext';
 
 interface DesktopSidebarProps {
@@ -20,8 +21,8 @@ interface DesktopSidebarProps {
   collapsed: boolean;
   onToggleCollapse: () => void;
   spaces: CollabSpace[];
-  activeSpaceId: number | null;
-  onSelectSpace: (spaceId: number) => void;
+  activeSpaceSelection: SpaceSelection | null;
+  onSelectSpace: (spaceId: SpaceSelection) => void;
   onOpenCreateSpace: () => void;
   onOpenSpaceSettings: (space: CollabSpace) => void;
 }
@@ -32,7 +33,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
   collapsed,
   onToggleCollapse,
   spaces,
-  activeSpaceId,
+  activeSpaceSelection,
   onSelectSpace,
   onOpenCreateSpace,
   onOpenSpaceSettings,
@@ -164,8 +165,69 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
         </div>
 
         <div className="flex-1 overflow-y-auto px-2 pb-3 space-y-1">
+          {spaces.length >= 2 && (
+            <div
+              className={`group flex items-center gap-2 rounded-xl transition ${
+                collapsed ? 'justify-center p-1.5' : 'px-2.5 py-2'
+              } ${
+                activeSpaceSelection === 'all' && activeTab !== 'mindmap'
+                  ? 'bg-forest-50 border border-forest-200 text-forest-950'
+                  : 'hover:bg-ivory-100 text-charcoal-700 border border-transparent'
+              }`}
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  onSelectSpace('all');
+                  if (activeTab === 'mindmap') {
+                    onSelectTab('calendar');
+                  }
+                }}
+                title={
+                  collapsed
+                    ? L(`전체 (${spaces.length}개 스페이스)`, `すべて (${spaces.length}スペース)`, `All (${spaces.length} spaces)`)
+                    : undefined
+                }
+                className={`flex items-center gap-2 min-w-0 flex-1 text-left ${collapsed ? 'justify-center' : ''}`}
+              >
+                <span className="w-4 h-4 rounded-md bg-gradient-to-tr from-forest-700 via-sky-600 to-rose-500 text-white flex items-center justify-center shrink-0 shadow-xs">
+                  <Layers className="w-2.5 h-2.5" />
+                </span>
+                {!collapsed && (
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1">
+                      <span className="text-xs font-bold truncate">
+                        {L('전체', 'すべて', 'All')}
+                      </span>
+                    </div>
+                    <div className="text-[10px] text-charcoal-400 flex items-center gap-1.5 flex-wrap">
+                      <span>
+                        {L(
+                          `${spaces.length}개 스페이스`,
+                          `${spaces.length}スペース`,
+                          `${spaces.length} spaces`
+                        )}
+                      </span>
+                      {totalProposed > 0 && (
+                        <span className="text-amber-700 font-bold">
+                          · {L(`제안 ${totalProposed}`, `提案 ${totalProposed}`, `${totalProposed} prop`)}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </button>
+
+              {!collapsed && totalUnread > 0 && (
+                <span className="px-1.5 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-bold shrink-0">
+                  {totalUnread > 99 ? '99+' : totalUnread}
+                </span>
+              )}
+            </div>
+          )}
+
           {spaces.map((space) => {
-            const selected = space.id === activeSpaceId;
+            const selected = activeSpaceSelection === space.id;
             return (
               <div
                 key={space.id}

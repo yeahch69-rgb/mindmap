@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Bell, Cake, ChevronDown, ChevronUp, Moon, Plus, Repeat, Settings, Sun } from 'lucide-react';
 import { useLanguage } from '../../context/LanguageContext';
 import { useContentTranslation } from '../../hooks/useContentTranslation';
-import { SpaceAnniversary } from '../../types/spaces';
+import { CollabSpace, SpaceAnniversary } from '../../types/spaces';
 import {
   AnniversaryDDaySummary,
   computeAnniversaryDDay,
@@ -10,6 +10,7 @@ import {
   sortAnniversaryDDays,
 } from '../../utils/anniversaryUtils';
 import { TranslateButton } from '../common/TranslateButton';
+import { SpaceOriginBadge } from '../spaces/SpaceOriginBadge';
 
 const DDAY_BAR_COLLAPSED_STORAGE_KEY = 'pj_calendar_dday_bar_collapsed';
 
@@ -24,6 +25,8 @@ function readInitialCollapsed(): boolean {
 interface CalendarAnniversaryBarProps {
   anniversaries: SpaceAnniversary[];
   todayStr: string;
+  spacesById?: Map<number, CollabSpace>;
+  showSpaceBadge?: boolean;
   onSelectAnniversary: (summary: AnniversaryDDaySummary) => void;
   onManageAnniversaries: () => void;
 }
@@ -31,6 +34,8 @@ interface CalendarAnniversaryBarProps {
 export const CalendarAnniversaryBar: React.FC<CalendarAnniversaryBarProps> = ({
   anniversaries,
   todayStr,
+  spacesById,
+  showSpaceBadge = false,
   onSelectAnniversary,
   onManageAnniversaries,
 }) => {
@@ -240,6 +245,11 @@ export const CalendarAnniversaryBar: React.FC<CalendarAnniversaryBarProps> = ({
                       >
                         {dispTitle}
                       </div>
+                      {showSpaceBadge && (
+                        <div>
+                          <SpaceOriginBadge space={spacesById?.get(ann.space_id)} />
+                        </div>
+                      )}
                     </div>
 
                     <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] text-charcoal-500">

@@ -2,14 +2,17 @@ import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { CalendarPlus, ChevronDown, ChevronUp, Copy, Plus, X } from 'lucide-react';
 import { useLanguage } from '../../context/LanguageContext';
-import { CalendarEventItem } from '../../types/spaces';
+import { CalendarEventItem, CollabSpace } from '../../types/spaces';
 import { Button } from '../common/Button';
+import { SpaceOriginBadge } from '../spaces/SpaceOriginBadge';
 import { useModalBackHandler } from '../../utils/modalHistory';
 
 interface QuickAddBottomSheetProps {
   targetDate: string | null;
   onClose: () => void;
   recentEvents: CalendarEventItem[];
+  spacesById?: Map<number, CollabSpace>;
+  showSpaceBadge?: boolean;
   onCreateNewEvent: (ymd: string) => void;
   onCopyRecentEvent: (event: CalendarEventItem, targetDate: string) => void;
 }
@@ -18,6 +21,8 @@ export const QuickAddBottomSheet: React.FC<QuickAddBottomSheetProps> = ({
   targetDate,
   onClose,
   recentEvents,
+  spacesById,
+  showSpaceBadge = false,
   onCreateNewEvent,
   onCopyRecentEvent,
 }) => {
@@ -218,7 +223,12 @@ export const QuickAddBottomSheet: React.FC<QuickAddBottomSheetProps> = ({
                         style={{ backgroundColor: rev.color }}
                       />
                       <div className="min-w-0">
-                        <div className="text-xs font-bold text-charcoal-900 truncate">{rev.title}</div>
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          {showSpaceBadge && (
+                            <SpaceOriginBadge space={spacesById?.get(rev.space_id)} />
+                          )}
+                          <div className="text-xs font-bold text-charcoal-900 truncate">{rev.title}</div>
+                        </div>
                         <div className="text-[11px] text-charcoal-500 flex items-center gap-1.5">
                           <span>
                             {rev.is_all_day

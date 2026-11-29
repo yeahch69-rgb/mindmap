@@ -1,4 +1,5 @@
 export type MainNavTab = 'mindmap' | 'calendar' | 'thoughts';
+export type SpaceSelection = number | 'all';
 
 export interface SpaceLabelPreset {
   key: string;

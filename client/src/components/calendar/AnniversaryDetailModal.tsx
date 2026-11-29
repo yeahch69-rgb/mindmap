@@ -2,7 +2,7 @@ import React, { useMemo } from 'react';
 import { Bell, Cake, Calendar, Moon, Repeat, Settings, Sun } from 'lucide-react';
 import { useLanguage } from '../../context/LanguageContext';
 import { useContentTranslation } from '../../hooks/useContentTranslation';
-import { SpaceAnniversary } from '../../types/spaces';
+import { CollabSpace, SpaceAnniversary } from '../../types/spaces';
 import {
   AnniversaryOccurrence,
   computeAnniversaryDDay,
@@ -12,11 +12,14 @@ import {
 import { Button } from '../common/Button';
 import { Modal } from '../common/Modal';
 import { TranslateButton } from '../common/TranslateButton';
+import { SpaceOriginBadge } from '../spaces/SpaceOriginBadge';
 
 interface AnniversaryDetailModalProps {
   isOpen: boolean;
   onClose: () => void;
   anniversary: SpaceAnniversary | null;
+  space?: CollabSpace | null;
+  showSpaceBadge?: boolean;
   focusedOccurrence?: AnniversaryOccurrence | null;
   todayStr: string;
   onJumpToDate: (ymd: string) => void;
@@ -27,6 +30,8 @@ export const AnniversaryDetailModal: React.FC<AnniversaryDetailModalProps> = ({
   isOpen,
   onClose,
   anniversary,
+  space,
+  showSpaceBadge = false,
   focusedOccurrence,
   todayStr,
   onJumpToDate,
@@ -55,10 +60,11 @@ export const AnniversaryDetailModal: React.FC<AnniversaryDetailModalProps> = ({
       onClose={onClose}
       size="lg"
       title={
-        <div className="flex items-center gap-2 min-w-0">
+        <div className="flex items-center gap-2 min-w-0 flex-wrap">
           <span className="w-7 h-7 rounded-lg bg-rose-100 text-rose-700 flex items-center justify-center shrink-0">
             <Cake className="w-4 h-4" />
           </span>
+          {showSpaceBadge && <SpaceOriginBadge space={space} size="sm" />}
           <span className="break-words">{dispTitle}</span>
         </div>
       }

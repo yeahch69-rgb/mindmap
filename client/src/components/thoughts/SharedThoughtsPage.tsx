@@ -25,6 +25,7 @@ import { useLanguage } from '../../context/LanguageContext';
 import {
   CollabSpace,
   SharedThought,
+  SpaceSelection,
   ThoughtStance,
   ThoughtStatus,
 } from '../../types/spaces';
@@ -37,25 +38,31 @@ import { ProposeDateModal } from './ProposeDateModal';
 import { SendToMindmapModal } from './SendToMindmapModal';
 import { ThoughtDetailModal } from './ThoughtDetailModal';
 import { LinkedProjectsHeaderControl } from '../spaces/LinkedProjectsHeaderControl';
+import { SpaceOriginBadge } from '../spaces/SpaceOriginBadge';
 
 interface SharedThoughtsPageProps {
   spaces: CollabSpace[];
   activeSpace: CollabSpace | null;
-  onSelectSpace: (spaceId: number) => void;
+  isAllSpaces: boolean;
+  defaultWriteSpace: CollabSpace | null;
+  onSelectSpace: (spaceId: SpaceSelection) => void;
   onOpenCreateSpace: () => void;
   onOpenSpaceSettings: (space: CollabSpace) => void;
   onOpenActivityFeed: () => void;
-  onJumpToCalendarEvent: (eventId: number, startDate: string) => void;
+  onJumpToCalendarEvent: (eventId: number, startDate: string, spaceId?: number) => void;
   onJumpToMindmapProject: (projectId: number) => void;
   onSpacesNeedRefresh: () => void;
   realtimeTick: number;
   initialFocusThoughtId?: number | null;
+  initialFocusSpaceId?: number | null;
   onConsumeInitialFocus?: () => void;
 }
 
 export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
   spaces,
   activeSpace,
+  isAllSpaces,
+  defaultWriteSpace,
   onSelectSpace,
   onOpenCreateSpace,
   onOpenSpaceSettings,
@@ -65,16 +72,24 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
   onSpacesNeedRefresh,
   realtimeTick,
   initialFocusThoughtId,
+  initialFocusSpaceId,
   onConsumeInitialFocus,
 }) => {
   const { user } = useAuth();
   const { L } = useLanguage();
   const translator = useContentTranslation();
 
+  const spacesById = useMemo(() => new Map(spaces.map((s) => [s.id, s])), [spaces]);
+  const totalUnread = useMemo(() => spaces.reduce((sum, s) => sum + (s.unread_count || 0), 0), [spaces]);
+  const hasContext = isAllSpaces ? spaces.length > 0 : Boolean(activeSpace);
+
   const [thoughts, setThoughts] = useState<SharedThought[]>([]);
   const [loading, setLoading] = useState(false);
 
   // 1-Second Quick Drop Composer
+  const [composerSpaceId, setComposerSpaceId] = useState<number>(
+    defaultWriteSpace?.id ?? spaces[0]?.id ?? 0
+  );
   const [quickContent, setQuickContent] = useState('');
   const [quickTitle, setQuickTitle] = useState('');
   const [quickTagsText, setQuickTagsText] = useState('');
@@ -88,10 +103,24 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
 
   // Modals
   const [detailThoughtId, setDetailThoughtId] = useState<number | null>(null);
+  const [detailThoughtSpaceId, setDetailThoughtSpaceId] = useState<number | null>(null);
   const [detailInitialEditMode, setDetailInitialEditMode] = useState(false);
   const [proposingThought, setProposingThought] = useState<SharedThought | null>(null);
   const [sendingToMindmapThought, setSendingToMindmapThought] = useState<SharedThought | null>(null);
   const [toastMsg, setToastMsg] = useState('');
+
+  useEffect(() => {
+    if (!isAllSpaces) return;
+    setComposerSpaceId((cur) => {
+      if (cur && spaces.some((s) => s.id === cur)) return cur;
+      return defaultWriteSpace?.id ?? spaces[0]?.id ?? 0;
+    });
+  }, [isAllSpaces, defaultWriteSpace?.id, spaces]);
+
+  const effectiveComposerSpace = useMemo(() => {
+    if (!isAllSpaces) return activeSpace;
+    return spacesById.get(composerSpaceId) || defaultWriteSpace || spaces[0] || null;
+  }, [isAllSpaces, activeSpace, spacesById, composerSpaceId, defaultWriteSpace, spaces]);
 
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
@@ -101,33 +130,35 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
   }, []);
 
   const loadThoughts = useCallback(async () => {
-    if (!activeSpace) return;
+    if (!hasContext) return;
     try {
-      const res = await api.get<{ thoughts: SharedThought[] }>(`/spaces/${activeSpace.id}/thoughts`);
+      const endpoint = isAllSpaces ? '/spaces/all/thoughts' : `/spaces/${activeSpace!.id}/thoughts`;
+      const res = await api.get<{ thoughts: SharedThought[] }>(endpoint);
       setThoughts(res.thoughts || []);
     } catch {
       // ignore transient error
     }
-  }, [activeSpace?.id]);
+  }, [hasContext, isAllSpaces, activeSpace?.id]);
 
   useEffect(() => {
-    if (!activeSpace) return;
+    if (!hasContext) return;
     setLoading(true);
     void loadThoughts().finally(() => setLoading(false));
-  }, [activeSpace?.id, loadThoughts]);
+  }, [hasContext, isAllSpaces, activeSpace?.id, loadThoughts]);
 
   useEffect(() => {
-    if (activeSpace && realtimeTick > 0) {
+    if (hasContext && realtimeTick > 0) {
       void loadThoughts();
     }
-  }, [realtimeTick, activeSpace?.id, loadThoughts]);
+  }, [realtimeTick, hasContext, isAllSpaces, activeSpace?.id, loadThoughts]);
 
   useEffect(() => {
     if (initialFocusThoughtId) {
+      setDetailThoughtSpaceId(initialFocusSpaceId ?? null);
       setDetailThoughtId(initialFocusThoughtId);
       onConsumeInitialFocus?.();
     }
-  }, [initialFocusThoughtId, onConsumeInitialFocus]);
+  }, [initialFocusThoughtId, initialFocusSpaceId, onConsumeInitialFocus]);
 
   const allTags = useMemo(() => {
     const counts = new Map<string, number>();
@@ -162,7 +193,8 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
 
   const handleQuickPost = async (e?: React.FormEvent) => {
     e?.preventDefault();
-    if (!activeSpace || !quickContent.trim() || posting) return;
+    const targetSpace = effectiveComposerSpace;
+    if (!targetSpace || !quickContent.trim() || posting) return;
     try {
       setPosting(true);
       const postedImportant = quickImportant;
@@ -170,7 +202,7 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
         .split(/[,\s]+/)
         .map((s) => s.replace(/^#/, '').trim())
         .filter(Boolean);
-      await api.post(`/spaces/${activeSpace.id}/thoughts`, {
+      await api.post(`/spaces/${targetSpace.id}/thoughts`, {
         title: quickTitle.trim(),
         content: quickContent.trim(),
         tags,
@@ -192,22 +224,26 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
     }
   };
 
-  const handleCardReact = async (e: React.MouseEvent, thoughtId: number, stance: ThoughtStance) => {
+  const handleCardReact = async (e: React.MouseEvent, thought: SharedThought, stance: ThoughtStance) => {
     e.stopPropagation();
-    if (!activeSpace) return;
-    const res = await api.post<{ thought: SharedThought }>(`/spaces/${activeSpace.id}/thoughts/${thoughtId}/react`, {
-      stance,
-    });
-    setThoughts((prev) => prev.map((t) => (t.id === thoughtId ? res.thought : t)));
+    const targetSpaceId = thought.space_id || activeSpace?.id;
+    if (!targetSpaceId) return;
+    const res = await api.post<{ thought: SharedThought }>(
+      `/spaces/${targetSpaceId}/thoughts/${thought.id}/react`,
+      { stance }
+    );
+    setThoughts((prev) => prev.map((t) => (t.id === thought.id ? res.thought : t)));
     onSpacesNeedRefresh();
   };
 
   const handleCardTogglePin = async (e: React.MouseEvent, thought: SharedThought) => {
     e.stopPropagation();
-    if (!activeSpace) return;
-    const res = await api.patch<{ thought: SharedThought }>(`/spaces/${activeSpace.id}/thoughts/${thought.id}`, {
-      is_pinned: !thought.is_pinned,
-    });
+    const targetSpaceId = thought.space_id || activeSpace?.id;
+    if (!targetSpaceId) return;
+    const res = await api.patch<{ thought: SharedThought }>(
+      `/spaces/${targetSpaceId}/thoughts/${thought.id}`,
+      { is_pinned: !thought.is_pinned }
+    );
     setThoughts((prev) =>
       prev
         .map((t) => (t.id === thought.id ? res.thought : t))
@@ -223,17 +259,19 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
   const handleOpenEditModal = (e: React.MouseEvent, thought: SharedThought) => {
     e.stopPropagation();
     setDetailInitialEditMode(true);
+    setDetailThoughtSpaceId(thought.space_id);
     setDetailThoughtId(thought.id);
   };
 
   const handleCardDelete = async (e: React.MouseEvent, thought: SharedThought) => {
     e.stopPropagation();
-    if (!activeSpace) return;
+    const targetSpaceId = thought.space_id || activeSpace?.id;
+    if (!targetSpaceId) return;
     const ok = window.confirm(
       L('이 생각 카드를 삭제할까요?', 'このアイデアを削除しますか？', 'Delete this thought?')
     );
     if (!ok) return;
-    await api.delete(`/spaces/${activeSpace.id}/thoughts/${thought.id}`);
+    await api.delete(`/spaces/${targetSpaceId}/thoughts/${thought.id}`);
     setThoughts((prev) => prev.filter((t) => t.id !== thought.id));
     onSpacesNeedRefresh();
     showToast(L('생각 카드를 삭제했습니다.', 'アイデアを削除しました。', 'Thought deleted.'));
@@ -269,7 +307,25 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
     }
   };
 
-  if (!activeSpace) {
+  const resolvedDetailThoughtSpace = useMemo(() => {
+    if (!detailThoughtId) return null;
+    if (!isAllSpaces && activeSpace) return activeSpace;
+    const found = thoughts.find((t) => t.id === detailThoughtId);
+    const sid = found?.space_id ?? detailThoughtSpaceId;
+    if (sid) return spacesById.get(sid) || defaultWriteSpace || spaces[0] || null;
+    return defaultWriteSpace || spaces[0] || null;
+  }, [detailThoughtId, detailThoughtSpaceId, isAllSpaces, activeSpace, thoughts, spacesById, defaultWriteSpace, spaces]);
+
+  const proposingThoughtSpace = proposingThought
+    ? spacesById.get(proposingThought.space_id) || activeSpace || defaultWriteSpace || null
+    : null;
+  const sendingThoughtSpace = sendingToMindmapThought
+    ? spacesById.get(sendingToMindmapThought.space_id) || activeSpace || defaultWriteSpace || null
+    : null;
+
+  const unreadFeedCount = isAllSpaces ? totalUnread : activeSpace?.unread_count || 0;
+
+  if (!hasContext) {
     return (
       <div className="py-16 text-center text-xs text-charcoal-500">
         {L('공유 스페이스를 불러오는 중...', '共有スペースを読み込み中...', 'Loading shared space...')}
@@ -297,10 +353,18 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
       {/* Top Header Bar */}
       <div className="bg-white rounded-2xl border border-ivory-300 px-3 sm:px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 shadow-2xs">
         <div className="flex items-center gap-2 min-w-0">
-          <span className="w-3 h-3 rounded-full shrink-0" style={{ backgroundColor: activeSpace.color }} />
+          {isAllSpaces ? (
+            <span className="w-3 h-3 rounded-full shrink-0 bg-gradient-to-tr from-forest-700 via-sky-600 to-rose-500" />
+          ) : (
+            <span className="w-3 h-3 rounded-full shrink-0" style={{ backgroundColor: activeSpace!.color }} />
+          )}
           <select
-            value={activeSpace.id}
+            value={isAllSpaces ? '__ALL__' : activeSpace!.id}
             onChange={(e) => {
+              if (e.target.value === '__ALL__') {
+                onSelectSpace('all');
+                return;
+              }
               if (e.target.value === '__NEW__') {
                 onOpenCreateSpace();
                 return;
@@ -309,6 +373,11 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
             }}
             className="text-xs sm:text-sm font-bold text-charcoal-900 bg-ivory-50 border border-ivory-300 rounded-lg px-2 py-1 focus:outline-none focus:ring-2 focus:ring-forest-600 max-w-[200px] sm:max-w-[260px]"
           >
+            {spaces.length >= 2 && (
+              <option value="__ALL__">
+                {L(`전체 (${spaces.length}개 스페이스)`, `すべて (${spaces.length}スペース)`, `All (${spaces.length} spaces)`)}
+              </option>
+            )}
             {spaces.map((s) => (
               <option key={s.id} value={s.id}>
                 {(s.linked_project_count || 0) > 0 || s.linked_project ? '🔗 ' : ''}{s.name} ({s.members.length})
@@ -324,10 +393,12 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
         </div>
 
         <div className="flex items-center gap-1.5 flex-wrap">
-          <LinkedProjectsHeaderControl
-            space={activeSpace}
-            onJumpToMindmapProject={onJumpToMindmapProject}
-          />
+          {!isAllSpaces && activeSpace && (
+            <LinkedProjectsHeaderControl
+              space={activeSpace}
+              onJumpToMindmapProject={onJumpToMindmapProject}
+            />
+          )}
 
           <button
             type="button"
@@ -336,28 +407,30 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
           >
             <Bell className="w-4 h-4 text-forest-800" />
             <span className="hidden sm:inline">{L('새 소식', '新着', 'Feed')}</span>
-            {activeSpace.unread_count > 0 && (
+            {unreadFeedCount > 0 && (
               <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center">
-                {activeSpace.unread_count > 99 ? '99+' : activeSpace.unread_count}
+                {unreadFeedCount > 99 ? '99+' : unreadFeedCount}
               </span>
             )}
           </button>
 
-          <button
-            type="button"
-            onClick={() => onOpenSpaceSettings(activeSpace)}
-            className="relative inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-ivory-100 hover:bg-ivory-200 text-charcoal-800 text-xs font-bold transition"
-            title={L('멤버 초대 · 스페이스 설정', 'メンバー招待・設定', 'Invite & Settings')}
-          >
-            <Users className="w-4 h-4 text-forest-700" />
-            <span className="hidden sm:inline">{activeSpace.members.length}</span>
-            {(activeSpace.pending_join_request_count || 0) > 0 && (
-              <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-amber-500 text-white text-[10px] font-bold flex items-center justify-center">
-                {activeSpace.pending_join_request_count}
-              </span>
-            )}
-            <Settings className="w-3.5 h-3.5 text-charcoal-500" />
-          </button>
+          {!isAllSpaces && activeSpace && (
+            <button
+              type="button"
+              onClick={() => onOpenSpaceSettings(activeSpace)}
+              className="relative inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-ivory-100 hover:bg-ivory-200 text-charcoal-800 text-xs font-bold transition"
+              title={L('멤버 초대 · 스페이스 설정', 'メンバー招待・設定', 'Invite & Settings')}
+            >
+              <Users className="w-4 h-4 text-forest-700" />
+              <span className="hidden sm:inline">{activeSpace.members.length}</span>
+              {(activeSpace.pending_join_request_count || 0) > 0 && (
+                <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-amber-500 text-white text-[10px] font-bold flex items-center justify-center">
+                  {activeSpace.pending_join_request_count}
+                </span>
+              )}
+              <Settings className="w-3.5 h-3.5 text-charcoal-500" />
+            </button>
+          )}
         </div>
       </div>
 
@@ -370,6 +443,30 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
             : 'border-forest-200 focus-within:border-forest-600'
         }`}
       >
+        {isAllSpaces && spaces.length > 1 && effectiveComposerSpace && (
+          <div className="flex items-center justify-between gap-2 pb-1 border-b border-ivory-200">
+            <span className="text-[11px] font-bold text-charcoal-500">
+              {L('저장할 스페이스', '保存先スペース', 'Target Space')}
+            </span>
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span
+                className="w-2.5 h-2.5 rounded-full shrink-0"
+                style={{ backgroundColor: effectiveComposerSpace.color }}
+              />
+              <select
+                value={effectiveComposerSpace.id}
+                onChange={(e) => setComposerSpaceId(Number(e.target.value))}
+                className="text-xs font-bold text-charcoal-900 bg-ivory-50 border border-ivory-300 rounded-lg px-2 py-1 focus:outline-none focus:ring-2 focus:ring-forest-600 max-w-[220px]"
+              >
+                {spaces.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name} ({s.members.length})
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+        )}
         <input
           type="text"
           value={quickTitle}
@@ -577,6 +674,7 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
                 key={t.id}
                 onClick={() => {
                   setDetailInitialEditMode(false);
+                  setDetailThoughtSpaceId(t.space_id);
                   setDetailThoughtId(t.id);
                 }}
                 className={`rounded-2xl border p-4 flex flex-col justify-between gap-3 cursor-pointer transition hover:shadow-md ${
@@ -593,6 +691,7 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
                   {/* Card Header */}
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                      {isAllSpaces && <SpaceOriginBadge space={spacesById.get(t.space_id)} />}
                       {t.is_important ? (
                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border bg-rose-100 text-rose-900 border-rose-300">
                           <AlertCircle className="w-2.5 h-2.5 text-rose-600 shrink-0" />
@@ -701,7 +800,7 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
-                              onJumpToCalendarEvent(ev.id, ev.start_date);
+                              onJumpToCalendarEvent(ev.id, ev.start_date, ev.space_id);
                             }}
                             className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-bold border transition ${
                               isProposed
@@ -749,7 +848,7 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
                   <div className="grid grid-cols-3 gap-1.5">
                     <button
                       type="button"
-                      onClick={(e) => void handleCardReact(e, t.id, 'GOOD')}
+                      onClick={(e) => void handleCardReact(e, t, 'GOOD')}
                       className={`py-1.5 px-1.5 rounded-lg text-[11px] font-bold border transition text-center ${
                         myStance === 'GOOD'
                           ? 'bg-emerald-700 text-white border-emerald-800'
@@ -760,7 +859,7 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={(e) => void handleCardReact(e, t.id, 'THINK')}
+                      onClick={(e) => void handleCardReact(e, t, 'THINK')}
                       className={`py-1.5 px-1.5 rounded-lg text-[11px] font-bold border transition text-center ${
                         myStance === 'THINK'
                           ? 'bg-amber-600 text-white border-amber-700'
@@ -771,7 +870,7 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={(e) => void handleCardReact(e, t.id, 'BAD')}
+                      onClick={(e) => void handleCardReact(e, t, 'BAD')}
                       className={`py-1.5 px-1.5 rounded-lg text-[11px] font-bold border transition text-center ${
                         myStance === 'BAD'
                           ? 'bg-rose-700 text-white border-rose-800'
@@ -825,6 +924,7 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
                       onClick={(e) => {
                         e.stopPropagation();
                         setDetailInitialEditMode(false);
+                        setDetailThoughtSpaceId(t.space_id);
                         setDetailThoughtId(t.id);
                       }}
                       className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-ivory-100 hover:bg-ivory-200 text-charcoal-800 text-[11px] font-bold transition"
@@ -847,47 +947,53 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
       )}
 
       {/* Propose Date -> Calendar Modal */}
-      <ProposeDateModal
-        isOpen={Boolean(proposingThought)}
-        onClose={() => setProposingThought(null)}
-        space={activeSpace}
-        thought={proposingThought}
-        onProposed={(ev) => {
-          void loadThoughts();
-          onSpacesNeedRefresh();
-          showToast(
-            ev.event_status === 'CONFIRMED'
-              ? L(`${ev.start_date} 정식 일정으로 등록했습니다!`, `${ev.start_date} に確定予定として登録しました！`, `Confirmed on ${ev.start_date}!`)
-              : L(`${ev.start_date} 날짜 제안을 캘린더에 올렸습니다!`, `${ev.start_date} の日程提案をカレンダーに追加しました！`, `Proposed ${ev.start_date} on Calendar!`)
-          );
-        }}
-      />
+      {proposingThoughtSpace && (
+        <ProposeDateModal
+          isOpen={Boolean(proposingThought)}
+          onClose={() => setProposingThought(null)}
+          space={proposingThoughtSpace}
+          thought={proposingThought}
+          onProposed={(ev) => {
+            void loadThoughts();
+            onSpacesNeedRefresh();
+            showToast(
+              ev.event_status === 'CONFIRMED'
+                ? L(`${ev.start_date} 정식 일정으로 등록했습니다!`, `${ev.start_date} に確定予定として登録しました！`, `Confirmed on ${ev.start_date}!`)
+                : L(`${ev.start_date} 날짜 제안을 캘린더에 올렸습니다!`, `${ev.start_date} の日程提案をカレンダーに追加しました！`, `Proposed ${ev.start_date} on Calendar!`)
+            );
+          }}
+        />
+      )}
 
       {/* Send Thought -> Project Mindmap Modal */}
-      <SendToMindmapModal
-        isOpen={Boolean(sendingToMindmapThought)}
-        onClose={() => setSendingToMindmapThought(null)}
-        space={activeSpace}
-        thought={sendingToMindmapThought}
-        onSent={(res) => {
-          void loadThoughts();
-          onSpacesNeedRefresh();
-          showToast(
-            res.mode === 'NEW_PROJECT'
-              ? L('새 마인드맵 프로젝트로 연결되었습니다! (실시간 양방향 동기화)', '新規マインドマッププロジェクトに連携しました！', 'Linked to new Mindmap project (live sync)!')
-              : L('기존 마인드맵 프로젝트에 연결되었습니다! (실시간 양방향 동기화)', '既存マインドマップに連携しました！', 'Linked to Mindmap project (live sync)!')
-          );
-        }}
-      />
+      {sendingThoughtSpace && (
+        <SendToMindmapModal
+          isOpen={Boolean(sendingToMindmapThought)}
+          onClose={() => setSendingToMindmapThought(null)}
+          space={sendingThoughtSpace}
+          thought={sendingToMindmapThought}
+          onSent={(res) => {
+            void loadThoughts();
+            onSpacesNeedRefresh();
+            showToast(
+              res.mode === 'NEW_PROJECT'
+                ? L('새 마인드맵 프로젝트로 연결되었습니다! (실시간 양방향 동기화)', '新規マインドマッププロジェクトに連携しました！', 'Linked to new Mindmap project (live sync)!')
+                : L('기존 마인드맵 프로젝트에 연결되었습니다! (실시간 양방향 동기화)', '既存マインドマップに連携しました！', 'Linked to Mindmap project (live sync)!')
+            );
+          }}
+        />
+      )}
 
       {/* Thought Detail + Typed Proposals + Merge History Modal */}
       <ThoughtDetailModal
-        isOpen={Boolean(detailThoughtId)}
+        isOpen={Boolean(detailThoughtId && resolvedDetailThoughtSpace)}
         onClose={() => {
           setDetailThoughtId(null);
+          setDetailThoughtSpaceId(null);
           setDetailInitialEditMode(false);
         }}
-        space={activeSpace}
+        space={resolvedDetailThoughtSpace}
+        showSpaceBadge={isAllSpaces}
         thoughtId={detailThoughtId}
         initialEditMode={detailInitialEditMode}
         realtimeTick={realtimeTick}

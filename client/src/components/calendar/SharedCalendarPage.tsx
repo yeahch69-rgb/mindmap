@@ -25,7 +25,7 @@ import {
 } from 'lucide-react';
 import { api } from '../../api/client';
 import { useLanguage } from '../../context/LanguageContext';
-import { CalendarEventItem, CollabSpace, SpaceAnniversary } from '../../types/spaces';
+import { CalendarEventItem, CollabSpace, SpaceAnniversary, SpaceSelection } from '../../types/spaces';
 import {
   AnniversaryDDaySummary,
   AnniversaryOccurrence,
@@ -57,20 +57,24 @@ import { EventDetailChatModal } from './EventDetailChatModal';
 import { MobileDayBottomSheet } from './MobileDayBottomSheet';
 import { QuickAddBottomSheet } from './QuickAddBottomSheet';
 import { LinkedProjectsHeaderControl } from '../spaces/LinkedProjectsHeaderControl';
+import { SpaceOriginBadge } from '../spaces/SpaceOriginBadge';
 
 interface SharedCalendarPageProps {
   spaces: CollabSpace[];
   activeSpace: CollabSpace | null;
-  onSelectSpace: (spaceId: number) => void;
+  isAllSpaces: boolean;
+  defaultWriteSpace: CollabSpace | null;
+  onSelectSpace: (spaceId: SpaceSelection) => void;
   onOpenCreateSpace: () => void;
   onOpenSpaceSettings: (space: CollabSpace) => void;
   onOpenActivityFeed: () => void;
-  onJumpToThought: (thoughtId: number) => void;
+  onJumpToThought: (thoughtId: number, spaceId?: number) => void;
   onJumpToMindmapProject: (projectId: number) => void;
   onSpacesNeedRefresh: () => void;
   realtimeTick: number;
   initialFocusEventId?: number | null;
   initialFocusDate?: string | null;
+  initialFocusSpaceId?: number | null;
   onConsumeInitialFocus?: () => void;
 }
 
@@ -95,6 +99,8 @@ interface CalendarMonthPaneProps {
   expandedInstances: ExpandedEventInstance[];
   anniversariesByDate: Record<string, AnniversaryOccurrence[]>;
   shiftBadgesByDate?: Record<string, CompactShiftBadge>;
+  spacesById?: Map<number, CollabSpace>;
+  showSpaceBadge?: boolean;
   weekdays: string[];
   todayStr: string;
   selectedDate: string;
@@ -127,6 +133,8 @@ const CalendarMonthPane = React.memo<CalendarMonthPaneProps>(
     expandedInstances,
     anniversariesByDate,
     shiftBadgesByDate,
+    spacesById,
+    showSpaceBadge = false,
     weekdays,
     todayStr,
     selectedDate,
@@ -260,7 +268,12 @@ const CalendarMonthPane = React.memo<CalendarMonthPaneProps>(
                                         }
                                       : undefined
                                   }
-                                  title={dayAnnivs.map((a) => `🎂 ${a.anniversary.title}`).join('\n')}
+                                  title={dayAnnivs
+                                    .map((a) => {
+                                      const sp = showSpaceBadge ? spacesById?.get(a.anniversary.space_id) : null;
+                                      return sp ? `[${sp.name}] 🎂 ${a.anniversary.title}` : `🎂 ${a.anniversary.title}`;
+                                    })
+                                    .join('\n')}
                                   className={`min-w-0 max-w-full inline-flex items-center gap-0.5 px-1 py-0.5 rounded-md bg-rose-100 hover:bg-rose-200 text-rose-800 border border-rose-200/90 text-[9px] sm:text-[10px] font-bold leading-none transition overflow-hidden ${
                                     isActive ? 'cursor-pointer' : 'pointer-events-none'
                                   }`}
@@ -325,6 +338,7 @@ const CalendarMonthPane = React.memo<CalendarMonthPaneProps>(
                           {laneBars.map((bar) => {
                             const ev = bar.instance.event;
                             const isProposed = ev.event_status === 'PROPOSED';
+                            const evSpace = showSpaceBadge ? spacesById?.get(ev.space_id) : null;
 
                             return (
                               <div
@@ -362,13 +376,23 @@ const CalendarMonthPane = React.memo<CalendarMonthPaneProps>(
                                 onPointerUp={isActive ? onClearLongPress : undefined}
                                 onPointerCancel={isActive ? onClearLongPress : undefined}
                                 onPointerLeave={isActive ? onClearLongPress : undefined}
-                                title={isActive ? `${ev.title}${ev.is_all_day ? '' : ` (${ev.start_time})`}` : undefined}
+                                title={
+                                  isActive
+                                    ? `${evSpace ? `[${evSpace.name}] ` : ''}${ev.title}${ev.is_all_day ? '' : ` (${ev.start_time})`}`
+                                    : undefined
+                                }
                                 className={`${isActive ? 'pointer-events-auto cursor-pointer hover:brightness-95' : 'pointer-events-none'} mx-[1px] px-1 h-[19px] sm:h-[20px] flex items-center gap-0.5 text-[10px] sm:text-[11px] font-bold overflow-hidden whitespace-nowrap [text-overflow:clip] transition ${
                                   bar.continuesBefore ? 'rounded-l-none' : 'rounded-l-md'
                                 } ${bar.continuesAfter ? 'rounded-r-none' : 'rounded-r-md'} ${
                                   isProposed ? 'border border-dashed' : ''
                                 }`}
                               >
+                                {evSpace && !bar.continuesBefore && (
+                                  <span
+                                    className="w-1.5 h-1.5 rounded-full shrink-0 ring-1 ring-white/85"
+                                    style={{ backgroundColor: evSpace.color }}
+                                  />
+                                )}
                                 {isProposed && <span className="shrink-0">?</span>}
                                 {!ev.is_all_day && ev.start_time && !bar.continuesBefore && (
                                   <span className="opacity-85 shrink-0 hidden sm:inline text-[9px]">
@@ -408,6 +432,8 @@ CalendarMonthPane.displayName = 'CalendarMonthPane';
 export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
   spaces,
   activeSpace,
+  isAllSpaces,
+  defaultWriteSpace,
   onSelectSpace,
   onOpenCreateSpace,
   onOpenSpaceSettings,
@@ -418,6 +444,7 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
   realtimeTick,
   initialFocusEventId,
   initialFocusDate,
+  initialFocusSpaceId,
   onConsumeInitialFocus,
 }) => {
   const { L, language } = useLanguage();
@@ -429,6 +456,10 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
     []
   );
 
+  const spacesById = useMemo(() => new Map(spaces.map((s) => [s.id, s])), [spaces]);
+  const totalUnread = useMemo(() => spaces.reduce((sum, s) => sum + (s.unread_count || 0), 0), [spaces]);
+  const hasContext = isAllSpaces ? spaces.length > 0 : Boolean(activeSpace);
+
   const [viewYear, setViewYear] = useState(todayParsed.year);
   const [viewMonth0, setViewMonth0] = useState(todayParsed.month - 1);
   const [selectedDate, setSelectedDate] = useState(todayStr);
@@ -438,6 +469,7 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
   const [anniversaries, setAnniversaries] = useState<SpaceAnniversary[]>([]);
   const [syncedShiftsByDate, setSyncedShiftsByDate] = useState<Record<string, SyncedShiftRow>>({});
   const [anniversaryManagerOpen, setAnniversaryManagerOpen] = useState(false);
+  const [anniversaryManageSpaceId, setAnniversaryManageSpaceId] = useState<number | null>(null);
   const [detailAnniversary, setDetailAnniversary] = useState<{
     anniversary: SpaceAnniversary;
     occurrence: AnniversaryOccurrence | null;
@@ -450,6 +482,7 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
   const [editorInitialDate, setEditorInitialDate] = useState(todayStr);
   const [editingEvent, setEditingEvent] = useState<CalendarEventItem | null>(null);
   const [detailEventId, setDetailEventId] = useState<number | null>(null);
+  const [detailEventSpaceId, setDetailEventSpaceId] = useState<number | null>(null);
 
   // Long-press / Right-click popups & Mobile slide-up bottom sheet
   const [quickAddDate, setQuickAddDate] = useState<string | null>(null);
@@ -533,14 +566,14 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
   }, []);
 
   const loadEvents = useCallback(async () => {
-    if (!activeSpace) return;
+    if (!hasContext) return;
     try {
+      const evEndpoint = isAllSpaces ? '/spaces/all/events' : `/spaces/${activeSpace!.id}/events`;
+      const annEndpoint = isAllSpaces ? '/spaces/all/anniversaries' : `/spaces/${activeSpace!.id}/anniversaries`;
       const [evRes, annRes] = await Promise.all([
-        api.get<{ events: CalendarEventItem[]; recentEvents: CalendarEventItem[] }>(
-          `/spaces/${activeSpace.id}/events`
-        ),
+        api.get<{ events: CalendarEventItem[]; recentEvents: CalendarEventItem[] }>(evEndpoint),
         api
-          .get<{ anniversaries: SpaceAnniversary[] }>(`/spaces/${activeSpace.id}/anniversaries`)
+          .get<{ anniversaries: SpaceAnniversary[] }>(annEndpoint)
           .catch(() => ({ anniversaries: [] as SpaceAnniversary[] })),
       ]);
       setEvents(evRes.events || []);
@@ -549,19 +582,19 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
     } catch {
       // ignore transient error
     }
-  }, [activeSpace?.id]);
+  }, [hasContext, isAllSpaces, activeSpace?.id]);
 
   useEffect(() => {
-    if (!activeSpace) return;
+    if (!hasContext) return;
     setLoading(true);
     void loadEvents().finally(() => setLoading(false));
-  }, [activeSpace?.id, loadEvents]);
+  }, [hasContext, isAllSpaces, activeSpace?.id, loadEvents]);
 
   useEffect(() => {
-    if (activeSpace && realtimeTick > 0) {
+    if (hasContext && realtimeTick > 0) {
       void loadEvents();
     }
-  }, [realtimeTick, activeSpace?.id, loadEvents]);
+  }, [realtimeTick, hasContext, isAllSpaces, activeSpace?.id, loadEvents]);
 
   const resetPaneStylesImmediate = useCallback(() => {
     const prevEl = prevPaneRef.current;
@@ -623,12 +656,13 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
       setSelectedDate(initialFocusDate);
     }
     if (initialFocusEventId) {
+      setDetailEventSpaceId(initialFocusSpaceId ?? null);
       setDetailEventId(initialFocusEventId);
     }
     if (initialFocusDate || initialFocusEventId) {
       onConsumeInitialFocus?.();
     }
-  }, [initialFocusEventId, initialFocusDate, onConsumeInitialFocus, jumpToYearMonth]);
+  }, [initialFocusEventId, initialFocusDate, initialFocusSpaceId, onConsumeInitialFocus, jumpToYearMonth]);
 
   const prevYM = useMemo(() => shiftYearMonth(viewYear, viewMonth0, -1), [viewYear, viewMonth0]);
   const nextYM = useMemo(() => shiftYearMonth(viewYear, viewMonth0, 1), [viewYear, viewMonth0]);
@@ -638,18 +672,19 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
   const nextWeeks = useMemo(() => buildMonthGrid(nextYM.year, nextYM.month0), [nextYM.year, nextYM.month0]);
 
   useEffect(() => {
-    if (!activeSpace?.id) {
+    if (!hasContext) {
       setSyncedShiftsByDate({});
       return;
     }
     let cancelled = false;
     const rangeStart = prevWeeks[0][0].ymd;
     const rangeEnd = nextWeeks[nextWeeks.length - 1][6].ymd;
+    const shiftEndpoint = isAllSpaces
+      ? `/spaces/all/synced-shifts?startDate=${encodeURIComponent(rangeStart)}&endDate=${encodeURIComponent(rangeEnd)}`
+      : `/spaces/${activeSpace!.id}/synced-shifts?startDate=${encodeURIComponent(rangeStart)}&endDate=${encodeURIComponent(rangeEnd)}`;
 
     api
-      .get<{ enabled: boolean; shifts: SyncedShiftRow[] }>(
-        `/spaces/${activeSpace.id}/synced-shifts?startDate=${encodeURIComponent(rangeStart)}&endDate=${encodeURIComponent(rangeEnd)}`
-      )
+      .get<{ enabled: boolean; shifts: SyncedShiftRow[] }>(shiftEndpoint)
       .then((res) => {
         if (cancelled) return;
         if (!res?.enabled || !Array.isArray(res.shifts)) {
@@ -675,7 +710,7 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [activeSpace?.id, prevWeeks, nextWeeks, realtimeTick]);
+  }, [hasContext, isAllSpaces, activeSpace?.id, prevWeeks, nextWeeks, realtimeTick]);
 
   const shiftBadgesByDate = useMemo(() => {
     const badges: Record<string, CompactShiftBadge> = {};
@@ -1016,10 +1051,11 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
 
   // Execute Move or Copy onto targetDate
   const executeMoveOrCopy = async (type: 'move' | 'copy', event: CalendarEventItem, targetDate: string) => {
-    if (!activeSpace) return;
+    const targetSpaceId = event.space_id || activeSpace?.id;
+    if (!targetSpaceId) return;
     try {
       if (type === 'move') {
-        await api.post(`/spaces/${activeSpace.id}/events/${event.id}/move`, { targetDate });
+        await api.post(`/spaces/${targetSpaceId}/events/${event.id}/move`, { targetDate });
         showToast(
           L(
             `'${event.title}' 일정을 ${targetDate}로 이동했습니다.`,
@@ -1028,7 +1064,7 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
           )
         );
       } else {
-        await api.post(`/spaces/${activeSpace.id}/events/${event.id}/copy`, { targetDate });
+        await api.post(`/spaces/${targetSpaceId}/events/${event.id}/copy`, { targetDate });
         showToast(
           L(
             `'${event.title}' 일정을 ${targetDate}에 복사했습니다.`,
@@ -1047,12 +1083,13 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
   };
 
   const handleDeleteEventQuick = async (event: CalendarEventItem) => {
-    if (!activeSpace) return;
+    const targetSpaceId = event.space_id || activeSpace?.id;
+    if (!targetSpaceId) return;
     const ok = window.confirm(
       L(`'${event.title}' 일정을 삭제할까요?`, `「${event.title}」を削除しますか？`, `Delete '${event.title}'?`)
     );
     if (!ok) return;
-    await api.delete(`/spaces/${activeSpace.id}/events/${event.id}`);
+    await api.delete(`/spaces/${targetSpaceId}/events/${event.id}`);
     setEventActionTarget(null);
     await loadEvents();
     onSpacesNeedRefresh();
@@ -1229,7 +1266,7 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
       viewport.removeEventListener('touchend', onTouchEnd);
       viewport.removeEventListener('touchcancel', onTouchCancel);
     };
-  }, [Boolean(activeSpace), applyDragFrame, clearLongPress, isCardDragBlocking, startCommitSlide, startSnapBackSlide]);
+  }, [hasContext, applyDragFrame, clearLongPress, isCardDragBlocking, startCommitSlide, startSnapBackSlide]);
 
   const startLongPress = (e: React.PointerEvent, onTrigger: () => void) => {
     if (isCardDragBlocking() || isSwipeBlocking()) return;
@@ -1482,6 +1519,7 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
       return;
     }
     setSelectedDate(startDate);
+    setDetailEventSpaceId(ev.space_id);
     setDetailEventId(ev.id);
   };
 
@@ -1528,7 +1566,18 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
   const weekdays = language === 'ja' ? WEEKDAYS_JA : language === 'en' ? WEEKDAYS_EN : WEEKDAYS_KO;
   const headerYM = animTargetYM ?? { year: viewYear, month0: viewMonth0 };
 
-  if (!activeSpace) {
+  const resolvedDetailEventSpace = useMemo(() => {
+    if (!detailEventId) return null;
+    if (!isAllSpaces && activeSpace) return activeSpace;
+    const foundEv = events.find((e) => e.id === detailEventId) || recentEvents.find((e) => e.id === detailEventId);
+    const sid = foundEv?.space_id ?? detailEventSpaceId;
+    if (sid) return spacesById.get(sid) || defaultWriteSpace || spaces[0] || null;
+    return defaultWriteSpace || spaces[0] || null;
+  }, [detailEventId, detailEventSpaceId, isAllSpaces, activeSpace, events, recentEvents, spacesById, defaultWriteSpace, spaces]);
+
+  const unreadFeedCount = isAllSpaces ? totalUnread : activeSpace?.unread_count || 0;
+
+  if (!hasContext) {
     return (
       <div className="py-16 text-center text-xs text-charcoal-500">
         {L('공유 스페이스를 불러오는 중...', '共有スペースを読み込み中...', 'Loading shared space...')}
@@ -1550,10 +1599,18 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
         {/* Left: Space Switcher (especially handy on mobile/tablet!) + Month controls */}
         <div className="flex flex-wrap items-center gap-2 min-w-0">
           <div className="flex items-center gap-1.5">
-            <span className="w-3 h-3 rounded-full shrink-0" style={{ backgroundColor: activeSpace.color }} />
+            {isAllSpaces ? (
+              <span className="w-3 h-3 rounded-full shrink-0 bg-gradient-to-tr from-forest-700 via-sky-600 to-rose-500" />
+            ) : (
+              <span className="w-3 h-3 rounded-full shrink-0" style={{ backgroundColor: activeSpace!.color }} />
+            )}
             <select
-              value={activeSpace.id}
+              value={isAllSpaces ? '__ALL__' : activeSpace!.id}
               onChange={(e) => {
+                if (e.target.value === '__ALL__') {
+                  onSelectSpace('all');
+                  return;
+                }
                 if (e.target.value === '__NEW__') {
                   onOpenCreateSpace();
                   return;
@@ -1562,6 +1619,11 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
               }}
               className="text-xs sm:text-sm font-bold text-charcoal-900 bg-ivory-50 border border-ivory-300 rounded-lg px-2 py-1 focus:outline-none focus:ring-2 focus:ring-forest-600 max-w-[180px] sm:max-w-[240px]"
             >
+              {spaces.length >= 2 && (
+                <option value="__ALL__">
+                  {L(`전체 (${spaces.length}개 스페이스)`, `すべて (${spaces.length}スペース)`, `All (${spaces.length} spaces)`)}
+                </option>
+              )}
               {spaces.map((s) => (
                 <option key={s.id} value={s.id}>
                   {(s.linked_project_count || 0) > 0 || s.linked_project ? '🔗 ' : ''}{s.name} ({s.members.length})
@@ -1606,10 +1668,12 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
 
         {/* Right: Actions (Linked Project(s), Feed Bell, Space Settings, Add Event) */}
         <div className="flex items-center gap-1.5 flex-wrap">
-          <LinkedProjectsHeaderControl
-            space={activeSpace}
-            onJumpToMindmapProject={onJumpToMindmapProject}
-          />
+          {!isAllSpaces && activeSpace && (
+            <LinkedProjectsHeaderControl
+              space={activeSpace}
+              onJumpToMindmapProject={onJumpToMindmapProject}
+            />
+          )}
 
           <button
             type="button"
@@ -1619,28 +1683,30 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
           >
             <Bell className="w-4 h-4 text-forest-800" />
             <span className="hidden sm:inline">{L('새 소식', '新着', 'Feed')}</span>
-            {activeSpace.unread_count > 0 && (
+            {unreadFeedCount > 0 && (
               <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center">
-                {activeSpace.unread_count > 99 ? '99+' : activeSpace.unread_count}
+                {unreadFeedCount > 99 ? '99+' : unreadFeedCount}
               </span>
             )}
           </button>
 
-          <button
-            type="button"
-            onClick={() => onOpenSpaceSettings(activeSpace)}
-            className="relative inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-ivory-100 hover:bg-ivory-200 text-charcoal-800 text-xs font-bold transition"
-            title={L('멤버 초대 · 라벨 · 스페이스 설정', '招待・ラベル・設定', 'Invite & Settings')}
-          >
-            <Users className="w-4 h-4 text-forest-700" />
-            <span className="hidden sm:inline">{activeSpace.members.length}</span>
-            {(activeSpace.pending_join_request_count || 0) > 0 && (
-              <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-amber-500 text-white text-[10px] font-bold flex items-center justify-center">
-                {activeSpace.pending_join_request_count}
-              </span>
-            )}
-            <Settings className="w-3.5 h-3.5 text-charcoal-500" />
-          </button>
+          {!isAllSpaces && activeSpace && (
+            <button
+              type="button"
+              onClick={() => onOpenSpaceSettings(activeSpace)}
+              className="relative inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-ivory-100 hover:bg-ivory-200 text-charcoal-800 text-xs font-bold transition"
+              title={L('멤버 초대 · 라벨 · 스페이스 설정', '招待・ラベル・設定', 'Invite & Settings')}
+            >
+              <Users className="w-4 h-4 text-forest-700" />
+              <span className="hidden sm:inline">{activeSpace.members.length}</span>
+              {(activeSpace.pending_join_request_count || 0) > 0 && (
+                <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-amber-500 text-white text-[10px] font-bold flex items-center justify-center">
+                  {activeSpace.pending_join_request_count}
+                </span>
+              )}
+              <Settings className="w-3.5 h-3.5 text-charcoal-500" />
+            </button>
+          )}
 
           <Button size="sm" onClick={() => openNewEventForDate(selectedDate)}>
             <Plus className="w-4 h-4 sm:mr-1" />
@@ -1653,8 +1719,13 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
       <CalendarAnniversaryBar
         anniversaries={anniversaries}
         todayStr={todayStr}
+        spacesById={spacesById}
+        showSpaceBadge={isAllSpaces}
         onSelectAnniversary={handleSelectAnniversarySummary}
-        onManageAnniversaries={() => setAnniversaryManagerOpen(true)}
+        onManageAnniversaries={() => {
+          setAnniversaryManageSpaceId(null);
+          setAnniversaryManagerOpen(true);
+        }}
       />
 
       {/* Active Move / Copy Mode Banner */}
@@ -1695,6 +1766,7 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
           </span>
           {proposedEventsInSpace.map((pe) => {
             const okCount = pe.votes.filter((v) => v.vote === 'AVAILABLE').length;
+            const peSpace = isAllSpaces ? spacesById.get(pe.space_id) : null;
             return (
               <button
                 key={pe.id}
@@ -1703,10 +1775,12 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
                   const p = parseYmd(pe.start_date);
                   jumpToYearMonth(p.year, p.month - 1);
                   setSelectedDate(pe.start_date);
+                  setDetailEventSpaceId(pe.space_id);
                   setDetailEventId(pe.id);
                 }}
                 className="shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white hover:bg-amber-100 border border-amber-300 text-[11px] font-bold text-amber-950 transition"
               >
+                {peSpace && <SpaceOriginBadge space={peSpace} />}
                 <span>{formatShortDate(pe.start_date)}</span>
                 <span className="truncate max-w-[140px]">{pe.title}</span>
                 <span className="text-emerald-700">👍{okCount}</span>
@@ -1742,6 +1816,8 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
                 expandedInstances={prevExpandedInstances}
                 anniversariesByDate={prevAnniversariesByDate}
                 shiftBadgesByDate={shiftBadgesByDate}
+                spacesById={spacesById}
+                showSpaceBadge={isAllSpaces}
                 weekdays={weekdays}
                 todayStr={todayStr}
                 selectedDate={selectedDate}
@@ -1762,6 +1838,8 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
                 expandedInstances={expandedInstances}
                 anniversariesByDate={anniversariesByDate}
                 shiftBadgesByDate={shiftBadgesByDate}
+                spacesById={spacesById}
+                showSpaceBadge={isAllSpaces}
                 weekdays={weekdays}
                 todayStr={todayStr}
                 selectedDate={selectedDate}
@@ -1805,6 +1883,8 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
                 expandedInstances={nextExpandedInstances}
                 anniversariesByDate={nextAnniversariesByDate}
                 shiftBadgesByDate={shiftBadgesByDate}
+                spacesById={spacesById}
+                showSpaceBadge={isAllSpaces}
                 weekdays={weekdays}
                 todayStr={todayStr}
                 selectedDate={selectedDate}
@@ -1912,6 +1992,7 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
                     </span>
                     <div className="min-w-0 flex-1 space-y-1.5">
                       <div className="flex flex-wrap items-center gap-1.5">
+                        {isAllSpaces && <SpaceOriginBadge space={spacesById.get(ann.space_id)} />}
                         {dday && (
                           <span
                             className={`px-1.5 py-0.5 rounded-full text-[10px] font-extrabold shrink-0 ${
@@ -2019,7 +2100,10 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
                 return (
                   <div
                     key={inst.instanceKey}
-                    onClick={() => setDetailEventId(ev.id)}
+                    onClick={() => {
+                      setDetailEventSpaceId(ev.space_id);
+                      setDetailEventId(ev.id);
+                    }}
                     onContextMenu={(e) => {
                       e.preventDefault();
                       setEventActionTarget(ev);
@@ -2037,7 +2121,8 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
                       />
                       <div className="min-w-0 flex-1 space-y-1.5">
                         <div className="flex items-start justify-between gap-2">
-                          <div className="text-xs sm:text-[13px] font-bold text-charcoal-900 leading-snug break-words flex items-start gap-1.5 min-w-0">
+                          <div className="text-xs sm:text-[13px] font-bold text-charcoal-900 leading-snug break-words flex flex-wrap items-center gap-1.5 min-w-0">
+                            {isAllSpaces && <SpaceOriginBadge space={spacesById.get(ev.space_id)} />}
                             {isProposed && (
                               <span className="px-1.5 py-0.5 rounded bg-amber-200 text-amber-950 text-[10px] font-bold shrink-0 mt-0.5">
                                 {L('제안', '提案', 'Prop')}
@@ -2156,6 +2241,8 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
         targetDate={quickAddDate}
         onClose={() => setQuickAddDate(null)}
         recentEvents={recentEvents}
+        spacesById={spacesById}
+        showSpaceBadge={isAllSpaces}
         onCreateNewEvent={(dt) => openNewEventForDate(dt)}
         onCopyRecentEvent={(rev, dt) => void executeMoveOrCopy('copy', rev, dt)}
       />
@@ -2167,7 +2254,8 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
         size="lg"
         title={
           eventActionTarget ? (
-            <div className="flex items-center gap-2 min-w-0">
+            <div className="flex items-center gap-2 min-w-0 flex-wrap">
+              {isAllSpaces && <SpaceOriginBadge space={spacesById.get(eventActionTarget.space_id)} size="sm" />}
               <span className="w-3 h-3 rounded-full shrink-0" style={{ backgroundColor: eventActionTarget.color }} />
               <span className="truncate">{eventActionTarget.title}</span>
             </div>
@@ -2217,7 +2305,9 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
               type="button"
               onClick={() => {
                 const id = eventActionTarget.id;
+                const sid = eventActionTarget.space_id;
                 setEventActionTarget(null);
+                setDetailEventSpaceId(sid);
                 setDetailEventId(id);
               }}
               className="w-full px-3.5 py-2.5 rounded-xl bg-white hover:bg-ivory-100 border border-ivory-300 text-charcoal-800 text-xs font-bold flex items-center gap-2.5 transition"
@@ -2260,7 +2350,14 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
           setEditorOpen(false);
           setEditingEvent(null);
         }}
-        space={activeSpace}
+        space={
+          editingEvent
+            ? spacesById.get(editingEvent.space_id) || activeSpace || defaultWriteSpace
+            : activeSpace || defaultWriteSpace
+        }
+        availableSpaces={spaces}
+        showSpaceSelector={isAllSpaces}
+        showSpaceBadge={isAllSpaces}
         initialDate={editorInitialDate}
         editingEvent={editingEvent}
         onSaved={(saved) => {
@@ -2280,7 +2377,13 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
         dayEvents={selectedDayEvents}
         dayAnniversaries={selectedDayAnniversaries}
         dayShiftBadge={selectedDayShiftBadge}
-        onOpenEventDetail={(id) => setDetailEventId(id)}
+        spacesById={spacesById}
+        showSpaceBadge={isAllSpaces}
+        onOpenEventDetail={(id) => {
+          const found = events.find((e) => e.id === id);
+          setDetailEventSpaceId(found?.space_id ?? null);
+          setDetailEventId(id);
+        }}
         onOpenAnniversaryDetail={(occ) =>
           setDetailAnniversary({ anniversary: occ.anniversary, occurrence: occ })
         }
@@ -2299,6 +2402,8 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
         isOpen={Boolean(detailAnniversary)}
         onClose={() => setDetailAnniversary(null)}
         anniversary={detailAnniversary?.anniversary ?? null}
+        space={detailAnniversary ? spacesById.get(detailAnniversary.anniversary.space_id) ?? null : null}
+        showSpaceBadge={isAllSpaces}
         focusedOccurrence={detailAnniversary?.occurrence ?? null}
         todayStr={todayStr}
         onJumpToDate={(ymd) => {
@@ -2306,14 +2411,26 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
           jumpToYearMonth(p.year, p.month - 1);
           setSelectedDate(ymd);
         }}
-        onOpenManage={() => setAnniversaryManagerOpen(true)}
+        onOpenManage={() => {
+          setAnniversaryManageSpaceId(detailAnniversary?.anniversary.space_id ?? null);
+          setAnniversaryManagerOpen(true);
+        }}
       />
 
       {/* Dedicated Anniversaries & D-Day Manager Modal */}
       <AnniversaryManagerModal
         isOpen={anniversaryManagerOpen}
-        onClose={() => setAnniversaryManagerOpen(false)}
-        space={activeSpace}
+        onClose={() => {
+          setAnniversaryManagerOpen(false);
+          setAnniversaryManageSpaceId(null);
+        }}
+        space={
+          isAllSpaces
+            ? (anniversaryManageSpaceId ? spacesById.get(anniversaryManageSpaceId) : null) || defaultWriteSpace
+            : activeSpace
+        }
+        spaces={spaces}
+        isAllSpaces={isAllSpaces}
         onChanged={async () => {
           await loadEvents();
           onSpacesNeedRefresh();
@@ -2390,9 +2507,13 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
 
       {/* Event Detail + Chat Modal */}
       <EventDetailChatModal
-        isOpen={Boolean(detailEventId)}
-        onClose={() => setDetailEventId(null)}
-        space={activeSpace}
+        isOpen={Boolean(detailEventId && resolvedDetailEventSpace)}
+        onClose={() => {
+          setDetailEventId(null);
+          setDetailEventSpaceId(null);
+        }}
+        space={resolvedDetailEventSpace}
+        showSpaceBadge={isAllSpaces}
         eventId={detailEventId}
         realtimeTick={realtimeTick}
         onEdit={(ev) => {
