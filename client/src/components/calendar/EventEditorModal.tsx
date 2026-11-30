@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Bell, Calendar, Clock, Link2, MapPin, Repeat, Sparkles } from 'lucide-react';
+import { Calendar, Clock, Link2, MapPin, Repeat, Sparkles } from 'lucide-react';
 import { api } from '../../api/client';
 import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
@@ -8,7 +8,9 @@ import {
   CollabSpace,
   EventStatus,
   RecurrenceType,
+  SharedEventReminder,
 } from '../../types/spaces';
+import { EventReminderPicker, resolveEventRemindersList } from './EventReminderPicker';
 import { Modal } from '../common/Modal';
 import { Button } from '../common/Button';
 import { TranslateButton } from '../common/TranslateButton';
@@ -70,7 +72,7 @@ export const EventEditorModal: React.FC<EventEditorModalProps> = ({
   const [attendeeIds, setAttendeeIds] = useState<number[]>([]);
   const [recurrenceType, setRecurrenceType] = useState<RecurrenceType>('NONE');
   const [recurrenceUntil, setRecurrenceUntil] = useState('');
-  const [reminderMinutes, setReminderMinutes] = useState<string>('');
+  const [reminders, setReminders] = useState<SharedEventReminder[]>([]);
   const [eventStatus, setEventStatus] = useState<EventStatus>('CONFIRMED');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -101,11 +103,7 @@ export const EventEditorModal: React.FC<EventEditorModalProps> = ({
       setAttendeeIds(editingEvent.attendee_ids || []);
       setRecurrenceType(editingEvent.recurrence_type || 'NONE');
       setRecurrenceUntil(editingEvent.recurrence_until || '');
-      setReminderMinutes(
-        editingEvent.reminder_minutes !== null && editingEvent.reminder_minutes !== undefined
-          ? String(editingEvent.reminder_minutes)
-          : ''
-      );
+      setReminders(resolveEventRemindersList(editingEvent));
       setEventStatus(editingEvent.event_status || 'CONFIRMED');
     } else {
       setTitle('');
@@ -123,7 +121,7 @@ export const EventEditorModal: React.FC<EventEditorModalProps> = ({
       setAttendeeIds((initSpace?.members || []).map((m) => m.user_id));
       setRecurrenceType('NONE');
       setRecurrenceUntil('');
-      setReminderMinutes('30');
+      setReminders([]);
       setEventStatus('CONFIRMED');
     }
   }, [isOpen, editingEvent, initialDate, space?.id]);
@@ -164,7 +162,9 @@ export const EventEditorModal: React.FC<EventEditorModalProps> = ({
         attendee_ids: attendeeIds,
         recurrence_type: recurrenceType,
         recurrence_until: recurrenceType !== 'NONE' && recurrenceUntil ? recurrenceUntil : null,
-        reminder_minutes: reminderMinutes === '' ? null : Number(reminderMinutes),
+        reminders,
+        reminder_minutes:
+          reminders.find((r): r is { type: 'RELATIVE'; minutes: number } => r.type === 'RELATIVE')?.minutes ?? null,
         event_status: eventStatus,
       };
 
@@ -417,7 +417,7 @@ export const EventEditorModal: React.FC<EventEditorModalProps> = ({
           )}
         </div>
 
-        {/* Recurrence & Reminder */}
+        {/* Recurrence */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
             <label className="block text-xs font-bold text-charcoal-700 mb-1 flex items-center gap-1">
@@ -435,41 +435,32 @@ export const EventEditorModal: React.FC<EventEditorModalProps> = ({
               <option value="MONTHLY">{L('매월', '毎月', 'Monthly')}</option>
               <option value="YEARLY">{L('매년', '毎年', 'Yearly')}</option>
             </select>
-            {recurrenceType !== 'NONE' && (
-              <div className="mt-1.5">
-                <label className="block text-[10px] font-bold text-charcoal-500 mb-0.5">
-                  {L('반복 종료일 (선택)', '終了日（任意）', 'Repeat until (optional)')}
-                </label>
-                <input
-                  type="date"
-                  value={recurrenceUntil}
-                  min={startDate}
-                  onChange={(e) => setRecurrenceUntil(e.target.value)}
-                  className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-ivory-300 bg-white"
-                />
-              </div>
-            )}
           </div>
 
-          <div>
-            <label className="block text-xs font-bold text-charcoal-700 mb-1 flex items-center gap-1">
-              <Bell className="w-3.5 h-3.5 text-forest-700" />
-              {L('푸시 알림 리마인더', 'リマインダー通知', 'Reminder Push')}
-            </label>
-            <select
-              value={reminderMinutes}
-              onChange={(e) => setReminderMinutes(e.target.value)}
-              className="w-full px-2.5 py-2 text-xs rounded-lg border border-ivory-300 bg-white"
-            >
-              <option value="">{L('알림 없음', '通知なし', 'No reminder')}</option>
-              <option value="0">{L('일정 시작 시각', '開始時刻', 'At time of event')}</option>
-              <option value="10">{L('10분 전', '10分前', '10 minutes before')}</option>
-              <option value="30">{L('30분 전', '30分前', '30 minutes before')}</option>
-              <option value="60">{L('1시간 전', '1時間前', '1 hour before')}</option>
-              <option value="1440">{L('하루 전', '1日前', '1 day before')}</option>
-            </select>
-          </div>
+          {recurrenceType !== 'NONE' && (
+            <div>
+              <label className="block text-xs font-bold text-charcoal-700 mb-1">
+                {L('반복 종료일 (선택)', '終了日（任意）', 'Repeat until (optional)')}
+              </label>
+              <input
+                type="date"
+                value={recurrenceUntil}
+                min={startDate}
+                onChange={(e) => setRecurrenceUntil(e.target.value)}
+                className="w-full px-2.5 py-2 text-xs rounded-lg border border-ivory-300 bg-white"
+              />
+            </div>
+          )}
         </div>
+
+        {/* Multi Push Notification Reminders */}
+        <EventReminderPicker
+          reminders={reminders}
+          onChange={setReminders}
+          startDate={startDate}
+          startTime={startTime}
+          isAllDay={isAllDay}
+        />
 
         {/* Attendees */}
         <SpaceMemberPicker

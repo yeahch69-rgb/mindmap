@@ -11,6 +11,10 @@ import { authenticateToken, JWT_SECRET } from '../middleware/auth.js';
 import { getJstDateStr, getJstDateTimeStr, getJstTimeStr } from '../utils/jstTime.js';
 import { PushNotificationPayload, sendPushToUsers } from '../utils/webPush.js';
 import {
+  parseIncomingEventReminders,
+  resolveStoredEventReminders,
+} from '../utils/sharedEventReminders.js';
+import {
   broadcastSpaceUpdate,
   subscribeSpaceStream,
   subscribeUserSpacesStream,
@@ -347,6 +351,7 @@ function hydrateEventRows(rows: any[]) {
       recurrence_type: r.recurrence_type || 'NONE',
       recurrence_until: r.recurrence_until || null,
       reminder_minutes: r.reminder_minutes !== null && r.reminder_minutes !== undefined ? Number(r.reminder_minutes) : null,
+      reminders: resolveStoredEventReminders(r.reminders_json, r.reminder_minutes),
       event_status: r.event_status || 'CONFIRMED',
       linked_thought_id: r.linked_thought_id ? Number(r.linked_thought_id) : null,
       linked_thought: linkedThought,
@@ -1359,12 +1364,7 @@ router.post('/:spaceId/events', (req: Request, res: Response) => {
     ? req.body.recurrence_type
     : 'NONE';
   const recurrenceUntil = isValidYmd(req.body?.recurrence_until) ? req.body.recurrence_until : null;
-  const reminderMinutes =
-    req.body?.reminder_minutes !== null &&
-    req.body?.reminder_minutes !== undefined &&
-    req.body?.reminder_minutes !== ''
-      ? Number(req.body.reminder_minutes)
-      : null;
+  const parsedReminders = parseIncomingEventReminders(req.body);
   const eventStatus = req.body?.event_status === 'PROPOSED' ? 'PROPOSED' : 'CONFIRMED';
   const linkedThoughtId = req.body?.linked_thought_id ? Number(req.body.linked_thought_id) : null;
 
@@ -1373,10 +1373,10 @@ router.post('/:spaceId/events', (req: Request, res: Response) => {
       INSERT INTO calendar_events (
         space_id, title, description, start_date, end_date, start_time, end_time,
         is_all_day, label_key, color, text_color, location, url, attendee_ids_json,
-        recurrence_type, recurrence_until, reminder_minutes, event_status,
+        recurrence_type, recurrence_until, reminder_minutes, reminders_json, event_status,
         linked_thought_id, created_by, updated_by
       )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `)
     .run(
       spaceId,
@@ -1395,7 +1395,8 @@ router.post('/:spaceId/events', (req: Request, res: Response) => {
       JSON.stringify(attendeeIds),
       recurrenceType,
       recurrenceUntil,
-      Number.isFinite(reminderMinutes) ? reminderMinutes : null,
+      parsedReminders.legacyMinutes,
+      parsedReminders.remindersJson,
       eventStatus,
       linkedThoughtId,
       userId,
@@ -1585,12 +1586,7 @@ router.patch('/:spaceId/events/:eventId', (req: Request, res: Response) => {
         ? req.body.recurrence_until
         : null
       : existing.recurrence_until;
-  const reminderMinutes =
-    req.body?.reminder_minutes !== undefined
-      ? req.body.reminder_minutes === null || req.body.reminder_minutes === ''
-        ? null
-        : Number(req.body.reminder_minutes)
-      : existing.reminder_minutes;
+  const parsedReminders = parseIncomingEventReminders(req.body, existing);
 
   if (!title) {
     res.status(400).json({ error: '일정 제목은 비워둘 수 없습니다.' });
@@ -1601,7 +1597,7 @@ router.patch('/:spaceId/events/:eventId', (req: Request, res: Response) => {
     UPDATE calendar_events
     SET title = ?, description = ?, start_date = ?, end_date = ?, start_time = ?, end_time = ?,
         is_all_day = ?, label_key = ?, color = ?, text_color = ?, location = ?, url = ?, attendee_ids_json = ?,
-        recurrence_type = ?, recurrence_until = ?, reminder_minutes = ?, updated_by = ?, updated_at = CURRENT_TIMESTAMP
+        recurrence_type = ?, recurrence_until = ?, reminder_minutes = ?, reminders_json = ?, updated_by = ?, updated_at = CURRENT_TIMESTAMP
     WHERE id = ?
   `).run(
     title,
@@ -1619,7 +1615,8 @@ router.patch('/:spaceId/events/:eventId', (req: Request, res: Response) => {
     attendeeIdsJson,
     recurrenceType,
     recurrenceUntil,
-    reminderMinutes,
+    parsedReminders.legacyMinutes,
+    parsedReminders.remindersJson,
     userId,
     eventId
   );
@@ -1808,15 +1805,20 @@ router.post('/:spaceId/events/:eventId/copy', (req: Request, res: Response) => {
   const spanDays = Math.max(0, diffDaysYmd(source.start_date, source.end_date));
   const nextEndDate = addDaysYmd(targetDate, spanDays);
 
+  const copiedReminders = resolveStoredEventReminders(source.reminders_json, source.reminder_minutes).filter(
+    (r) => r.type === 'RELATIVE'
+  );
+  const copiedFirstRel = copiedReminders[0];
+
   const result = db
     .prepare(`
       INSERT INTO calendar_events (
         space_id, title, description, start_date, end_date, start_time, end_time,
         is_all_day, label_key, color, text_color, location, url, attendee_ids_json,
-        recurrence_type, recurrence_until, reminder_minutes, event_status,
+        recurrence_type, recurrence_until, reminder_minutes, reminders_json, event_status,
         linked_thought_id, created_by, updated_by
       )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'NONE', NULL, ?, 'CONFIRMED', ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'NONE', NULL, ?, ?, 'CONFIRMED', ?, ?, ?)
     `)
     .run(
       spaceId,
@@ -1833,7 +1835,8 @@ router.post('/:spaceId/events/:eventId/copy', (req: Request, res: Response) => {
       source.location || '',
       source.url || '',
       source.attendee_ids_json || '[]',
-      source.reminder_minutes,
+      copiedFirstRel && copiedFirstRel.type === 'RELATIVE' ? copiedFirstRel.minutes : null,
+      JSON.stringify(copiedReminders),
       source.linked_thought_id || null,
       userId,
       userId
@@ -2727,14 +2730,15 @@ router.post('/:spaceId/thoughts/:thoughtId/propose-date', (req: Request, res: Re
   const eventStatus = confirmImmediately ? 'CONFIRMED' : 'PROPOSED';
   const attendeeIds = filterValidSpaceAttendees(spaceId, parseAttendeeIds(req.body?.attendee_ids));
 
+  const thoughtEventReminders = parseIncomingEventReminders(req.body);
   const result = db
     .prepare(`
       INSERT INTO calendar_events (
         space_id, title, description, start_date, end_date, start_time, end_time,
         is_all_day, label_key, color, text_color, location, attendee_ids_json, recurrence_type,
-        reminder_minutes, event_status, linked_thought_id, created_by, updated_by
+        reminder_minutes, reminders_json, event_status, linked_thought_id, created_by, updated_by
       )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'NONE', ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'NONE', ?, ?, ?, ?, ?, ?)
     `)
     .run(
       spaceId,
@@ -2750,9 +2754,8 @@ router.post('/:spaceId/thoughts/:thoughtId/propose-date', (req: Request, res: Re
       textColor,
       location,
       JSON.stringify(attendeeIds),
-      req.body?.reminder_minutes !== undefined && req.body?.reminder_minutes !== '' && req.body?.reminder_minutes !== null
-        ? Number(req.body.reminder_minutes)
-        : null,
+      thoughtEventReminders.legacyMinutes,
+      thoughtEventReminders.remindersJson,
       eventStatus,
       thoughtId,
       userId,
@@ -3178,15 +3181,16 @@ router.post('/from-mindmap/event', (req: Request, res: Response) => {
     ? filterValidSpaceAttendees(spaceId, parseAttendeeIds(req.body.attendee_ids))
     : filterValidSpaceAttendees(spaceId, getMindmapProjectMemberIds(projectId));
 
+  const mindmapEventReminders = parseIncomingEventReminders(req.body);
   const eventId = db.transaction(() => {
     const eRes = db
       .prepare(`
         INSERT INTO calendar_events (
           space_id, title, description, start_date, end_date, start_time, end_time,
           is_all_day, label_key, color, text_color, location, attendee_ids_json, recurrence_type,
-          reminder_minutes, event_status, created_by, updated_by
+          reminder_minutes, reminders_json, event_status, created_by, updated_by
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'NONE', ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'NONE', ?, ?, ?, ?, ?)
       `)
       .run(
         spaceId,
@@ -3202,9 +3206,8 @@ router.post('/from-mindmap/event', (req: Request, res: Response) => {
         textColor,
         location,
         JSON.stringify(attendeeIds),
-        req.body?.reminder_minutes !== undefined && req.body?.reminder_minutes !== '' && req.body?.reminder_minutes !== null
-          ? Number(req.body.reminder_minutes)
-          : 30,
+        mindmapEventReminders.legacyMinutes,
+        mindmapEventReminders.remindersJson,
         eventStatus,
         userId,
         userId

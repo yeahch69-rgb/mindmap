@@ -352,6 +352,7 @@ export function initDatabase() {
       recurrence_type TEXT NOT NULL DEFAULT 'NONE', -- 'NONE' | 'DAILY' | 'WEEKLY' | 'MONTHLY' | 'YEARLY'
       recurrence_until TEXT,
       reminder_minutes INTEGER,
+      reminders_json TEXT DEFAULT '[]',
       event_status TEXT NOT NULL DEFAULT 'CONFIRMED', -- 'PROPOSED' | 'CONFIRMED' | 'CANCELLED'
       linked_thought_id INTEGER REFERENCES shared_thoughts(id) ON DELETE SET NULL,
       created_by INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -613,6 +614,13 @@ export function initDatabase() {
       ON collab_join_requests(space_id, target_user_id)
       WHERE status = 'PENDING' AND project_id IS NULL AND space_id IS NOT NULL;
   `);
+
+  // Ensure calendar_events has reminders_json column for multiple relative/absolute reminders
+  const calEventCols = db.prepare('PRAGMA table_info(calendar_events)').all() as Array<{ name: string }>;
+  const calEventColNames = new Set(calEventCols.map((c) => c.name));
+  if (!calEventColNames.has('reminders_json')) {
+    db.exec("ALTER TABLE calendar_events ADD COLUMN reminders_json TEXT DEFAULT '[]';");
+  }
 
   // Safe backfill of member_invite_token for existing COLLAB projects and spaces
   const collabProjectsMissingMemberToken = db

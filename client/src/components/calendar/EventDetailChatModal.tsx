@@ -33,6 +33,7 @@ import { Modal } from '../common/Modal';
 import { Button } from '../common/Button';
 import { TranslateButton } from '../common/TranslateButton';
 import { SpaceOriginBadge } from '../spaces/SpaceOriginBadge';
+import { formatSharedReminderLabel, resolveEventRemindersList } from './EventReminderPicker';
 import { useContentTranslation } from '../../hooks/useContentTranslation';
 
 interface EventDetailChatModalProps {
@@ -183,13 +184,7 @@ export const EventDetailChatModal: React.FC<EventDetailChatModalProps> = ({
     return '';
   };
 
-  const reminderText = (min?: number | null) => {
-    if (min === null || min === undefined) return '';
-    if (min === 0) return L('시작 시각 알림', '開始時刻', 'At start');
-    if (min >= 1440) return L('하루 전 알림', '1日前', '1 day before');
-    if (min >= 60) return L(`${Math.round(min / 60)}시간 전 알림`, `${Math.round(min / 60)}時間前`, `${Math.round(min / 60)}h before`);
-    return L(`${min}분 전 알림`, `${min}分前`, `${min}m before`);
-  };
+  const eventReminders = resolveEventRemindersList(event);
 
   const evTransKey = event ? `cal-ev-${event.id}` : 'cal-ev-none';
   const showEventTranslate = event
@@ -422,10 +417,19 @@ export const EventDetailChatModal: React.FC<EventDetailChatModalProps> = ({
               </div>
             )}
 
-            {event.reminder_minutes !== null && (
-              <div className="flex items-center gap-2 text-charcoal-600">
-                <Bell className="w-3.5 h-3.5 text-forest-700 shrink-0" />
-                <span>{reminderText(event.reminder_minutes)}</span>
+            {eventReminders.length > 0 && (
+              <div className="flex items-start gap-2 text-charcoal-600">
+                <Bell className="w-3.5 h-3.5 text-forest-700 shrink-0 mt-0.5" />
+                <div className="flex flex-wrap gap-1">
+                  {eventReminders.map((rem, idx) => (
+                    <span
+                      key={rem.type === 'RELATIVE' ? `r-${rem.minutes}` : `a-${rem.date}-${rem.time}-${idx}`}
+                      className="px-2 py-0.5 rounded-full bg-white border border-ivory-300 text-[11px] font-semibold text-charcoal-700"
+                    >
+                      {formatSharedReminderLabel(rem, L)}
+                    </span>
+                  ))}
+                </div>
               </div>
             )}
 

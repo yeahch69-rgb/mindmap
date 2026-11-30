@@ -155,6 +155,10 @@ export interface SpaceAnniversary {
   updated_at: string;
 }
 
+export type SharedEventReminder =
+  | { type: 'RELATIVE'; minutes: number }
+  | { type: 'ABSOLUTE'; date: string; time: string };
+
 export interface CalendarEventItem {
   id: number;
   space_id: number;
@@ -174,6 +178,7 @@ export interface CalendarEventItem {
   recurrence_type: RecurrenceType;
   recurrence_until: string | null;
   reminder_minutes: number | null;
+  reminders?: SharedEventReminder[];
   event_status: EventStatus;
   linked_thought_id: number | null;
   linked_thought: LinkedThoughtSnippet | null;
