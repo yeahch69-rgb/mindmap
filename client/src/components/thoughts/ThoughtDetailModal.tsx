@@ -36,6 +36,13 @@ import { Button } from '../common/Button';
 import { TranslateButton } from '../common/TranslateButton';
 import { SpaceOriginBadge } from '../spaces/SpaceOriginBadge';
 import { useContentTranslation } from '../../hooks/useContentTranslation';
+import { AttachmentGallery, AttachmentPicker } from '../common/SharedAttachmentUI';
+import {
+  attachSharedFilesToEntity,
+  deleteDraftSharedAttachment,
+  detachSharedAttachmentFromEntity,
+  type SharedAttachment,
+} from '../../utils/sharedAttachments';
 
 interface ThoughtDetailModalProps {
   isOpen: boolean;
@@ -81,11 +88,13 @@ export const ThoughtDetailModal: React.FC<ThoughtDetailModalProps> = ({
   const [editContent, setEditContent] = useState('');
   const [editTagsText, setEditTagsText] = useState('');
   const [editImportant, setEditImportant] = useState(false);
+  const [editAttachments, setEditAttachments] = useState<SharedAttachment[]>([]);
   const [showRevisions, setShowRevisions] = useState(false);
 
   // Comment / Proposal composer
   const [commentType, setCommentType] = useState<ThoughtCommentType>('COMMENT');
   const [commentInput, setCommentInput] = useState('');
+  const [commentAttachments, setCommentAttachments] = useState<SharedAttachment[]>([]);
   const [submitting, setSubmitting] = useState(false);
 
   // Merge preview modal inline
@@ -108,6 +117,7 @@ export const ThoughtDetailModal: React.FC<ThoughtDetailModalProps> = ({
         setEditContent(res.thought.content);
         setEditTagsText((res.thought.tags || []).join(', '));
         setEditImportant(Boolean(res.thought.is_important));
+        setEditAttachments(res.thought.attachments || []);
         setIsEditing(true);
       }
     } catch {
@@ -120,6 +130,7 @@ export const ThoughtDetailModal: React.FC<ThoughtDetailModalProps> = ({
     setIsEditing(false);
     setMergingComment(null);
     setShowRevisions(false);
+    setCommentAttachments([]);
     setLoading(true);
     void fetchDetail(initialEditMode).finally(() => setLoading(false));
   }, [isOpen, thoughtId, initialEditMode, fetchDetail]);
@@ -136,12 +147,13 @@ export const ThoughtDetailModal: React.FC<ThoughtDetailModalProps> = ({
     setEditContent(thought.content);
     setEditTagsText(thought.tags.join(', '));
     setEditImportant(Boolean(thought.is_important));
+    setEditAttachments(thought.attachments || []);
     setIsEditing(true);
   };
 
   const handleSaveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!space || !thought || !editContent.trim()) return;
+    if (!space || !thought || (!editContent.trim() && editAttachments.length === 0)) return;
     const tags = editTagsText
       .split(/[,\s]+/)
       .map((s) => s.replace(/^#/, '').trim())
@@ -151,6 +163,7 @@ export const ThoughtDetailModal: React.FC<ThoughtDetailModalProps> = ({
       content: editContent.trim(),
       tags,
       is_important: editImportant,
+      attachment_ids: editAttachments.map((a) => a.id),
     });
     setIsEditing(false);
     await fetchDetail();
@@ -195,20 +208,49 @@ export const ThoughtDetailModal: React.FC<ThoughtDetailModalProps> = ({
 
   const handleSubmitComment = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!space || !thought || !commentInput.trim() || submitting) return;
+    if (!space || !thought || (!commentInput.trim() && commentAttachments.length === 0) || submitting) return;
     try {
       setSubmitting(true);
       await api.post(`/spaces/${space.id}/thoughts/${thought.id}/comments`, {
         comment_type: commentType,
         content: commentInput.trim(),
+        attachment_ids: commentAttachments.map((a) => a.id),
       });
       setCommentInput('');
+      setCommentAttachments([]);
       setCommentType('COMMENT');
       await fetchDetail();
       onMutated();
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const handleDeleteThoughtComment = async (commentId: number) => {
+    if (!space || !thought) return;
+    await api.delete(`/spaces/${space.id}/thoughts/${thought.id}/comments/${commentId}`);
+    setComments((prev) => prev.filter((c) => c.id !== commentId));
+    onMutated();
+  };
+
+  const handleAttachToThought = async (uploaded: SharedAttachment[]) => {
+    if (!thought || uploaded.length === 0) return;
+    const next = await attachSharedFilesToEntity('THOUGHT', thought.id, uploaded.map((a) => a.id));
+    setThought((prev) => (prev ? { ...prev, attachments: next } : prev));
+    onMutated();
+  };
+
+  const handleDetachFromThought = async (att: SharedAttachment) => {
+    if (!thought) return;
+    const next = await detachSharedAttachmentFromEntity('THOUGHT', thought.id, att.id);
+    setThought((prev) => (prev ? { ...prev, attachments: next } : prev));
+    onMutated();
+  };
+
+  const handleDetachFromThoughtComment = async (commentId: number, att: SharedAttachment) => {
+    const next = await detachSharedAttachmentFromEntity('THOUGHT_COMMENT', commentId, att.id);
+    setComments((prev) => prev.map((c) => (c.id === commentId ? { ...c, attachments: next } : c)));
+    onMutated();
   };
 
   const openMergePreview = (c: ThoughtComment) => {
@@ -481,18 +523,57 @@ export const ThoughtDetailModal: React.FC<ThoughtDetailModalProps> = ({
                   <span>{L('중요 메모', '重要メモ', 'Important')}</span>
                 </label>
               </div>
+              <AttachmentPicker
+                attachments={editAttachments}
+                onChange={setEditAttachments}
+                onRemoveAttachment={async (att) => {
+                  const isExisting = thought.attachments?.some((a) => a.id === att.id);
+                  if (!isExisting) {
+                    await deleteDraftSharedAttachment(att.id);
+                  }
+                }}
+              />
               <div className="flex justify-end gap-2">
                 <Button type="button" size="sm" variant="secondary" onClick={() => setIsEditing(false)}>
                   {L('취소', 'キャンセル', 'Cancel')}
                 </Button>
-                <Button type="submit" size="sm">
+                <Button type="submit" size="sm" disabled={!editContent.trim() && editAttachments.length === 0}>
                   {L('저장', '保存', 'Save')}
                 </Button>
               </div>
             </form>
           ) : (
             <div className="p-4 rounded-xl bg-ivory-50 border border-ivory-200 space-y-2.5">
-              <div className="text-sm text-charcoal-900 whitespace-pre-wrap leading-relaxed">{displayThoughtContent}</div>
+              {displayThoughtContent && (
+                <div className="text-sm text-charcoal-900 whitespace-pre-wrap leading-relaxed">{displayThoughtContent}</div>
+              )}
+
+              {/* Thought Body Attachments */}
+              <div className="pt-1 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold text-charcoal-500">
+                    {L(
+                      `첨부 파일${(thought.attachments?.length || 0) > 0 ? ` (${thought.attachments!.length})` : ''}`,
+                      `添付ファイル${(thought.attachments?.length || 0) > 0 ? ` (${thought.attachments!.length})` : ''}`,
+                      `Attachments${(thought.attachments?.length || 0) > 0 ? ` (${thought.attachments!.length})` : ''}`
+                    )}
+                  </span>
+                  <AttachmentPicker
+                    compact
+                    buttonOnly
+                    attachments={thought.attachments || []}
+                    onChange={() => {}}
+                    onUploadComplete={handleAttachToThought}
+                  />
+                </div>
+                {thought.attachments && thought.attachments.length > 0 && (
+                  <AttachmentGallery
+                    attachments={thought.attachments}
+                    canDelete
+                    onDelete={handleDetachFromThought}
+                  />
+                )}
+              </div>
               {thought.tags.length > 0 && (
                 <div className="flex flex-wrap gap-1.5">
                   {thought.tags.map((tag) => (
@@ -879,25 +960,47 @@ export const ThoughtDetailModal: React.FC<ThoughtDetailModalProps> = ({
                           />
                         </div>
 
-                        {isProposal && (
-                          c.applied_at ? (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-900 text-[10px] font-bold">
-                              <Check className="w-3 h-3" />
-                              {L(`반영됨 (${c.applied_by_name || ''})`, `反映済`, 'Applied')}
-                            </span>
-                          ) : (
+                        <div className="flex items-center gap-1.5">
+                          {isProposal && (
+                            c.applied_at ? (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-900 text-[10px] font-bold">
+                                <Check className="w-3 h-3" />
+                                {L(`반영됨 (${c.applied_by_name || ''})`, `反映済`, 'Applied')}
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => openMergePreview(c)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-violet-700 hover:bg-violet-800 text-white text-[11px] font-bold transition"
+                              >
+                                <Sparkles className="w-3 h-3" />
+                                {L('본문에 반영', '本文に反映', 'Apply to Body')}
+                              </button>
+                            )
+                          )}
+                          {(c.author_id === user?.id || user?.role === 'ADMIN') && (
                             <button
                               type="button"
-                              onClick={() => openMergePreview(c)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-violet-700 hover:bg-violet-800 text-white text-[11px] font-bold transition"
+                              onClick={() => void handleDeleteThoughtComment(c.id)}
+                              className="p-1 text-charcoal-400 hover:text-rose-600 transition"
+                              title={L('댓글 삭제', 'コメントを削除', 'Delete comment')}
                             >
-                              <Sparkles className="w-3 h-3" />
-                              {L('본문에 반영', '本文に反映', 'Apply to Body')}
+                              <Trash2 className="w-3 h-3" />
                             </button>
-                          )
-                        )}
+                          )}
+                        </div>
                       </div>
-                      <div className="text-xs text-charcoal-800 whitespace-pre-wrap leading-relaxed">{displayCmt}</div>
+                      {displayCmt && (
+                        <div className="text-xs text-charcoal-800 whitespace-pre-wrap leading-relaxed">{displayCmt}</div>
+                      )}
+                      {c.attachments && c.attachments.length > 0 && (
+                        <AttachmentGallery
+                          attachments={c.attachments}
+                          compact
+                          canDelete={c.author_id === user?.id || user?.role === 'ADMIN'}
+                          onDelete={(att) => handleDetachFromThoughtComment(c.id, att)}
+                        />
+                      )}
                     </div>
                   );
                 })
@@ -928,7 +1031,25 @@ export const ThoughtDetailModal: React.FC<ThoughtDetailModalProps> = ({
                   </button>
                 ))}
               </div>
-              <div className="flex gap-2">
+              {commentAttachments.length > 0 && (
+                <AttachmentGallery
+                  attachments={commentAttachments}
+                  compact
+                  canDelete
+                  confirmDelete={false}
+                  onDelete={async (att) => {
+                    setCommentAttachments((prev) => prev.filter((item) => item.id !== att.id));
+                    await deleteDraftSharedAttachment(att.id);
+                  }}
+                />
+              )}
+              <div className="flex items-center gap-2">
+                <AttachmentPicker
+                  compact
+                  buttonOnly
+                  attachments={commentAttachments}
+                  onChange={setCommentAttachments}
+                />
                 <input
                   type="text"
                   value={commentInput}
@@ -942,7 +1063,7 @@ export const ThoughtDetailModal: React.FC<ThoughtDetailModalProps> = ({
                   }
                   className="flex-1 min-w-0 px-3 py-2 text-xs rounded-xl bg-ivory-50 border border-ivory-300 focus:outline-none focus:ring-2 focus:ring-forest-600 focus:bg-white"
                 />
-                <Button type="submit" size="sm" disabled={submitting || !commentInput.trim()}>
+                <Button type="submit" size="sm" disabled={submitting || (!commentInput.trim() && commentAttachments.length === 0)}>
                   <Send className="w-3.5 h-3.5" />
                 </Button>
               </div>

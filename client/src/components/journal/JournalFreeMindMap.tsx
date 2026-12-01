@@ -70,6 +70,13 @@ import {
   wouldCycleInParentMap,
 } from './mindmapUtils';
 import { MindMapNodeComposer } from './MindMapNodeComposer';
+import { AttachmentGallery, AttachmentPicker } from '../common/SharedAttachmentUI';
+import {
+  attachSharedFilesToEntity,
+  detachSharedAttachmentFromEntity,
+  type AttachmentEntityType,
+  type SharedAttachment,
+} from '../../utils/sharedAttachments';
 
 interface JournalFreeMindMapProps {
   /** Single-project mode when provided; workspace overview mode when null */
@@ -91,6 +98,7 @@ interface JournalFreeMindMapProps {
   onUpdateIdeaStatus?: (idea: JournalIdea, status: IdeaStatus) => Promise<void>;
   onDeleteIdea?: (idea: JournalIdea) => Promise<void>;
   onJumpToTimeline?: (targetKey: string) => void;
+  onAttachmentsChanged?: (projectId: number) => Promise<void> | void;
   focusNodeKey?: string | null;
   onSelectNodeKey?: (key: string | null) => void;
   onConsumedFocusNode?: () => void;
@@ -268,6 +276,7 @@ export const JournalFreeMindMap: React.FC<JournalFreeMindMapProps> = ({
   onUpdateIdeaStatus,
   onDeleteIdea,
   onJumpToTimeline,
+  onAttachmentsChanged,
   focusNodeKey,
   onSelectNodeKey,
   onConsumedFocusNode,
@@ -2838,6 +2847,72 @@ export const JournalFreeMindMap: React.FC<JournalFreeMindMapProps> = ({
                   </p>
                 )
               )}
+              {(() => {
+                let attEntityType: AttachmentEntityType | null = null;
+                let attEntityId: number | null = null;
+                let attProjectId: number | null = project?.id ?? null;
+                let attList: SharedAttachment[] = [];
+                if (selectedEntry) {
+                  attEntityType = 'ENTRY';
+                  attEntityId = selectedEntry.id;
+                  attProjectId = selectedEntry.project_id;
+                  attList = selectedEntry.attachments || [];
+                } else if (selectedIdea) {
+                  attEntityType = 'IDEA';
+                  attEntityId = selectedIdea.id;
+                  attProjectId = selectedIdea.project_id;
+                  attList = selectedIdea.attachments || [];
+                } else if (selectedNode.kind === 'ROOT' && project) {
+                  attEntityType = 'PROJECT';
+                  attEntityId = project.id;
+                  attProjectId = project.id;
+                  attList = project.attachments || [];
+                } else if (selectedNode.projectItem) {
+                  attEntityType = 'PROJECT';
+                  attEntityId = selectedNode.projectItem.id;
+                  attProjectId = selectedNode.projectItem.id;
+                  attList = selectedNode.projectItem.attachments || [];
+                }
+                if (!attEntityType || !attEntityId) return null;
+                const entityType = attEntityType;
+                const entityId = attEntityId;
+                const targetProjectId = attProjectId || entityId;
+                return (
+                  <div className="pt-1.5 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-bold text-charcoal-500">
+                        {L(
+                          `첨부 파일${attList.length > 0 ? ` (${attList.length})` : ''}`,
+                          `添付ファイル${attList.length > 0 ? ` (${attList.length})` : ''}`,
+                          `Attachments${attList.length > 0 ? ` (${attList.length})` : ''}`
+                        )}
+                      </span>
+                      <AttachmentPicker
+                        compact
+                        buttonOnly
+                        attachments={attList}
+                        onChange={() => {}}
+                        onUploadComplete={async (uploaded) => {
+                          if (uploaded.length === 0) return;
+                          await attachSharedFilesToEntity(entityType, entityId, uploaded.map((a) => a.id));
+                          await onAttachmentsChanged?.(targetProjectId);
+                        }}
+                      />
+                    </div>
+                    {attList.length > 0 && (
+                      <AttachmentGallery
+                        attachments={attList}
+                        compact
+                        canDelete
+                        onDelete={async (att) => {
+                          await detachSharedAttachmentFromEntity(entityType, entityId, att.id);
+                          await onAttachmentsChanged?.(targetProjectId);
+                        }}
+                      />
+                    )}
+                  </div>
+                );
+              })()}
               {parentOverrides[selectedNode.key] && (
                 <div className="flex items-center gap-2 pt-1">
                   <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-900 border border-emerald-300 text-[11px] font-bold">

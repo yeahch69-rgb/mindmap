@@ -38,6 +38,17 @@ import {
   syncContentAcrossLinkedEntities,
 } from '../utils/crossLinkSync.js';
 import {
+  buildAttachmentPushSummary,
+  cleanupAttachmentsForEntities,
+  collectSpaceAttachmentTargets,
+  copyAttachmentRefs,
+  getAttachmentsForEntities,
+  getAttachmentsForEntity,
+  linkAttachmentsToEntity,
+  sanitizeAttachmentIds,
+  updateEntityAttachments,
+} from '../services/sharedAttachments.js';
+import {
   AnniversaryCalendarType,
   isValidGregorianYmd,
   isValidKoreanLunarYmd,
@@ -328,6 +339,8 @@ function hydrateEventRows(rows: any[]) {
     }
   }
 
+  const attachmentsByEvent = getAttachmentsForEntities('EVENT', ids);
+
   return rows.map((r) => {
     const eid = Number(r.id);
     const counts = commentCountMap.get(eid) || { total: 0, chat: 0 };
@@ -363,6 +376,7 @@ function hydrateEventRows(rows: any[]) {
       votes: votesByEvent.get(eid) || [],
       comment_count: counts.chat,
       total_log_count: counts.total,
+      attachments: attachmentsByEvent[eid] || [],
       mindmap_links: getHydratedCrossLinks('EVENT', eid, ['PROJECT', 'IDEA', 'ENTRY']),
     };
   });
@@ -443,6 +457,8 @@ function hydrateThoughtRows(rows: any[]) {
     eventsByThought.set(ev.linked_thought_id, arr);
   }
 
+  const attachmentsByThought = getAttachmentsForEntities('THOUGHT', ids);
+
   return rows.map((r) => {
     const tid = Number(r.id);
     const stats = commentStatMap.get(tid) || { comment_count: 0, open_proposal_count: 0 };
@@ -466,6 +482,7 @@ function hydrateThoughtRows(rows: any[]) {
       open_proposal_count: stats.open_proposal_count,
       revision_count: revCountMap.get(tid) || 0,
       linked_events: eventsByThought.get(tid) || [],
+      attachments: attachmentsByThought[tid] || [],
       mindmap_links: getHydratedCrossLinks('THOUGHT', tid, ['PROJECT', 'IDEA', 'ENTRY']),
     };
   });
@@ -733,7 +750,7 @@ router.patch('/:spaceId', (req: Request, res: Response) => {
   res.json({ ok: true });
 });
 
-router.delete('/:spaceId', (req: Request, res: Response) => {
+router.delete('/:spaceId', async (req: Request, res: Response) => {
   const userId = req.user!.id;
   const spaceId = Number(req.params.spaceId);
   const membership = getMembership(spaceId, userId);
@@ -742,11 +759,13 @@ router.delete('/:spaceId', (req: Request, res: Response) => {
     return;
   }
 
+  const spaceAttTargets = collectSpaceAttachmentTargets(spaceId);
   db.transaction(() => {
     db.prepare("DELETE FROM collab_join_requests WHERE space_id = ? AND status = 'PENDING' AND approver_type = 'SPACE_OWNER'").run(spaceId);
     db.prepare("UPDATE collab_join_requests SET space_id = NULL, scope = 'PROJECT_ONLY', approver_type = 'PROJECT_OWNER' WHERE space_id = ? AND status = 'PENDING'").run(spaceId);
     db.prepare('DELETE FROM collab_spaces WHERE id = ?').run(spaceId);
   })();
+  await cleanupAttachmentsForEntities(spaceAttTargets);
   broadcastSpaceUpdate(spaceId, 'SPACE_DELETED', { actorId: userId });
   res.json({ ok: true });
 });
@@ -1404,6 +1423,10 @@ router.post('/:spaceId/events', (req: Request, res: Response) => {
     );
 
   const eventId = Number(result.lastInsertRowid);
+  const attachmentIds = sanitizeAttachmentIds(req.body?.attachment_ids);
+  if (attachmentIds.length > 0) {
+    linkAttachmentsToEntity('EVENT', eventId, attachmentIds, userId);
+  }
 
   db.prepare(`
     INSERT INTO calendar_event_comments (event_id, author_id, is_system, content)
@@ -1514,6 +1537,9 @@ router.get('/:spaceId/events/:eventId', (req: Request, res: Response) => {
         .all(Number(row.linked_thought_id), eventId) as any[])
     : [];
 
+  const commentIds = comments.map((c) => Number(c.id));
+  const attachmentsByComment = getAttachmentsForEntities('EVENT_COMMENT', commentIds);
+
   res.json({
     event: hydrateEventRows([row])[0],
     comments: comments.map((c) => ({
@@ -1523,13 +1549,14 @@ router.get('/:spaceId/events/:eventId', (req: Request, res: Response) => {
       author_name: c.author_name || '',
       is_system: Boolean(c.is_system),
       content: c.content,
+      attachments: attachmentsByComment[Number(c.id)] || [],
       created_at: c.created_at,
     })),
     sibling_proposals: siblingProposals,
   });
 });
 
-router.patch('/:spaceId/events/:eventId', (req: Request, res: Response) => {
+router.patch('/:spaceId/events/:eventId', async (req: Request, res: Response) => {
   const userId = req.user!.id;
   const spaceId = Number(req.params.spaceId);
   const eventId = Number(req.params.eventId);
@@ -1667,6 +1694,10 @@ router.patch('/:spaceId/events/:eventId', (req: Request, res: Response) => {
 
   if (title !== existing.title || description !== (existing.description || '')) {
     syncContentAcrossLinkedEntities('EVENT', eventId, { title, content: description }, userId);
+  }
+
+  if (Array.isArray(req.body?.attachment_ids)) {
+    await updateEntityAttachments('EVENT', eventId, req.body.attachment_ids, userId);
   }
 
   const space = getSpaceById(spaceId);
@@ -1843,6 +1874,7 @@ router.post('/:spaceId/events/:eventId/copy', (req: Request, res: Response) => {
     );
 
   const newEventId = Number(result.lastInsertRowid);
+  copyAttachmentRefs('EVENT', eventId, 'EVENT', newEventId, userId);
   db.prepare(`
     INSERT INTO calendar_event_comments (event_id, author_id, is_system, content)
     VALUES (?, ?, 1, ?)
@@ -1988,7 +2020,7 @@ router.post('/:spaceId/events/:eventId/confirm', (req: Request, res: Response) =
   res.json({ event: hydrateEventRows([updated])[0] });
 });
 
-router.delete('/:spaceId/events/:eventId', (req: Request, res: Response) => {
+router.delete('/:spaceId/events/:eventId', async (req: Request, res: Response) => {
   const userId = req.user!.id;
   const spaceId = Number(req.params.spaceId);
   const eventId = Number(req.params.eventId);
@@ -2005,8 +2037,16 @@ router.delete('/:spaceId/events/:eventId', (req: Request, res: Response) => {
     return;
   }
 
+  const eventCommentIds = (
+    db.prepare('SELECT id FROM calendar_event_comments WHERE event_id = ?').all(eventId) as Array<{ id: number }>
+  ).map((r) => Number(r.id));
+
   removeLinksForEntity('EVENT', eventId);
   db.prepare('DELETE FROM calendar_events WHERE id = ?').run(eventId);
+  await cleanupAttachmentsForEntities([
+    { entityType: 'EVENT', entityIds: [eventId] },
+    { entityType: 'EVENT_COMMENT', entityIds: eventCommentIds },
+  ]);
   if (ev.linked_thought_id) {
     syncLinkedThoughtStatus(Number(ev.linked_thought_id));
   }
@@ -2040,8 +2080,9 @@ router.post('/:spaceId/events/:eventId/comments', (req: Request, res: Response) 
   }
 
   const content = String(req.body?.content || '').trim();
-  if (!content) {
-    res.status(400).json({ error: '메시지 내용을 입력해 주세요.' });
+  const attachmentIds = sanitizeAttachmentIds(req.body?.attachment_ids);
+  if (!content && attachmentIds.length === 0) {
+    res.status(400).json({ error: '메시지 내용 또는 첨부파일을 입력해 주세요.' });
     return;
   }
 
@@ -2053,20 +2094,26 @@ router.post('/:spaceId/events/:eventId/comments', (req: Request, res: Response) 
     .run(eventId, userId, content);
 
   const commentId = Number(result.lastInsertRowid);
+  const linkedAttachments =
+    attachmentIds.length > 0 ? linkAttachmentsToEntity('EVENT_COMMENT', commentId, attachmentIds, userId) : [];
+
   const space = getSpaceById(spaceId);
   const spaceName = space?.name || '공유 캘린더';
   const actorName = req.user!.name;
-  const snippet = content.length > 42 ? `${content.slice(0, 41)}…` : content;
-  const summary = `${actorName}님이 '${ev.title}' 채팅에 남김: "${snippet}"`;
+  const attSummary = buildAttachmentPushSummary(linkedAttachments);
+  const snippetKo = content ? (content.length > 42 ? `${content.slice(0, 41)}…` : content) : attSummary.ko;
+  const snippetJa = content ? (content.length > 42 ? `${content.slice(0, 41)}…` : content) : attSummary.ja;
+  const snippetEn = content ? (content.length > 42 ? `${content.slice(0, 41)}…` : content) : attSummary.en;
+  const summary = `${actorName}님이 '${ev.title}' 채팅에 남김: "${snippetKo}"`;
 
   recordActivity(spaceId, userId, 'EVENT_COMMENT', 'EVENT', eventId, summary, { startDate: ev.start_date });
   notifyEventAttendees(spaceId, parseAttendeeIds(ev.attendee_ids_json), userId, {
     titleKo: `💬 ${ev.title} (${spaceName})`,
-    bodyKo: `${actorName}: ${snippet}`,
+    bodyKo: `${actorName}: ${snippetKo}`,
     titleJa: `💬 ${ev.title} (${spaceName})`,
-    bodyJa: `${actorName}: ${snippet}`,
+    bodyJa: `${actorName}: ${snippetJa}`,
     titleEn: `💬 ${ev.title} (${spaceName})`,
-    bodyEn: `${actorName}: ${snippet}`,
+    bodyEn: `${actorName}: ${snippetEn}`,
     url: `/?tab=calendar&space=${spaceId}&event=${eventId}`,
     tag: `space-ev-chat-${eventId}`,
   });
@@ -2088,12 +2135,13 @@ router.post('/:spaceId/events/:eventId/comments', (req: Request, res: Response) 
       author_name: created.author_name || '',
       is_system: false,
       content: created.content,
+      attachments: linkedAttachments,
       created_at: created.created_at,
     },
   });
 });
 
-router.delete('/:spaceId/events/:eventId/comments/:commentId', (req: Request, res: Response) => {
+router.delete('/:spaceId/events/:eventId/comments/:commentId', async (req: Request, res: Response) => {
   const userId = req.user!.id;
   const spaceId = Number(req.params.spaceId);
   const eventId = Number(req.params.eventId);
@@ -2116,6 +2164,7 @@ router.delete('/:spaceId/events/:eventId/comments/:commentId', (req: Request, re
   }
 
   db.prepare('DELETE FROM calendar_event_comments WHERE id = ?').run(commentId);
+  await cleanupAttachmentsForEntities([{ entityType: 'EVENT_COMMENT', entityIds: [commentId] }]);
   broadcastSpaceUpdate(spaceId, 'EVENT_COMMENT_DELETED', { eventId, actorId: userId });
   res.json({ ok: true });
 });
@@ -2181,12 +2230,13 @@ router.post('/:spaceId/thoughts', (req: Request, res: Response) => {
   const title = String(req.body?.title || '').trim();
   const content = String(req.body?.content || '').trim();
   const isImportant = Boolean(req.body?.is_important);
+  const attachmentIds = sanitizeAttachmentIds(req.body?.attachment_ids);
   const tags = Array.isArray(req.body?.tags)
     ? Array.from(new Set(req.body.tags.map((t: unknown) => String(t || '').trim().replace(/^#/, '')).filter(Boolean))).slice(0, 8)
     : [];
 
-  if (!content) {
-    res.status(400).json({ error: '공유할 생각 내용을 입력해 주세요.' });
+  if (!content && attachmentIds.length === 0) {
+    res.status(400).json({ error: '공유할 생각 내용 또는 첨부파일을 입력해 주세요.' });
     return;
   }
 
@@ -2198,17 +2248,22 @@ router.post('/:spaceId/thoughts', (req: Request, res: Response) => {
     .run(spaceId, title, content, JSON.stringify(tags), isImportant ? 1 : 0, userId, userId);
 
   const thoughtId = Number(result.lastInsertRowid);
+  const linkedAttachments =
+    attachmentIds.length > 0 ? linkAttachmentsToEntity('THOUGHT', thoughtId, attachmentIds, userId) : [];
   const space = getSpaceById(spaceId);
   const spaceName = space?.name || '공유 메모장';
   const actorName = req.user!.name;
-  const labelText = title || (content.length > 36 ? `${content.slice(0, 35)}…` : content);
+  const attSummary = buildAttachmentPushSummary(linkedAttachments);
+  const labelKo = title || (content ? (content.length > 36 ? `${content.slice(0, 35)}…` : content) : attSummary.ko);
+  const labelJa = title || (content ? (content.length > 36 ? `${content.slice(0, 35)}…` : content) : attSummary.ja);
+  const labelEn = title || (content ? (content.length > 36 ? `${content.slice(0, 35)}…` : content) : attSummary.en);
   const summary = isImportant
-    ? `${actorName}님이 중요 메모를 등록했습니다: "${labelText}"`
-    : `${actorName}님이 새 생각을 던졌습니다: "${labelText}"`;
+    ? `${actorName}님이 중요 메모를 등록했습니다: "${labelKo}"`
+    : `${actorName}님이 새 생각을 던졌습니다: "${labelKo}"`;
 
   recordActivity(spaceId, userId, 'THOUGHT_CREATED', 'THOUGHT', thoughtId, summary, {
     actorName,
-    title: labelText,
+    title: labelKo,
     isImportant,
   });
   notifySpacePeers(
@@ -2217,11 +2272,11 @@ router.post('/:spaceId/thoughts', (req: Request, res: Response) => {
     isImportant
       ? {
           titleKo: `📌 [중요 메모] ${spaceName}`,
-          bodyKo: `${actorName}님이 중요 메모를 등록했습니다: "${labelText}"`,
+          bodyKo: `${actorName}님이 중요 메모를 등록했습니다: "${labelKo}"`,
           titleJa: `📌 [重要メモ] ${spaceName}`,
-          bodyJa: `${actorName}さんが重要メモを投稿しました：「${labelText}」`,
+          bodyJa: `${actorName}さんが重要メモを投稿しました：「${labelJa}」`,
           titleEn: `📌 [Important] ${spaceName}`,
-          bodyEn: `${actorName} posted an important note: "${labelText}"`,
+          bodyEn: `${actorName} posted an important note: "${labelEn}"`,
           url: `/?tab=thoughts&space=${spaceId}&thought=${thoughtId}`,
           tag: `space-thought-${thoughtId}`,
         }
@@ -2229,9 +2284,9 @@ router.post('/:spaceId/thoughts', (req: Request, res: Response) => {
           titleKo: `💡 ${spaceName}`,
           bodyKo: summary,
           titleJa: `💡 ${spaceName}`,
-          bodyJa: `${actorName}さんが新しいメモを投稿しました：「${labelText}」`,
+          bodyJa: `${actorName}さんが新しいメモを投稿しました：「${labelJa}」`,
           titleEn: `💡 ${spaceName}`,
-          bodyEn: `${actorName} dropped a new thought: "${labelText}"`,
+          bodyEn: `${actorName} dropped a new thought: "${labelEn}"`,
           url: `/?tab=thoughts&space=${spaceId}&thought=${thoughtId}`,
           tag: `space-thought-${thoughtId}`,
         }
@@ -2295,6 +2350,9 @@ router.get('/:spaceId/thoughts/:thoughtId', (req: Request, res: Response) => {
     `)
     .all(thoughtId) as any[];
 
+  const commentIds = comments.map((c) => Number(c.id));
+  const attachmentsByComment = getAttachmentsForEntities('THOUGHT_COMMENT', commentIds);
+
   res.json({
     thought: hydrateThoughtRows([row])[0],
     comments: comments.map((c) => ({
@@ -2307,6 +2365,7 @@ router.get('/:spaceId/thoughts/:thoughtId', (req: Request, res: Response) => {
       applied_at: c.applied_at || null,
       applied_by: c.applied_by ? Number(c.applied_by) : null,
       applied_by_name: c.applied_by_name || null,
+      attachments: attachmentsByComment[Number(c.id)] || [],
       created_at: c.created_at,
     })),
     revisions: revisions.map((r) => ({
@@ -2324,7 +2383,7 @@ router.get('/:spaceId/thoughts/:thoughtId', (req: Request, res: Response) => {
   });
 });
 
-router.patch('/:spaceId/thoughts/:thoughtId', (req: Request, res: Response) => {
+router.patch('/:spaceId/thoughts/:thoughtId', async (req: Request, res: Response) => {
   const userId = req.user!.id;
   const spaceId = Number(req.params.spaceId);
   const thoughtId = Number(req.params.thoughtId);
@@ -2355,8 +2414,14 @@ router.patch('/:spaceId/thoughts/:thoughtId', (req: Request, res: Response) => {
   const isPinned = req.body?.is_pinned !== undefined ? (req.body.is_pinned ? 1 : 0) : existing.is_pinned;
   const isImportant = req.body?.is_important !== undefined ? (req.body.is_important ? 1 : 0) : existing.is_important;
 
-  if (!content) {
-    res.status(400).json({ error: '생각 내용은 비워둘 수 없습니다.' });
+  const hasIncomingAttachmentIds = Array.isArray(req.body?.attachment_ids);
+  const incomingAttachmentIds = hasIncomingAttachmentIds ? sanitizeAttachmentIds(req.body.attachment_ids) : null;
+  const effectiveAttachmentCount = hasIncomingAttachmentIds
+    ? incomingAttachmentIds!.length
+    : getAttachmentsForEntity('THOUGHT', thoughtId).length;
+
+  if (!content && effectiveAttachmentCount === 0) {
+    res.status(400).json({ error: '생각 내용 또는 첨부파일이 필요합니다.' });
     return;
   }
 
@@ -2380,6 +2445,10 @@ router.patch('/:spaceId/thoughts/:thoughtId', (req: Request, res: Response) => {
     syncContentAcrossLinkedEntities('THOUGHT', thoughtId, { title, content }, userId);
   }
 
+  if (hasIncomingAttachmentIds) {
+    await updateEntityAttachments('THOUGHT', thoughtId, incomingAttachmentIds!, userId);
+  }
+
   broadcastSpaceUpdate(spaceId, 'THOUGHT_UPDATED', { thoughtId, actorId: userId });
 
   const updated = db
@@ -2395,7 +2464,7 @@ router.patch('/:spaceId/thoughts/:thoughtId', (req: Request, res: Response) => {
   res.json({ thought: hydrateThoughtRows([updated])[0] });
 });
 
-router.delete('/:spaceId/thoughts/:thoughtId', (req: Request, res: Response) => {
+router.delete('/:spaceId/thoughts/:thoughtId', async (req: Request, res: Response) => {
   const userId = req.user!.id;
   const spaceId = Number(req.params.spaceId);
   const thoughtId = Number(req.params.thoughtId);
@@ -2412,8 +2481,16 @@ router.delete('/:spaceId/thoughts/:thoughtId', (req: Request, res: Response) => 
     return;
   }
 
+  const thoughtCommentIds = (
+    db.prepare('SELECT id FROM thought_comments WHERE thought_id = ?').all(thoughtId) as Array<{ id: number }>
+  ).map((r) => Number(r.id));
+
   removeLinksForEntity('THOUGHT', thoughtId);
   db.prepare('DELETE FROM shared_thoughts WHERE id = ?').run(thoughtId);
+  await cleanupAttachmentsForEntities([
+    { entityType: 'THOUGHT', entityIds: [thoughtId] },
+    { entityType: 'THOUGHT_COMMENT', entityIds: thoughtCommentIds },
+  ]);
   broadcastSpaceUpdate(spaceId, 'THOUGHT_DELETED', { thoughtId, actorId: userId });
   res.json({ ok: true });
 });
@@ -2516,8 +2593,9 @@ router.post('/:spaceId/thoughts/:thoughtId/comments', (req: Request, res: Respon
     ? req.body.comment_type
     : 'COMMENT';
   const content = String(req.body?.content || '').trim();
-  if (!content) {
-    res.status(400).json({ error: '내용을 입력해 주세요.' });
+  const attachmentIds = sanitizeAttachmentIds(req.body?.attachment_ids);
+  if (!content && attachmentIds.length === 0) {
+    res.status(400).json({ error: '내용 또는 첨부파일을 입력해 주세요.' });
     return;
   }
 
@@ -2529,6 +2607,9 @@ router.post('/:spaceId/thoughts/:thoughtId/comments', (req: Request, res: Respon
     .run(thoughtId, userId, commentType, content);
 
   const commentId = Number(result.lastInsertRowid);
+  const linkedAttachments =
+    attachmentIds.length > 0 ? linkAttachmentsToEntity('THOUGHT_COMMENT', commentId, attachmentIds, userId) : [];
+
   if (thought.status === 'NEW') {
     db.prepare(`UPDATE shared_thoughts SET status = 'DISCUSSING', updated_at = CURRENT_TIMESTAMP WHERE id = ?`).run(
       thoughtId
@@ -2546,18 +2627,23 @@ router.post('/:spaceId/thoughts/:thoughtId/comments', (req: Request, res: Respon
     commentType === 'EDIT_PROPOSAL' ? '修正提案' : commentType === 'ADD_PROPOSAL' ? '追加アイデア' : 'コメント';
   const typeEn =
     commentType === 'EDIT_PROPOSAL' ? 'Edit Proposal' : commentType === 'ADD_PROPOSAL' ? 'Add Idea' : 'Comment';
-  const snippet = content.length > 36 ? `${content.slice(0, 35)}…` : content;
-  const titleHint = thought.title || String(thought.content).slice(0, 20);
-  const summary = `${actorName}님이 '${titleHint}'에 [${typeLabel}]을 남겼습니다: "${snippet}"`;
+  const attSummary = buildAttachmentPushSummary(linkedAttachments);
+  const snippetKo = content ? (content.length > 36 ? `${content.slice(0, 35)}…` : content) : attSummary.ko;
+  const snippetJa = content ? (content.length > 36 ? `${content.slice(0, 35)}…` : content) : attSummary.ja;
+  const snippetEn = content ? (content.length > 36 ? `${content.slice(0, 35)}…` : content) : attSummary.en;
+  const titleHint = thought.title || (thought.content ? String(thought.content).slice(0, 20) : '메모');
+  const titleHintJa = thought.title || (thought.content ? String(thought.content).slice(0, 20) : 'メモ');
+  const titleHintEn = thought.title || (thought.content ? String(thought.content).slice(0, 20) : 'Memo');
+  const summary = `${actorName}님이 '${titleHint}'에 [${typeLabel}]을 남겼습니다: "${snippetKo}"`;
 
   recordActivity(spaceId, userId, 'THOUGHT_COMMENT', 'THOUGHT', thoughtId, summary);
   notifyThoughtParticipants(spaceId, thoughtId, thought.author_id, userId, {
     titleKo: `💡 ${spaceName}`,
     bodyKo: summary,
     titleJa: `💡 ${spaceName}`,
-    bodyJa: `${actorName}さんが「${titleHint}」に[${typeJa}]を投稿しました：「${snippet}」`,
+    bodyJa: `${actorName}さんが「${titleHintJa}」に[${typeJa}]を投稿しました：「${snippetJa}」`,
     titleEn: `💡 ${spaceName}`,
-    bodyEn: `${actorName} posted [${typeEn}] on '${titleHint}': "${snippet}"`,
+    bodyEn: `${actorName} posted [${typeEn}] on '${titleHintEn}': "${snippetEn}"`,
     url: `/?tab=thoughts&space=${spaceId}&thought=${thoughtId}`,
     tag: `space-thought-cmt-${thoughtId}`,
   });
@@ -2582,9 +2668,39 @@ router.post('/:spaceId/thoughts/:thoughtId/comments', (req: Request, res: Respon
       applied_at: null,
       applied_by: null,
       applied_by_name: null,
+      attachments: linkedAttachments,
       created_at: created.created_at,
     },
   });
+});
+
+router.delete('/:spaceId/thoughts/:thoughtId/comments/:commentId', async (req: Request, res: Response) => {
+  const userId = req.user!.id;
+  const spaceId = Number(req.params.spaceId);
+  const thoughtId = Number(req.params.thoughtId);
+  const commentId = Number(req.params.commentId);
+  const membership = getMembership(spaceId, userId);
+  if (!membership) {
+    res.status(403).json({ error: '접근 권한이 없습니다.' });
+    return;
+  }
+
+  const comment = db
+    .prepare('SELECT id, author_id FROM thought_comments WHERE id = ? AND thought_id = ?')
+    .get(commentId, thoughtId) as any;
+  if (!comment) {
+    res.status(404).json({ error: '삭제할 댓글을 찾을 수 없습니다.' });
+    return;
+  }
+  if (Number(comment.author_id) !== userId && membership.role !== 'OWNER' && req.user!.role !== 'ADMIN') {
+    res.status(403).json({ error: '본인이 작성한 댓글만 삭제할 수 있습니다.' });
+    return;
+  }
+
+  db.prepare('DELETE FROM thought_comments WHERE id = ?').run(commentId);
+  await cleanupAttachmentsForEntities([{ entityType: 'THOUGHT_COMMENT', entityIds: [commentId] }]);
+  broadcastSpaceUpdate(spaceId, 'THOUGHT_COMMENT_DELETED', { thoughtId, commentId, actorId: userId });
+  res.json({ ok: true });
 });
 
 router.post('/:spaceId/thoughts/:thoughtId/comments/:commentId/apply', (req: Request, res: Response) => {
@@ -2713,11 +2829,14 @@ router.post('/:spaceId/thoughts/:thoughtId/propose-date', (req: Request, res: Re
 
   const endDateRaw = isValidYmd(req.body?.end_date) ? String(req.body.end_date).trim() : startDate;
   const endDate = endDateRaw < startDate ? startDate : endDateRaw;
+  const thoughtAtts = getAttachmentsForEntity('THOUGHT', thoughtId);
   const title =
     String(req.body?.title || '').trim() ||
     thought.title ||
-    String(thought.content).slice(0, 40);
-  const description = String(req.body?.description ?? thought.content).trim();
+    String(thought.content || '').slice(0, 40) ||
+    thoughtAtts[0]?.original_name ||
+    '공유 일정';
+  const description = String(req.body?.description ?? thought.content ?? '').trim();
   const isAllDay = req.body?.is_all_day !== false ? 1 : 0;
   const startTime = isAllDay ? null : normalizeTime(req.body?.start_time) || '10:00';
   const endTime = isAllDay ? null : normalizeTime(req.body?.end_time) || startTime;
@@ -2763,6 +2882,11 @@ router.post('/:spaceId/thoughts/:thoughtId/propose-date', (req: Request, res: Re
     );
 
   const eventId = Number(result.lastInsertRowid);
+  copyAttachmentRefs('THOUGHT', thoughtId, 'EVENT', eventId, userId);
+  const attachmentIds = sanitizeAttachmentIds(req.body?.attachment_ids);
+  if (attachmentIds.length > 0) {
+    linkAttachmentsToEntity('EVENT', eventId, attachmentIds, userId);
+  }
 
   db.prepare(`
     INSERT INTO calendar_event_comments (event_id, author_id, is_system, content)
@@ -2871,8 +2995,14 @@ router.post('/:spaceId/thoughts/:thoughtId/send-to-mindmap', (req: Request, res:
   const space = getSpaceById(spaceId);
 
   if (mode === 'NEW_PROJECT') {
-    const title = String(req.body?.title || '').trim() || thought.title || String(thought.content).slice(0, 48);
-    const intent = String(req.body?.intent ?? thought.content).trim();
+    const thoughtAtts = getAttachmentsForEntity('THOUGHT', thoughtId);
+    const title =
+      String(req.body?.title || '').trim() ||
+      thought.title ||
+      String(thought.content || '').slice(0, 48) ||
+      thoughtAtts[0]?.original_name ||
+      '새 프로젝트';
+    const intent = String(req.body?.intent ?? thought.content ?? '').trim();
     const color = String(req.body?.color || space?.color || '#1B4D3E').trim();
     const spaceMembers = getSpaceMembers(spaceId);
     const otherMembers = spaceMembers.filter((m) => Number(m.user_id) !== userId);
@@ -2925,6 +3055,7 @@ router.post('/:spaceId/thoughts/:thoughtId/send-to-mindmap', (req: Request, res:
         projectId: pid,
         createdBy: userId,
       });
+      copyAttachmentRefs('THOUGHT', thoughtId, 'PROJECT', pid, userId);
 
       if (thought.status === 'NEW') {
         db.prepare(`UPDATE shared_thoughts SET status = 'DISCUSSING', updated_at = CURRENT_TIMESTAMP WHERE id = ?`).run(
@@ -2966,8 +3097,14 @@ router.post('/:spaceId/thoughts/:thoughtId/send-to-mindmap', (req: Request, res:
   const project = db.prepare('SELECT id, title FROM journal_projects WHERE id = ?').get(projectId) as any;
 
   if (mode === 'EXISTING_IDEA') {
-    const ideaTitle = String(req.body?.title || '').trim() || thought.title || String(thought.content).slice(0, 48);
-    const ideaNote = String(req.body?.note ?? thought.content).trim();
+    const thoughtAtts = getAttachmentsForEntity('THOUGHT', thoughtId);
+    const ideaTitle =
+      String(req.body?.title || '').trim() ||
+      thought.title ||
+      String(thought.content || '').slice(0, 48) ||
+      thoughtAtts[0]?.original_name ||
+      '아이디어';
+    const ideaNote = String(req.body?.note ?? thought.content ?? '').trim();
 
     const ideaId = db.transaction(() => {
       const iRes = db
@@ -2986,6 +3123,7 @@ router.post('/:spaceId/thoughts/:thoughtId/send-to-mindmap', (req: Request, res:
         projectId,
         createdBy: userId,
       });
+      copyAttachmentRefs('THOUGHT', thoughtId, 'IDEA', iid, userId);
       if (thought.status === 'NEW') {
         db.prepare(`UPDATE shared_thoughts SET status = 'DISCUSSING', updated_at = CURRENT_TIMESTAMP WHERE id = ?`).run(
           thoughtId
@@ -3035,6 +3173,7 @@ router.post('/:spaceId/thoughts/:thoughtId/send-to-mindmap', (req: Request, res:
         projectId,
         createdBy: userId,
       });
+      copyAttachmentRefs('THOUGHT', thoughtId, 'ENTRY', eid, userId);
       if (thought.status === 'NEW') {
         db.prepare(`UPDATE shared_thoughts SET status = 'DISCUSSING', updated_at = CURRENT_TIMESTAMP WHERE id = ?`).run(
           thoughtId
@@ -3088,12 +3227,13 @@ router.post('/from-mindmap/thought', (req: Request, res: Response) => {
 
   const title = String(req.body?.title || '').trim();
   const content = String(req.body?.content || '').trim();
+  const sourceAttachments = getAttachmentsForEntity(sourceType, sourceId);
   const tags = Array.isArray(req.body?.tags)
     ? Array.from(new Set(req.body.tags.map((t: unknown) => String(t || '').trim().replace(/^#/, '')).filter(Boolean))).slice(0, 8)
     : [];
 
-  if (!content) {
-    res.status(400).json({ error: '공유 메모장에 보낼 내용을 입력해 주세요.' });
+  if (!content && sourceAttachments.length === 0) {
+    res.status(400).json({ error: '공유 메모장에 보낼 내용 또는 첨부파일이 필요합니다.' });
     return;
   }
 
@@ -3110,16 +3250,26 @@ router.post('/from-mindmap/thought', (req: Request, res: Response) => {
       projectId,
       createdBy: userId,
     });
+    copyAttachmentRefs(sourceType, sourceId, 'THOUGHT', tid, userId);
     return tid;
   })();
 
   const space = getSpaceById(spaceId);
-  const labelText = title || content.slice(0, 32);
-  const summary = `${req.user!.name}님이 마인드맵에서 생각을 공유했습니다: "${labelText}"`;
+  const spaceName = space?.name || '공유 메모장';
+  const actorName = req.user!.name;
+  const attSummary = buildAttachmentPushSummary(sourceAttachments);
+  const labelKo = title || (content ? content.slice(0, 32) : attSummary.ko);
+  const labelJa = title || (content ? content.slice(0, 32) : attSummary.ja);
+  const labelEn = title || (content ? content.slice(0, 32) : attSummary.en);
+  const summary = `${actorName}님이 마인드맵에서 생각을 공유했습니다: "${labelKo}"`;
   recordActivity(spaceId, userId, 'THOUGHT_CREATED', 'THOUGHT', thoughtId, summary, { projectId });
   notifySpacePeers(spaceId, userId, {
-    title: `💡 ${space?.name || '공유 메모장'}`,
-    body: summary,
+    titleKo: `💡 ${spaceName}`,
+    bodyKo: summary,
+    titleJa: `💡 ${spaceName}`,
+    bodyJa: `${actorName}さんがマインドマップからメモを共有しました：「${labelJa}」`,
+    titleEn: `💡 ${spaceName}`,
+    bodyEn: `${actorName} shared a thought from Mindmap: "${labelEn}"`,
     url: `/?tab=thoughts&space=${spaceId}&thought=${thoughtId}`,
     tag: `mm-to-thought-${thoughtId}`,
   });
@@ -3237,6 +3387,7 @@ router.post('/from-mindmap/event', (req: Request, res: Response) => {
       projectId,
       createdBy: userId,
     });
+    copyAttachmentRefs(sourceType, sourceId, 'EVENT', eid, userId);
     return eid;
   })();
 

@@ -18,6 +18,8 @@ import { useContentTranslation } from '../../hooks/useContentTranslation';
 import { EventColorControls } from './EventColorControls';
 import { SpaceMemberPicker } from '../spaces/SpaceMemberPicker';
 import { SpaceOriginBadge } from '../spaces/SpaceOriginBadge';
+import { AttachmentPicker } from '../common/SharedAttachmentUI';
+import { deleteDraftSharedAttachment, type SharedAttachment } from '../../utils/sharedAttachments';
 
 interface EventEditorModalProps {
   isOpen: boolean;
@@ -74,6 +76,7 @@ export const EventEditorModal: React.FC<EventEditorModalProps> = ({
   const [recurrenceUntil, setRecurrenceUntil] = useState('');
   const [reminders, setReminders] = useState<SharedEventReminder[]>([]);
   const [eventStatus, setEventStatus] = useState<EventStatus>('CONFIRMED');
+  const [attachments, setAttachments] = useState<SharedAttachment[]>([]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
@@ -105,6 +108,7 @@ export const EventEditorModal: React.FC<EventEditorModalProps> = ({
       setRecurrenceUntil(editingEvent.recurrence_until || '');
       setReminders(resolveEventRemindersList(editingEvent));
       setEventStatus(editingEvent.event_status || 'CONFIRMED');
+      setAttachments(editingEvent.attachments || []);
     } else {
       setTitle('');
       setStartDate(initialDate);
@@ -123,6 +127,7 @@ export const EventEditorModal: React.FC<EventEditorModalProps> = ({
       setRecurrenceUntil('');
       setReminders([]);
       setEventStatus('CONFIRMED');
+      setAttachments([]);
     }
   }, [isOpen, editingEvent, initialDate, space?.id]);
 
@@ -166,6 +171,7 @@ export const EventEditorModal: React.FC<EventEditorModalProps> = ({
         reminder_minutes:
           reminders.find((r): r is { type: 'RELATIVE'; minutes: number } => r.type === 'RELATIVE')?.minutes ?? null,
         event_status: eventStatus,
+        attachment_ids: attachments.map((a) => a.id),
       };
 
       if (editingEvent) {
@@ -516,6 +522,23 @@ export const EventEditorModal: React.FC<EventEditorModalProps> = ({
             onChange={(e) => setDescription(e.target.value)}
             placeholder={L('일정에 대한 상세 메모나 준비물을 적어주세요', '詳細メモを入力', 'Event notes...')}
             className="w-full px-3 py-2 text-xs rounded-lg border border-ivory-300 focus:outline-none focus:ring-2 focus:ring-forest-500"
+          />
+        </div>
+
+        {/* Attachments */}
+        <div>
+          <label className="block text-xs font-bold text-charcoal-700 mb-1.5">
+            {L('첨부 사진 · 문서', '添付写真・書類', 'Photos & Documents')}
+          </label>
+          <AttachmentPicker
+            attachments={attachments}
+            onChange={setAttachments}
+            onRemoveAttachment={async (att) => {
+              const isExisting = editingEvent?.attachments?.some((a) => a.id === att.id);
+              if (!isExisting) {
+                await deleteDraftSharedAttachment(att.id);
+              }
+            }}
           />
         </div>
 

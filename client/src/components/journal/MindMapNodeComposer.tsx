@@ -11,6 +11,8 @@ import {
   JournalProject,
 } from './types';
 import { CreateJournalEntryPayload, CreateJournalIdeaPayload } from './mindmapUtils';
+import { AttachmentPicker } from '../common/SharedAttachmentUI';
+import { deleteDraftSharedAttachment, type SharedAttachment } from '../../utils/sharedAttachments';
 
 interface MindMapNodeComposerProps {
   project: JournalProject;
@@ -62,12 +64,14 @@ export const MindMapNodeComposer: React.FC<MindMapNodeComposerProps> = ({
   const [dueTime, setDueTime] = useState('');
   const [completedTarget, setCompletedTarget] = useState(initialCompletedTarget);
   const [autoSwitchTurn, setAutoSwitchTurn] = useState(false);
+  const [attachments, setAttachments] = useState<SharedAttachment[]>([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   useEffect(() => {
     setKind(initialKind);
     setCompletedTarget(initialCompletedTarget);
     setAutoSwitchTurn(false);
+    setAttachments([]);
   }, [initialKind, initialCompletedTarget, parentNodeKey]);
 
   const speakerPresets = useMemo<JournalParticipant[]>(() => {
@@ -127,7 +131,7 @@ export const MindMapNodeComposer: React.FC<MindMapNodeComposerProps> = ({
     }
 
     if (kind === 'IDEA') {
-      if (!onAddIdea || !ideaTitle.trim()) return;
+      if (!onAddIdea || (!ideaTitle.trim() && attachments.length === 0)) return;
       try {
         setIsSubmitting(true);
         const created = await onAddIdea({
@@ -136,6 +140,7 @@ export const MindMapNodeComposer: React.FC<MindMapNodeComposerProps> = ({
           note: ideaNote.trim() || null,
           parent_idea_id: parentIdeaId,
           parent_node_key: parentIdeaId ? null : parentNodeKey,
+          attachment_ids: attachments.map((a) => a.id),
         });
         const newKey = created && 'id' in created ? `idea-${created.id}` : '';
         if (newKey) {
@@ -144,6 +149,7 @@ export const MindMapNodeComposer: React.FC<MindMapNodeComposerProps> = ({
         }
         setIdeaTitle('');
         setIdeaNote('');
+        setAttachments([]);
         onClose();
       } finally {
         setIsSubmitting(false);
@@ -151,7 +157,7 @@ export const MindMapNodeComposer: React.FC<MindMapNodeComposerProps> = ({
       return;
     }
 
-    if (!onAddEntry || !content.trim()) return;
+    if (!onAddEntry || (!content.trim() && attachments.length === 0)) return;
     let completed_target_type: 'ENTRY' | 'IDEA' | null = null;
     let completed_target_id: number | null = null;
     if (kind === 'PROGRESS' && completedTarget) {
@@ -180,6 +186,7 @@ export const MindMapNodeComposer: React.FC<MindMapNodeComposerProps> = ({
         completed_target_type,
         completed_target_id,
         parent_node_key: parentNodeKey,
+        attachment_ids: attachments.map((a) => a.id),
         ...(autoSwitchTurn && kind === 'DIALOGUE_ME'
           ? { next_turn_state: 'THEIR_TURN' as const }
           : autoSwitchTurn && kind === 'DIALOGUE_THEM'
@@ -195,6 +202,7 @@ export const MindMapNodeComposer: React.FC<MindMapNodeComposerProps> = ({
       setDueDate('');
       setDueTime('');
       setCompletedTarget('');
+      setAttachments([]);
       onClose();
     } finally {
       setIsSubmitting(false);
@@ -285,29 +293,39 @@ export const MindMapNodeComposer: React.FC<MindMapNodeComposerProps> = ({
           </button>
         </div>
       ) : kind === 'IDEA' ? (
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-          <input
-            type="text"
-            autoFocus
-            value={ideaTitle}
-            onChange={(e) => setIdeaTitle(e.target.value)}
-            placeholder={L('뻗어나갈 아이디어 제목...', 'アイデア名...', 'Idea title...')}
-            className="flex-1 p-1.5 bg-white border border-ivory-300 rounded-lg font-bold text-charcoal-900"
+        <div className="space-y-2">
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+            <input
+              type="text"
+              autoFocus
+              value={ideaTitle}
+              onChange={(e) => setIdeaTitle(e.target.value)}
+              placeholder={L('뻗어나갈 아이디어 제목...', 'アイデア名...', 'Idea title...')}
+              className="flex-1 p-1.5 bg-white border border-ivory-300 rounded-lg font-bold text-charcoal-900"
+            />
+            <input
+              type="text"
+              value={ideaNote}
+              onChange={(e) => setIdeaNote(e.target.value)}
+              placeholder={L('세부 메모 (선택)', 'メモ (任意)', 'Note (optional)')}
+              className="flex-1 p-1.5 bg-white border border-ivory-300 rounded-lg text-charcoal-800"
+            />
+            <button
+              type="submit"
+              disabled={isSubmitting || (!ideaTitle.trim() && attachments.length === 0)}
+              className="px-3 py-1.5 rounded-lg bg-forest-800 text-white font-bold disabled:opacity-50 hover:bg-forest-900 shrink-0"
+            >
+              {L('아이디어 추가', 'アイデア追加', 'Add Idea')}
+            </button>
+          </div>
+          <AttachmentPicker
+            compact
+            attachments={attachments}
+            onChange={setAttachments}
+            onRemoveAttachment={async (att) => {
+              await deleteDraftSharedAttachment(att.id);
+            }}
           />
-          <input
-            type="text"
-            value={ideaNote}
-            onChange={(e) => setIdeaNote(e.target.value)}
-            placeholder={L('세부 메모 (선택)', 'メモ (任意)', 'Note (optional)')}
-            className="flex-1 p-1.5 bg-white border border-ivory-300 rounded-lg text-charcoal-800"
-          />
-          <button
-            type="submit"
-            disabled={isSubmitting || !ideaTitle.trim()}
-            className="px-3 py-1.5 rounded-lg bg-forest-800 text-white font-bold disabled:opacity-50 hover:bg-forest-900 shrink-0"
-          >
-            {L('아이디어 추가', 'アイデア追加', 'Add Idea')}
-          </button>
         </div>
       ) : (
         <div className="space-y-2">
@@ -465,12 +483,21 @@ export const MindMapNodeComposer: React.FC<MindMapNodeComposerProps> = ({
             />
             <button
               type="submit"
-              disabled={isSubmitting || !content.trim()}
+              disabled={isSubmitting || (!content.trim() && attachments.length === 0)}
               className="px-3 py-1.5 rounded-lg bg-forest-800 text-white font-bold disabled:opacity-50 hover:bg-forest-900 shrink-0"
             >
               {L('기록 추가', '記録を追加', 'Save Log')}
             </button>
           </div>
+
+          <AttachmentPicker
+            compact
+            attachments={attachments}
+            onChange={setAttachments}
+            onRemoveAttachment={async (att) => {
+              await deleteDraftSharedAttachment(att.id);
+            }}
+          />
 
           {(kind === 'DIALOGUE_ME' || kind === 'DIALOGUE_THEM') && (
             <label className="inline-flex items-center gap-1.5 text-[11px] font-bold text-charcoal-700 cursor-pointer select-none">

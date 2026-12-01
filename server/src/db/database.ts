@@ -465,6 +465,38 @@ export function initDatabase() {
       ON collab_join_requests(project_id, status, id DESC);
     CREATE INDEX IF NOT EXISTS idx_collab_join_requests_space
       ON collab_join_requests(space_id, status, id DESC);
+
+    -- Shared attachments (single physical original + reference counting across Shared Calendar, Shared Memo, and Mindmap)
+    CREATE TABLE IF NOT EXISTS shared_attachments (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      storage_key TEXT NOT NULL UNIQUE,
+      original_name TEXT NOT NULL,
+      mime_type TEXT NOT NULL,
+      file_size INTEGER NOT NULL,
+      is_image INTEGER NOT NULL DEFAULT 0,
+      sha256 TEXT,
+      storage_provider TEXT NOT NULL DEFAULT 'LOCAL',
+      uploaded_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      ref_count INTEGER NOT NULL DEFAULT 0,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS idx_shared_attachments_ref_count
+      ON shared_attachments(ref_count, created_at);
+
+    CREATE TABLE IF NOT EXISTS shared_attachment_refs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      attachment_id INTEGER NOT NULL REFERENCES shared_attachments(id) ON DELETE CASCADE,
+      entity_type TEXT NOT NULL, -- 'EVENT' | 'EVENT_COMMENT' | 'THOUGHT' | 'THOUGHT_COMMENT' | 'PROJECT' | 'IDEA' | 'ENTRY'
+      entity_id INTEGER NOT NULL,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE(attachment_id, entity_type, entity_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_shared_attachment_refs_entity
+      ON shared_attachment_refs(entity_type, entity_id, sort_order ASC, id ASC);
+    CREATE INDEX IF NOT EXISTS idx_shared_attachment_refs_att
+      ON shared_attachment_refs(attachment_id);
   `);
 
   const userCols = db.prepare("PRAGMA table_info(users)").all() as { name: string }[];

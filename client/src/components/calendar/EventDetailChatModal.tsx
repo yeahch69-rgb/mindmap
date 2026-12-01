@@ -35,6 +35,13 @@ import { TranslateButton } from '../common/TranslateButton';
 import { SpaceOriginBadge } from '../spaces/SpaceOriginBadge';
 import { formatSharedReminderLabel, resolveEventRemindersList } from './EventReminderPicker';
 import { useContentTranslation } from '../../hooks/useContentTranslation';
+import { AttachmentGallery, AttachmentPicker } from '../common/SharedAttachmentUI';
+import {
+  attachSharedFilesToEntity,
+  deleteDraftSharedAttachment,
+  detachSharedAttachmentFromEntity,
+  type SharedAttachment,
+} from '../../utils/sharedAttachments';
 
 interface EventDetailChatModalProps {
   isOpen: boolean;
@@ -74,6 +81,7 @@ export const EventDetailChatModal: React.FC<EventDetailChatModalProps> = ({
   const [siblingProposals, setSiblingProposals] = useState<Array<{ id: number; start_date: string; title: string }>>([]);
   const [loading, setLoading] = useState(false);
   const [chatInput, setChatInput] = useState('');
+  const [chatAttachments, setChatAttachments] = useState<SharedAttachment[]>([]);
   const [sending, setSending] = useState(false);
   const [cancelOthersOnConfirm, setCancelOthersOnConfirm] = useState(true);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
@@ -96,6 +104,7 @@ export const EventDetailChatModal: React.FC<EventDetailChatModalProps> = ({
 
   useEffect(() => {
     if (!isOpen || !eventId) return;
+    setChatAttachments([]);
     setLoading(true);
     void fetchDetail().finally(() => setLoading(false));
   }, [isOpen, eventId, fetchDetail]);
@@ -114,19 +123,43 @@ export const EventDetailChatModal: React.FC<EventDetailChatModalProps> = ({
 
   const handleSendChat = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!space || !event || !chatInput.trim() || sending) return;
+    if (!space || !event || (!chatInput.trim() && chatAttachments.length === 0) || sending) return;
     try {
       setSending(true);
       const res = await api.post<{ comment: CalendarEventComment }>(
         `/spaces/${space.id}/events/${event.id}/comments`,
-        { content: chatInput.trim() }
+        {
+          content: chatInput.trim(),
+          attachment_ids: chatAttachments.map((a) => a.id),
+        }
       );
       setComments((prev) => [...prev, res.comment]);
       setChatInput('');
+      setChatAttachments([]);
       onMutated();
     } finally {
       setSending(false);
     }
+  };
+
+  const handleAttachToEvent = async (uploaded: SharedAttachment[]) => {
+    if (!event || uploaded.length === 0) return;
+    const next = await attachSharedFilesToEntity('EVENT', event.id, uploaded.map((a) => a.id));
+    setEvent((prev) => (prev ? { ...prev, attachments: next } : prev));
+    onMutated();
+  };
+
+  const handleDetachFromEvent = async (att: SharedAttachment) => {
+    if (!event) return;
+    const next = await detachSharedAttachmentFromEntity('EVENT', event.id, att.id);
+    setEvent((prev) => (prev ? { ...prev, attachments: next } : prev));
+    onMutated();
+  };
+
+  const handleDetachFromComment = async (commentId: number, att: SharedAttachment) => {
+    const next = await detachSharedAttachmentFromEntity('EVENT_COMMENT', commentId, att.id);
+    setComments((prev) => prev.map((c) => (c.id === commentId ? { ...c, attachments: next } : c)));
+    onMutated();
   };
 
   const handleDeleteComment = async (commentId: number) => {
@@ -473,6 +506,33 @@ export const EventDetailChatModal: React.FC<EventDetailChatModalProps> = ({
                 {displayDescription}
               </div>
             )}
+
+            {/* Event Body Attachments */}
+            <div className="pt-2 border-t border-ivory-200 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-bold text-charcoal-600">
+                  {L(
+                    `첨부 파일${(event.attachments?.length || 0) > 0 ? ` (${event.attachments!.length})` : ''}`,
+                    `添付ファイル${(event.attachments?.length || 0) > 0 ? ` (${event.attachments!.length})` : ''}`,
+                    `Attachments${(event.attachments?.length || 0) > 0 ? ` (${event.attachments!.length})` : ''}`
+                  )}
+                </span>
+                <AttachmentPicker
+                  compact
+                  buttonOnly
+                  attachments={event.attachments || []}
+                  onChange={() => {}}
+                  onUploadComplete={handleAttachToEvent}
+                />
+              </div>
+              {event.attachments && event.attachments.length > 0 && (
+                <AttachmentGallery
+                  attachments={event.attachments}
+                  canDelete
+                  onDelete={handleDetachFromEvent}
+                />
+              )}
+            </div>
           </div>
 
           {/* Linked Shared Thought Card (Organic Bridge!) */}
@@ -609,13 +669,23 @@ export const EventDetailChatModal: React.FC<EventDetailChatModalProps> = ({
                           </button>
                         )}
                         <div
-                          className={`px-3 py-2 rounded-2xl text-xs whitespace-pre-wrap break-words leading-relaxed shadow-2xs ${
+                          className={`px-3 py-2 rounded-2xl text-xs whitespace-pre-wrap break-words leading-relaxed shadow-2xs space-y-1.5 ${
                             isMine
                               ? 'bg-forest-800 text-white rounded-br-sm'
                               : 'bg-white border border-ivory-300 text-charcoal-900 rounded-bl-sm'
                           }`}
                         >
-                          {displayMsg}
+                          {displayMsg && <div>{displayMsg}</div>}
+                          {c.attachments && c.attachments.length > 0 && (
+                            <div className="text-charcoal-900">
+                              <AttachmentGallery
+                                attachments={c.attachments}
+                                compact
+                                canDelete={isMine}
+                                onDelete={(att) => handleDetachFromComment(c.id, att)}
+                              />
+                            </div>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -626,17 +696,37 @@ export const EventDetailChatModal: React.FC<EventDetailChatModalProps> = ({
             </div>
 
             {/* Chat Composer */}
-            <form onSubmit={handleSendChat} className="p-2.5 bg-white border-t border-ivory-200 flex items-center gap-2">
-              <input
-                type="text"
-                value={chatInput}
-                onChange={(e) => setChatInput(e.target.value)}
-                placeholder={L('일정 채팅창에 메시지 남기기...', '予定にコメントを送信...', 'Write a message about this event...')}
-                className="flex-1 min-w-0 px-3 py-2 text-xs rounded-xl bg-ivory-50 border border-ivory-300 focus:outline-none focus:ring-2 focus:ring-forest-600 focus:bg-white"
-              />
-              <Button type="submit" size="sm" disabled={sending || !chatInput.trim()}>
-                <Send className="w-3.5 h-3.5" />
-              </Button>
+            <form onSubmit={handleSendChat} className="p-2.5 bg-white border-t border-ivory-200 space-y-2">
+              {chatAttachments.length > 0 && (
+                <AttachmentGallery
+                  attachments={chatAttachments}
+                  compact
+                  canDelete
+                  confirmDelete={false}
+                  onDelete={async (att) => {
+                    setChatAttachments((prev) => prev.filter((item) => item.id !== att.id));
+                    await deleteDraftSharedAttachment(att.id);
+                  }}
+                />
+              )}
+              <div className="flex items-center gap-2">
+                <AttachmentPicker
+                  compact
+                  buttonOnly
+                  attachments={chatAttachments}
+                  onChange={setChatAttachments}
+                />
+                <input
+                  type="text"
+                  value={chatInput}
+                  onChange={(e) => setChatInput(e.target.value)}
+                  placeholder={L('일정 채팅창에 메시지 남기기...', '予定にコメントを送信...', 'Write a message about this event...')}
+                  className="flex-1 min-w-0 px-3 py-2 text-xs rounded-xl bg-ivory-50 border border-ivory-300 focus:outline-none focus:ring-2 focus:ring-forest-600 focus:bg-white"
+                />
+                <Button type="submit" size="sm" disabled={sending || (!chatInput.trim() && chatAttachments.length === 0)}>
+                  <Send className="w-3.5 h-3.5" />
+                </Button>
+              </div>
             </form>
           </div>
         </div>

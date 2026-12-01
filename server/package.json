@@ -16,6 +16,7 @@
     "express": "^5.1.0",
     "jsonwebtoken": "^9.0.2",
     "korean-lunar-calendar": "^0.4.0",
+    "multer": "^2.5.0",
     "web-push": "^3.6.7"
   },
   "devDependencies": {
@@ -24,6 +25,7 @@
     "@types/cors": "^2.8.17",
     "@types/express": "^5.0.0",
     "@types/jsonwebtoken": "^9.0.9",
+    "@types/multer": "^2.3.0",
     "@types/node": "^22.10.0",
     "@types/web-push": "^3.6.4",
     "tsx": "^4.19.2",

@@ -83,6 +83,13 @@ import {
   JournalIdea,
   MindMapLayoutData,
 } from '../components/journal/types';
+import { AttachmentGallery, AttachmentPicker } from '../components/common/SharedAttachmentUI';
+import {
+  attachSharedFilesToEntity,
+  deleteDraftSharedAttachment,
+  detachSharedAttachmentFromEntity,
+  type SharedAttachment,
+} from '../utils/sharedAttachments';
 import {
   CollabSpace,
   CrossLinkBadge,
@@ -227,6 +234,7 @@ export const ProjectJournal: React.FC<ProjectJournalProps> = ({
   // Idea fields inside Unified Timeline Composer
   const [ideaTitle, setIdeaTitle] = useState('');
   const [ideaNote, setIdeaNote] = useState('');
+  const [timelineAttachments, setTimelineAttachments] = useState<SharedAttachment[]>([]);
   const [isAddingIdea, setIsAddingIdea] = useState(false);
 
   // Stakeholders / Participants Preset Modal State
@@ -261,6 +269,7 @@ export const ProjectJournal: React.FC<ProjectJournalProps> = ({
   const [formNextActionDate, setFormNextActionDate] = useState('');
   const [formThresholdDays, setFormThresholdDays] = useState(7);
   const [formColor, setFormColor] = useState('#1B4D3E');
+  const [formAttachments, setFormAttachments] = useState<SharedAttachment[]>([]);
   const [formSpaceLinkMode, setFormSpaceLinkMode] = useState<'create' | 'link' | 'none'>('create');
   const [formLinkedSpaceId, setFormLinkedSpaceId] = useState('');
   const [createLinkableSpaces, setCreateLinkableSpaces] = useState<LinkableSpaceOption[]>([]);
@@ -754,6 +763,7 @@ export const ProjectJournal: React.FC<ProjectJournalProps> = ({
     setFormNextActionDate('');
     setFormThresholdDays(7);
     setFormColor('#1B4D3E');
+    setFormAttachments([]);
     setFormSpaceLinkMode('create');
     setFormLinkedSpaceId('');
     setIsProjectModalOpen(true);
@@ -781,6 +791,7 @@ export const ProjectJournal: React.FC<ProjectJournalProps> = ({
     setFormNextActionDate(proj.next_action_date || '');
     setFormThresholdDays(proj.stale_threshold_days || 7);
     setFormColor(proj.color || '#1B4D3E');
+    setFormAttachments(proj.attachments || []);
     setIsProjectModalOpen(true);
   };
 
@@ -800,6 +811,7 @@ export const ProjectJournal: React.FC<ProjectJournalProps> = ({
         next_action_date: formNextActionDate || null,
         stale_threshold_days: formThresholdDays,
         color: formColor,
+        attachment_ids: formAttachments.map((a) => a.id),
         ...(!editingProject && formMode === 'COLLAB' && formPartnerType === 'SHARED'
           ? formSpaceLinkMode === 'create'
             ? { create_linked_space: true }
@@ -1330,13 +1342,14 @@ export const ProjectJournal: React.FC<ProjectJournalProps> = ({
     if (!detailProject) return;
 
     if (composerKind === 'IDEA') {
-      if (!ideaTitle.trim()) return;
+      if (!ideaTitle.trim() && timelineAttachments.length === 0) return;
       try {
         setIsAddingIdea(true);
         if (editingIdeaId) {
           await api.patch(`/journal/ideas/${editingIdeaId}`, {
             title: ideaTitle.trim(),
             note: ideaNote.trim() || null,
+            attachment_ids: timelineAttachments.map((a) => a.id),
           });
           setEditingIdeaId(null);
         } else {
@@ -1349,6 +1362,7 @@ export const ProjectJournal: React.FC<ProjectJournalProps> = ({
             note: ideaNote.trim() || null,
             parent_idea_id: parentIdeaId,
             parent_node_key: parentIdeaId ? null : timelineParentNodeKey,
+            attachment_ids: timelineAttachments.map((a) => a.id),
           });
           if (timelineParentNodeKey && created?.id) {
             setTimelineParentNodeKey(`idea-${created.id}`);
@@ -1356,6 +1370,7 @@ export const ProjectJournal: React.FC<ProjectJournalProps> = ({
         }
         setIdeaTitle('');
         setIdeaNote('');
+        setTimelineAttachments([]);
         await fetchOverview();
         await fetchProjectDetail(detailProject.id);
       } catch (err: any) {
@@ -1366,7 +1381,7 @@ export const ProjectJournal: React.FC<ProjectJournalProps> = ({
       return;
     }
 
-    if (!entryContent.trim()) return;
+    if (!entryContent.trim() && timelineAttachments.length === 0) return;
 
     let completed_target_type: 'ENTRY' | 'IDEA' | undefined;
     let completed_target_id: number | undefined;
@@ -1395,6 +1410,7 @@ export const ProjectJournal: React.FC<ProjectJournalProps> = ({
         completed_target_type: completed_target_type ?? null,
         completed_target_id: completed_target_id ?? null,
         parent_node_key: editingEntryId ? undefined : timelineParentNodeKey,
+        attachment_ids: timelineAttachments.map((a) => a.id),
         ...(!editingEntryId && autoSwitchTurnOnSubmit && composerKind === 'DIALOGUE_ME'
           ? { next_turn_state: 'THEIR_TURN' as const }
           : !editingEntryId && autoSwitchTurnOnSubmit && composerKind === 'DIALOGUE_THEM'
@@ -1418,6 +1434,7 @@ export const ProjectJournal: React.FC<ProjectJournalProps> = ({
       setEntryTime('');
       setDueDate('');
       setDueTime('');
+      setTimelineAttachments([]);
       await fetchOverview();
       await fetchProjectDetail(detailProject.id);
     } catch (err: any) {
@@ -1440,6 +1457,7 @@ export const ProjectJournal: React.FC<ProjectJournalProps> = ({
     setDueDate(en.due_date || '');
     setDueTime(en.due_time || '');
     setEntryContent(en.content || '');
+    setTimelineAttachments(en.attachments || []);
     setCompletedTarget(
       en.completed_target_type && en.completed_target_id
         ? `${en.completed_target_type}:${en.completed_target_id}`
@@ -1461,6 +1479,7 @@ export const ProjectJournal: React.FC<ProjectJournalProps> = ({
     setComposerKind('IDEA');
     setIdeaTitle(idea.title || '');
     setIdeaNote(idea.note || '');
+    setTimelineAttachments(idea.attachments || []);
     setDetailSubTab('TIMELINE');
     setTimeout(() => {
       composerFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -1480,6 +1499,7 @@ export const ProjectJournal: React.FC<ProjectJournalProps> = ({
     setDueTime('');
     setIdeaTitle('');
     setIdeaNote('');
+    setTimelineAttachments([]);
   };
 
   const handleSubmitRevisionRequest = async (entryId: number) => {
@@ -1574,6 +1594,7 @@ export const ProjectJournal: React.FC<ProjectJournalProps> = ({
         note: payload.note,
         parent_idea_id: payload.parent_idea_id,
         parent_node_key: payload.parent_node_key ?? null,
+        attachment_ids: payload.attachment_ids ?? [],
       });
       await refreshAfterIdeaChange(payload.projectId);
       return created;
@@ -1596,6 +1617,7 @@ export const ProjectJournal: React.FC<ProjectJournalProps> = ({
         completed_target_type: payload.completed_target_type,
         completed_target_id: payload.completed_target_id,
         parent_node_key: payload.parent_node_key ?? null,
+        attachment_ids: payload.attachment_ids ?? [],
         ...(payload.next_turn_state ? { next_turn_state: payload.next_turn_state } : {}),
       });
       await refreshAfterIdeaChange(payload.projectId);
@@ -2584,6 +2606,7 @@ export const ProjectJournal: React.FC<ProjectJournalProps> = ({
               onPromoteIdea={handleMindMapPromoteIdea}
               onUpdateIdeaStatus={handleMindMapUpdateIdeaStatus}
               onDeleteIdea={handleMindMapDeleteIdea}
+              onAttachmentsChanged={refreshAfterIdeaChange}
               focusNodeKey={focusMindMapNodeKey}
               onSelectNodeKey={setFocusMindMapNodeKey}
             />
@@ -2610,6 +2633,7 @@ export const ProjectJournal: React.FC<ProjectJournalProps> = ({
               onPromoteIdea={handleMindMapPromoteIdea}
               onUpdateIdeaStatus={handleMindMapUpdateIdeaStatus}
               onDeleteIdea={handleMindMapDeleteIdea}
+              onAttachmentsChanged={refreshAfterIdeaChange}
               focusNodeKey={focusMindMapNodeKey}
               onSelectNodeKey={setFocusMindMapNodeKey}
             />
@@ -3046,6 +3070,41 @@ export const ProjectJournal: React.FC<ProjectJournalProps> = ({
                               </p>
                             </div>
                           )}
+
+                          {/* Project Attachments */}
+                          <div className="pt-2 border-t border-ivory-200/80 space-y-2">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[11px] font-bold text-charcoal-600">
+                                {L(
+                                  `프로젝트 첨부 파일${(detailProject.attachments?.length || 0) > 0 ? ` (${detailProject.attachments!.length})` : ''}`,
+                                  `プロジェクト添付ファイル${(detailProject.attachments?.length || 0) > 0 ? ` (${detailProject.attachments!.length})` : ''}`,
+                                  `Project Attachments${(detailProject.attachments?.length || 0) > 0 ? ` (${detailProject.attachments!.length})` : ''}`
+                                )}
+                              </span>
+                              <AttachmentPicker
+                                compact
+                                buttonOnly
+                                attachments={detailProject.attachments || []}
+                                onChange={() => {}}
+                                onUploadComplete={async (uploaded) => {
+                                  if (uploaded.length === 0) return;
+                                  await attachSharedFilesToEntity('PROJECT', detailProject.id, uploaded.map((a) => a.id));
+                                  await refreshAfterIdeaChange(detailProject.id);
+                                }}
+                              />
+                            </div>
+                            {detailProject.attachments && detailProject.attachments.length > 0 && (
+                              <AttachmentGallery
+                                attachments={detailProject.attachments}
+                                compact
+                                canDelete
+                                onDelete={async (att) => {
+                                  await detachSharedAttachmentFromEntity('PROJECT', detailProject.id, att.id);
+                                  await refreshAfterIdeaChange(detailProject.id);
+                                }}
+                              />
+                            )}
+                          </div>
                         </div>
                       );
                     })()}
@@ -3673,6 +3732,20 @@ export const ProjectJournal: React.FC<ProjectJournalProps> = ({
                                 placeholder={L('세부 메모 / 기대 효과 (선택)', 'メモ・詳細 (任意)', 'Details / notes (optional)')}
                                 className="w-full p-2 bg-white border border-ivory-300 rounded-lg text-charcoal-900"
                               />
+                              <AttachmentPicker
+                                compact
+                                attachments={timelineAttachments}
+                                onChange={setTimelineAttachments}
+                                onRemoveAttachment={async (att) => {
+                                  const editingIdea = editingIdeaId
+                                    ? detailIdeas.find((i) => i.id === editingIdeaId)
+                                    : null;
+                                  const isExisting = editingIdea?.attachments?.some((a) => a.id === att.id);
+                                  if (!isExisting) {
+                                    await deleteDraftSharedAttachment(att.id);
+                                  }
+                                }}
+                              />
                               <div className="flex items-center justify-end gap-1.5">
                                 {editingIdeaId && (
                                   <Button type="button" variant="secondary" size="sm" onClick={handleCancelEditEntry}>
@@ -3909,6 +3982,21 @@ export const ProjectJournal: React.FC<ProjectJournalProps> = ({
                                     : L('지금 이렇게 하려는 이유·가설·결정 사항을 남기세요...', '今の考え・判断理由・決定事項を記録...', 'Why are you taking this direction?')
                                 }
                                 className="w-full p-2.5 bg-white border border-ivory-300 rounded-lg text-xs text-charcoal-900"
+                              />
+
+                              <AttachmentPicker
+                                compact
+                                attachments={timelineAttachments}
+                                onChange={setTimelineAttachments}
+                                onRemoveAttachment={async (att) => {
+                                  const editingEntry = editingEntryId
+                                    ? detailEntries.find((en) => en.id === editingEntryId)
+                                    : null;
+                                  const isExisting = editingEntry?.attachments?.some((a) => a.id === att.id);
+                                  if (!isExisting) {
+                                    await deleteDraftSharedAttachment(att.id);
+                                  }
+                                }}
                               />
 
                               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -4176,6 +4264,19 @@ export const ProjectJournal: React.FC<ProjectJournalProps> = ({
                                         <p className="text-charcoal-700 whitespace-pre-wrap leading-relaxed">
                                           {tr.getText(`jidea-${idea.id}`, 'note', idea.note)}
                                         </p>
+                                      )}
+                                      {idea.attachments && idea.attachments.length > 0 && (
+                                        <div className="pt-1">
+                                          <AttachmentGallery
+                                            attachments={idea.attachments}
+                                            compact
+                                            canDelete
+                                            onDelete={async (att) => {
+                                              await detachSharedAttachmentFromEntity('IDEA', idea.id, att.id);
+                                              await refreshAfterIdeaChange(idea.project_id);
+                                            }}
+                                          />
+                                        </div>
                                       )}
                                     </div>
 
@@ -4452,9 +4553,23 @@ export const ProjectJournal: React.FC<ProjectJournalProps> = ({
                                     </div>
                                   )}
 
-                                  <p className="text-charcoal-900 whitespace-pre-wrap leading-relaxed font-medium">
-                                    {tr.getText(`jentry-${en.id}`, 'content', en.content)}
-                                  </p>
+                                  {en.content && (
+                                    <p className="text-charcoal-900 whitespace-pre-wrap leading-relaxed font-medium">
+                                      {tr.getText(`jentry-${en.id}`, 'content', en.content)}
+                                    </p>
+                                  )}
+
+                                  {en.attachments && en.attachments.length > 0 && (
+                                    <AttachmentGallery
+                                      attachments={en.attachments}
+                                      compact
+                                      canDelete
+                                      onDelete={async (att) => {
+                                        await detachSharedAttachmentFromEntity('ENTRY', en.id, att.id);
+                                        await refreshAfterIdeaChange(en.project_id);
+                                      }}
+                                    />
+                                  )}
 
                                   {revisionFormEntryId === en.id && (
                                     <div className="p-2 rounded-lg bg-amber-50 border border-amber-300 space-y-1.5">
@@ -4597,6 +4712,7 @@ export const ProjectJournal: React.FC<ProjectJournalProps> = ({
                         onUpdateIdeaStatus={handleMindMapUpdateIdeaStatus}
                         onDeleteIdea={handleMindMapDeleteIdea}
                         onJumpToTimeline={handleJumpFromMindMapToTimeline}
+                        onAttachmentsChanged={refreshAfterIdeaChange}
                         focusNodeKey={focusMindMapNodeKey}
                         onSelectNodeKey={setFocusMindMapNodeKey}
                       />
@@ -4620,6 +4736,7 @@ export const ProjectJournal: React.FC<ProjectJournalProps> = ({
                         onUpdateIdeaStatus={handleMindMapUpdateIdeaStatus}
                         onDeleteIdea={handleMindMapDeleteIdea}
                         onJumpToTimeline={handleJumpFromMindMapToTimeline}
+                        onAttachmentsChanged={refreshAfterIdeaChange}
                         focusNodeKey={focusMindMapNodeKey}
                         onSelectNodeKey={setFocusMindMapNodeKey}
                       />
@@ -4958,6 +5075,22 @@ export const ProjectJournal: React.FC<ProjectJournalProps> = ({
                   ))}
                 </div>
               </div>
+            </div>
+
+            <div>
+              <label className="block font-bold text-charcoal-800 mb-1.5">
+                {L('첨부 사진 · 문서 (선택)', '添付写真・書類（任意）', 'Photos & Documents (Optional)')}
+              </label>
+              <AttachmentPicker
+                attachments={formAttachments}
+                onChange={setFormAttachments}
+                onRemoveAttachment={async (att) => {
+                  const isExisting = editingProject?.attachments?.some((a) => a.id === att.id);
+                  if (!isExisting) {
+                    await deleteDraftSharedAttachment(att.id);
+                  }
+                }}
+              />
             </div>
 
             <div className="flex justify-end gap-2 pt-3 border-t border-ivory-200">

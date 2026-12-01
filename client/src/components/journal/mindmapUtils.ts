@@ -27,6 +27,7 @@ export interface CreateJournalEntryPayload {
   completed_target_id: number | null;
   parent_node_key?: string | null;
   next_turn_state?: TurnState;
+  attachment_ids?: number[];
 }
 
 export interface CreateJournalIdeaPayload {
@@ -35,6 +36,7 @@ export interface CreateJournalIdeaPayload {
   note: string | null;
   parent_idea_id: number | null;
   parent_node_key?: string | null;
+  attachment_ids?: number[];
 }
 
 export function isTopicMilestoneEntry(en: JournalEntry): boolean {

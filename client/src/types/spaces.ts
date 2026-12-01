@@ -1,3 +1,6 @@
+import type { SharedAttachment } from '../utils/sharedAttachments';
+export type { SharedAttachment };
+
 export type MainNavTab = 'mindmap' | 'calendar' | 'thoughts';
 export type SpaceSelection = number | 'all';
 
@@ -190,6 +193,7 @@ export interface CalendarEventItem {
   votes: EventVote[];
   comment_count: number;
   total_log_count: number;
+  attachments?: SharedAttachment[];
   mindmap_links?: CrossLinkBadge[];
 }
 
@@ -200,6 +204,7 @@ export interface CalendarEventComment {
   author_name: string;
   is_system: boolean;
   content: string;
+  attachments?: SharedAttachment[];
   created_at: string;
 }
 
@@ -234,6 +239,7 @@ export interface SharedThought {
   open_proposal_count: number;
   revision_count: number;
   linked_events: CalendarEventItem[];
+  attachments?: SharedAttachment[];
   mindmap_links?: CrossLinkBadge[];
 }
 
@@ -247,6 +253,7 @@ export interface ThoughtComment {
   applied_at: string | null;
   applied_by: number | null;
   applied_by_name: string | null;
+  attachments?: SharedAttachment[];
   created_at: string;
 }
 

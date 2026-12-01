@@ -39,6 +39,8 @@ import { SendToMindmapModal } from './SendToMindmapModal';
 import { ThoughtDetailModal } from './ThoughtDetailModal';
 import { LinkedProjectsHeaderControl } from '../spaces/LinkedProjectsHeaderControl';
 import { SpaceOriginBadge } from '../spaces/SpaceOriginBadge';
+import { AttachmentGallery, AttachmentPicker } from '../common/SharedAttachmentUI';
+import { deleteDraftSharedAttachment, type SharedAttachment } from '../../utils/sharedAttachments';
 
 interface SharedThoughtsPageProps {
   spaces: CollabSpace[];
@@ -94,6 +96,7 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
   const [quickTitle, setQuickTitle] = useState('');
   const [quickTagsText, setQuickTagsText] = useState('');
   const [quickImportant, setQuickImportant] = useState(false);
+  const [quickAttachments, setQuickAttachments] = useState<SharedAttachment[]>([]);
   const [posting, setPosting] = useState(false);
 
   // Filters
@@ -194,7 +197,7 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
   const handleQuickPost = async (e?: React.FormEvent) => {
     e?.preventDefault();
     const targetSpace = effectiveComposerSpace;
-    if (!targetSpace || !quickContent.trim() || posting) return;
+    if (!targetSpace || (!quickContent.trim() && quickAttachments.length === 0) || posting) return;
     try {
       setPosting(true);
       const postedImportant = quickImportant;
@@ -207,11 +210,13 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
         content: quickContent.trim(),
         tags,
         is_important: postedImportant,
+        attachment_ids: quickAttachments.map((a) => a.id),
       });
       setQuickContent('');
       setQuickTitle('');
       setQuickTagsText('');
       setQuickImportant(false);
+      setQuickAttachments([]);
       await loadThoughts();
       onSpacesNeedRefresh();
       showToast(
@@ -493,6 +498,15 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
           className="w-full px-3 py-2 text-xs sm:text-sm rounded-xl bg-ivory-50/70 border border-ivory-200 focus:outline-none focus:bg-white focus:border-forest-400 resize-none leading-relaxed"
         />
 
+        <AttachmentPicker
+          compact
+          attachments={quickAttachments}
+          onChange={setQuickAttachments}
+          onRemoveAttachment={async (att) => {
+            await deleteDraftSharedAttachment(att.id);
+          }}
+        />
+
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[200px]">
             <div className="relative flex-1 min-w-[150px] max-w-xs">
@@ -525,7 +539,7 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
           </div>
 
           <div className="flex items-center gap-1.5">
-            <Button type="submit" size="sm" disabled={posting || !quickContent.trim()}>
+            <Button type="submit" size="sm" disabled={posting || (!quickContent.trim() && quickAttachments.length === 0)}>
               <Send className="w-3.5 h-3.5 mr-1" />
               {L('생각 등록', 'アイデア登録', 'Post Thought')}
             </Button>
@@ -765,14 +779,21 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
                   {/* Title & Content */}
                   <div className="space-y-1">
                     {t.title && <h3 className="text-sm font-bold text-charcoal-900 leading-snug">{dispTitle}</h3>}
-                    <p
-                      className={`text-xs text-charcoal-700 whitespace-pre-wrap leading-relaxed ${
-                        cardTranslated ? '' : 'line-clamp-4'
-                      }`}
-                    >
-                      {dispContent}
-                    </p>
+                    {dispContent && (
+                      <p
+                        className={`text-xs text-charcoal-700 whitespace-pre-wrap leading-relaxed ${
+                          cardTranslated ? '' : 'line-clamp-4'
+                        }`}
+                      >
+                        {dispContent}
+                      </p>
+                    )}
                   </div>
+
+                  {/* Card Attachments */}
+                  {t.attachments && t.attachments.length > 0 && (
+                    <AttachmentGallery attachments={t.attachments} compact />
+                  )}
 
                   {/* Tags */}
                   {t.tags.length > 0 && (

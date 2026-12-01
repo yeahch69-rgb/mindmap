@@ -1,4 +1,5 @@
-import type { CollabJoinRequest } from '../../types/spaces';
+import type { CollabJoinRequest, SharedAttachment } from '../../types/spaces';
+export type { SharedAttachment };
 
 export type JournalMode = 'SOLO' | 'COLLAB';
 export type PartnerType = 'NONE' | 'SHARED' | 'EXTERNAL';
@@ -53,6 +54,7 @@ export interface JournalEntry {
   author_name?: string;
   created_at?: string;
   revision_requests?: JournalEntryRevisionRequest[];
+  attachments?: SharedAttachment[];
 }
 
 export interface JournalIdea {
@@ -66,6 +68,7 @@ export interface JournalIdea {
   author_id: number;
   author_name?: string;
   created_at: string;
+  attachments?: SharedAttachment[];
 }
 
 export interface JournalParticipant {
@@ -144,5 +147,6 @@ export interface JournalProject {
   recent_activity?: Record<string, number>;
   timeline_entries?: JournalEntry[];
   ideas?: JournalIdea[];
+  attachments?: SharedAttachment[];
   mindmap_layout?: MindMapLayoutData;
 }

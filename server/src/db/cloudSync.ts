@@ -510,4 +510,20 @@ export function startCloudSyncDaemon(): void {
   }, 2000);
 }
 
+export function isCloudSyncDisabled(): boolean {
+  return process.env.DISABLE_CLOUD_SYNC === 'true';
+}
+
+export async function getFirebaseAuthContext(): Promise<{ projectId: string; accessToken: string } | null> {
+  const sa = loadServiceAccountConfig();
+  if (!sa) return null;
+  try {
+    const accessToken = await getGoogleAccessToken(sa);
+    return { projectId: sa.projectId, accessToken };
+  } catch (err: any) {
+    console.warn('[CloudSync] Failed to acquire Google OAuth access token:', err?.message || err);
+    return null;
+  }
+}
+
 export { getDbPath };

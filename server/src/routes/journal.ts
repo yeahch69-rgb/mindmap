@@ -4,6 +4,17 @@ import { authenticateToken } from '../middleware/auth.js';
 import { getJstDateStr, getJstTimeStr, getJstDateTimeStr, getJstDateStrWithDayOffset } from '../utils/jstTime.js';
 import { sendPushToUsers } from '../utils/webPush.js';
 import { removeLinksForEntity, syncContentAcrossLinkedEntities } from '../utils/crossLinkSync.js';
+import {
+  buildAttachmentPushSummary,
+  cleanupAttachmentsForEntities,
+  collectIdeaSubtreeIds,
+  collectProjectAttachmentTargets,
+  getAttachmentsForEntities,
+  getAttachmentsForEntity,
+  linkAttachmentsToEntity,
+  sanitizeAttachmentIds,
+  updateEntityAttachments,
+} from '../services/sharedAttachments.js';
 import { broadcastSpaceUpdate } from '../utils/spaceRealtime.js';
 import {
   addUserToProject,
@@ -58,7 +69,7 @@ function getProjectMembers(projectId: number): Array<{ user_id: number; name: st
 function notifyProjectPeers(
   project: { id: number; title: string; mode: string; created_by: number },
   actorUserId: number,
-  body: string,
+  body: string | { ko: string; ja: string; en: string },
   tagSuffix: string
 ) {
   if (project.mode !== 'COLLAB') return;
@@ -67,12 +78,26 @@ function notifyProjectPeers(
     (id) => id > 0 && id !== Number(actorUserId)
   );
   if (peerIds.length === 0) return;
-  void sendPushToUsers(peerIds, {
-    title: `📌 ${project.title}`,
-    body,
-    projectId: Number(project.id),
-    tag: `mindmap-${project.id}-${tagSuffix}`,
-  });
+  const title = `📌 ${project.title}`;
+  if (typeof body === 'string') {
+    void sendPushToUsers(peerIds, {
+      title,
+      body,
+      projectId: Number(project.id),
+      tag: `mindmap-${project.id}-${tagSuffix}`,
+    });
+  } else {
+    void sendPushToUsers(peerIds, {
+      titleKo: title,
+      bodyKo: body.ko,
+      titleJa: title,
+      bodyJa: body.ja,
+      titleEn: title,
+      bodyEn: body.en,
+      projectId: Number(project.id),
+      tag: `mindmap-${project.id}-${tagSuffix}`,
+    });
+  }
 }
 
 function diffJstDays(fromYmd: string, toYmd: string): number {
@@ -882,6 +907,7 @@ router.get('/overview', authenticateToken, (req: Request, res: Response) => {
       revByEntry.set(eid, arr);
     }
 
+    const attachmentsByEntry = getAttachmentsForEntities('ENTRY', allEntryRows.map((row) => Number(row.id)));
     const entriesByProject = new Map<number, any[]>();
     for (const row of allEntryRows) {
       const pid = Number(row.project_id);
@@ -889,6 +915,7 @@ router.get('/overview', authenticateToken, (req: Request, res: Response) => {
       list.push({
         ...mapEntryForViewer(row, userId),
         revision_requests: revByEntry.get(Number(row.id)) || [],
+        attachments: attachmentsByEntry[Number(row.id)] || [],
       });
       entriesByProject.set(pid, list);
     }
@@ -911,11 +938,15 @@ router.get('/overview', authenticateToken, (req: Request, res: Response) => {
       ORDER BY CASE WHEN i.status = 'OPEN' THEN 0 WHEN i.status = 'PROMOTED' THEN 1 ELSE 2 END, i.id ASC
     `).all(userId, userId) as any[];
 
+    const attachmentsByIdea = getAttachmentsForEntities('IDEA', allIdeaRows.map((row) => Number(row.id)));
     const ideasByProject = new Map<number, any[]>();
     for (const row of allIdeaRows) {
       const pid = Number(row.project_id);
       const list = ideasByProject.get(pid) || [];
-      list.push(formatIdeaRow(row));
+      list.push({
+        ...formatIdeaRow(row),
+        attachments: attachmentsByIdea[Number(row.id)] || [],
+      });
       ideasByProject.set(pid, list);
     }
 
@@ -952,6 +983,7 @@ router.get('/overview', authenticateToken, (req: Request, res: Response) => {
 
     const linkedSpaceMap = getLinkedSpacesMapForProjects(visibleProjectIds, userId);
     const pendingCountMap = getPendingJoinRequestCountsByProjects(visibleProjectIds);
+    const attachmentsByProject = getAttachmentsForEntities('PROJECT', visibleProjectIds);
 
     const projects = rawProjects.map((p) => {
       const members = membersByProject.get(Number(p.id)) || [];
@@ -992,6 +1024,7 @@ router.get('/overview', authenticateToken, (req: Request, res: Response) => {
         recent_activity: recentMap.get(p.id) || {},
         timeline_entries: entriesByProject.get(Number(p.id)) || [],
         ideas: ideasByProject.get(Number(p.id)) || [],
+        attachments: attachmentsByProject[Number(p.id)] || [],
         mindmap_layout: layoutsByProject.get(Number(p.id)) || { positions: {}, custom_edges: [], parent_overrides: {} },
       };
     });
@@ -1162,9 +1195,13 @@ router.post('/projects', authenticateToken, (req: Request, res: Response) => {
     } else if (requestedLinkSpaceId) {
       broadcastSpaceUpdate(requestedLinkSpaceId, 'SPACE_UPDATED', { actorId: userId, linkedProjectId: newId });
     }
+    const projectAttachmentIds = sanitizeAttachmentIds(req.body?.attachment_ids);
+    const createdProjectAttachments =
+      projectAttachmentIds.length > 0 ? linkAttachmentsToEntity('PROJECT', newId, projectAttachmentIds, userId) : [];
     const created = db.prepare('SELECT * FROM journal_projects WHERE id = ?').get(newId) as any;
     res.status(201).json({
       ...created,
+      attachments: createdProjectAttachments,
       participants: parseParticipants(created?.participants_json),
       members: [],
       linked_space: getLinkedSpaceForProject(newId, userId),
@@ -1252,11 +1289,17 @@ router.get('/projects/:id', authenticateToken, (req: Request, res: Response) => 
       WHERE i.project_id = ?
       ORDER BY CASE WHEN i.status = 'OPEN' THEN 0 WHEN i.status = 'PROMOTED' THEN 1 ELSE 2 END, i.id DESC
     `).all(projectId) as any[];
-    const ideas = rawIdeas.map(formatIdeaRow);
+    const attachmentsByIdea = getAttachmentsForEntities('IDEA', rawIdeas.map((r) => Number(r.id)));
+    const ideas = rawIdeas.map((r) => ({
+      ...formatIdeaRow(r),
+      attachments: attachmentsByIdea[Number(r.id)] || [],
+    }));
 
+    const attachmentsByEntry = getAttachmentsForEntities('ENTRY', rawEntries.map((r) => Number(r.id)));
     const mappedRawEntries = sortEntriesChronologically(rawEntries).map((en) => ({
       ...mapEntryForViewer(en, userId),
       revision_requests: revByEntry.get(Number(en.id)) || [],
+      attachments: attachmentsByEntry[Number(en.id)] || [],
     }));
     const entryLookup = new Map<number, any>();
     for (const en of mappedRawEntries) entryLookup.set(Number(en.id), en);
@@ -1319,6 +1362,7 @@ router.get('/projects/:id', authenticateToken, (req: Request, res: Response) => 
         pending_join_request_count: pendingJoinRequests.length,
         members,
         participants: parseParticipants(project.participants_json),
+        attachments: getAttachmentsForEntity('PROJECT', projectId),
         mindmap_layout: formatMindMapLayoutRow(layoutRow),
       },
       entries,
@@ -1330,7 +1374,7 @@ router.get('/projects/:id', authenticateToken, (req: Request, res: Response) => 
 });
 
 // 4. Update project settings / Turn / Next Step / Stakeholders
-router.patch('/projects/:id', authenticateToken, (req: Request, res: Response) => {
+router.patch('/projects/:id', authenticateToken, async (req: Request, res: Response) => {
   const projectId = Number(req.params.id);
   const userId = Number(req.user!.id);
 
@@ -1555,8 +1599,13 @@ router.patch('/projects/:id', authenticateToken, (req: Request, res: Response) =
         );
       }
 
+      const projectAttachments = Array.isArray(body.attachment_ids)
+        ? await updateEntityAttachments('PROJECT', projectId, body.attachment_ids, userId)
+        : getAttachmentsForEntity('PROJECT', projectId);
+
       res.json({
         ...updated,
+        attachments: projectAttachments,
         invite_token: isCreator ? updated?.invite_token : null,
         member_invite_token: updated?.member_invite_token || null,
         linked_space: getLinkedSpaceForProject(projectId, userId),
@@ -1570,7 +1619,7 @@ router.patch('/projects/:id', authenticateToken, (req: Request, res: Response) =
 });
 
 // 5. Delete project (creator only)
-router.delete('/projects/:id', authenticateToken, (req: Request, res: Response) => {
+router.delete('/projects/:id', authenticateToken, async (req: Request, res: Response) => {
   const projectId = Number(req.params.id);
   const userId = Number(req.user!.id);
   const deleteLinkedSpace = req.query.deleteLinkedSpace === 'true' || req.query.deleteLinkedSpace === '1';
@@ -1595,9 +1644,15 @@ router.delete('/projects/:id', authenticateToken, (req: Request, res: Response) 
         : [];
 
     const linkedSpace = getLinkedSpaceForProject(projectId, userId);
+    const willDeleteLinkedSpace = Boolean(linkedSpace && deleteLinkedSpace && linkedSpace.can_delete_with_project);
+    const projectAttTargets = collectProjectAttachmentTargets(
+      projectId,
+      willDeleteLinkedSpace ? linkedSpace!.id : null
+    );
+
     if (linkedSpace) {
       // Safety guard: ONLY delete space if NO other projects are linked AND actor is space owner
-      if (deleteLinkedSpace && linkedSpace.can_delete_with_project) {
+      if (willDeleteLinkedSpace) {
         db.prepare('DELETE FROM collab_join_requests WHERE space_id = ? AND project_id IS NULL').run(linkedSpace.id);
         db.prepare('DELETE FROM collab_spaces WHERE id = ?').run(linkedSpace.id);
         broadcastSpaceUpdate(linkedSpace.id, 'SPACE_DELETED', { actorId: userId, projectId });
@@ -1614,6 +1669,7 @@ router.delete('/projects/:id', authenticateToken, (req: Request, res: Response) 
 
     removeLinksForEntity('PROJECT', projectId);
     db.prepare('DELETE FROM journal_projects WHERE id = ?').run(projectId);
+    await cleanupAttachmentsForEntities(projectAttTargets);
     if (peerIds.length > 0) {
       void sendPushToUsers(peerIds, {
         titleKo: `📌 ${existing.title}`,
@@ -2262,10 +2318,13 @@ router.post('/projects/:id/entries', authenticateToken, (req: Request, res: Resp
     next_action,
     completed_target_type,
     completed_target_id,
+    attachment_ids,
   } = req.body || {};
 
-  if (!content || !String(content).trim()) {
-    res.status(400).json({ error: '기록할 내용을 입력해주세요.' });
+  const cleanContent = String(content || '').trim();
+  const entryAttachmentIds = sanitizeAttachmentIds(attachment_ids);
+  if (!cleanContent && entryAttachmentIds.length === 0) {
+    res.status(400).json({ error: '기록할 내용 또는 첨부파일을 입력해주세요.' });
     return;
   }
 
@@ -2340,7 +2399,7 @@ router.post('/projects/:id/entries', authenticateToken, (req: Request, res: Resp
         projectId,
         finalType,
         speaker_name ? String(speaker_name).trim() : null,
-        String(content).trim(),
+        cleanContent,
         finalDate,
         finalTime,
         finalDueDate,
@@ -2380,6 +2439,8 @@ router.post('/projects/:id/entries', authenticateToken, (req: Request, res: Resp
     });
 
     const entryId = tx();
+    const linkedEntryAttachments =
+      entryAttachmentIds.length > 0 ? linkAttachmentsToEntity('ENTRY', entryId, entryAttachmentIds, userId) : [];
     if (next_turn_state) {
       const refreshedProj = db.prepare('SELECT * FROM journal_projects WHERE id = ?').get(projectId) as any;
       if (refreshedProj) {
@@ -2406,14 +2467,26 @@ router.post('/projects/:id/entries', authenticateToken, (req: Request, res: Resp
       FROM journal_entries e
       LEFT JOIN users u ON e.author_id = u.id
       WHERE e.id = ?
-    `).get(entryId);
+    `).get(entryId) as any;
 
-    const snippet = String(content).trim().slice(0, 70);
-    const dueSuffix = finalDueDate ? ` (마감 ${finalDueDate}${finalDueTime ? ` ${finalDueTime}` : ''})` : '';
+    const actorName = req.user!.name;
+    const attSummary = buildAttachmentPushSummary(linkedEntryAttachments);
+    const snippetKo = cleanContent ? cleanContent.slice(0, 70) : attSummary.ko;
+    const snippetJa = cleanContent ? cleanContent.slice(0, 70) : attSummary.ja;
+    const snippetEn = cleanContent ? cleanContent.slice(0, 70) : attSummary.en;
+    const dueStr = finalDueDate ? `${finalDueDate}${finalDueTime ? ` ${finalDueTime}` : ''}` : '';
     const entryBody =
       finalType === 'PROGRESS'
-        ? `✅ ${req.user!.name}님이 완료 기록을 남겼습니다: ${snippet}`
-        : `${req.user!.name}: ${snippet}${dueSuffix}`;
+        ? {
+            ko: `✅ ${actorName}님이 완료 기록을 남겼습니다: ${snippetKo}`,
+            ja: `✅ ${actorName}さんが完了記録を追加しました: ${snippetJa}`,
+            en: `✅ ${actorName} logged completion: ${snippetEn}`,
+          }
+        : {
+            ko: `${actorName}: ${snippetKo}${dueStr ? ` (마감 ${dueStr})` : ''}`,
+            ja: `${actorName}: ${snippetJa}${dueStr ? ` (期限 ${dueStr})` : ''}`,
+            en: `${actorName}: ${snippetEn}${dueStr ? ` (Due ${dueStr})` : ''}`,
+          };
     notifyProjectPeers(
       { id: projectId, title: existing.title, mode: existing.mode, created_by: Number(existing.created_by) },
       userId,
@@ -2421,14 +2494,14 @@ router.post('/projects/:id/entries', authenticateToken, (req: Request, res: Resp
       `entry-${entryId}`
     );
 
-    res.status(201).json(created);
+    res.status(201).json({ ...created, attachments: linkedEntryAttachments });
   } catch (err: any) {
     res.status(500).json({ error: '기록 등록 실패: ' + err.message });
   }
 });
 
 // 6-1. Update own timeline entry (also auto-resolves open revision requests on this entry)
-router.patch('/entries/:entryId', authenticateToken, (req: Request, res: Response) => {
+router.patch('/entries/:entryId', authenticateToken, async (req: Request, res: Response) => {
   const entryId = Number(req.params.entryId);
   const userId = Number(req.user!.id);
   const {
@@ -2441,10 +2514,18 @@ router.patch('/entries/:entryId', authenticateToken, (req: Request, res: Respons
     due_time,
     completed_target_type,
     completed_target_id,
+    attachment_ids,
   } = req.body || {};
 
-  if (!content || !String(content).trim()) {
-    res.status(400).json({ error: '기록할 내용을 입력해주세요.' });
+  const cleanContent = content !== undefined ? String(content).trim() : '';
+  const hasIncomingAttachmentIds = Array.isArray(attachment_ids);
+  const incomingAttachmentIds = hasIncomingAttachmentIds ? sanitizeAttachmentIds(attachment_ids) : null;
+  const effectiveAttachmentCount = hasIncomingAttachmentIds
+    ? incomingAttachmentIds!.length
+    : getAttachmentsForEntity('ENTRY', entryId).length;
+
+  if (!cleanContent && effectiveAttachmentCount === 0) {
+    res.status(400).json({ error: '기록할 내용 또는 첨부파일이 필요합니다.' });
     return;
   }
 
@@ -2546,7 +2627,7 @@ router.patch('/entries/:entryId', authenticateToken, (req: Request, res: Respons
       `).run(
         finalType,
         finalSpeaker,
-        String(content).trim(),
+        cleanContent,
         finalDate,
         finalTime,
         finalDueDate,
@@ -2601,11 +2682,15 @@ router.patch('/entries/:entryId', authenticateToken, (req: Request, res: Respons
       );
     }
 
-    if (String(content).trim() !== String(existing.content || '').trim()) {
-      syncContentAcrossLinkedEntities('ENTRY', entryId, { content: String(content).trim() }, userId);
+    if (cleanContent !== String(existing.content || '').trim()) {
+      syncContentAcrossLinkedEntities('ENTRY', entryId, { content: cleanContent }, userId);
     }
 
-    res.json({ ...mapEntryForViewer(updated, userId), revision_requests: [] });
+    const entryAttachments = hasIncomingAttachmentIds
+      ? await updateEntityAttachments('ENTRY', entryId, incomingAttachmentIds!, userId)
+      : getAttachmentsForEntity('ENTRY', entryId);
+
+    res.json({ ...mapEntryForViewer(updated, userId), revision_requests: [], attachments: entryAttachments });
   } catch (err: any) {
     res.status(500).json({ error: '기록 수정 실패: ' + err.message });
   }
@@ -2736,7 +2821,7 @@ router.delete('/revision-requests/:requestId', authenticateToken, (req: Request,
 });
 
 // 7. Delete timeline entry
-router.delete('/entries/:entryId', authenticateToken, (req: Request, res: Response) => {
+router.delete('/entries/:entryId', authenticateToken, async (req: Request, res: Response) => {
   const entryId = Number(req.params.entryId);
   const userId = Number(req.user!.id);
 
@@ -2808,6 +2893,7 @@ router.delete('/entries/:entryId', authenticateToken, (req: Request, res: Respon
         userId
       );
     }
+    await cleanupAttachmentsForEntities([{ entityType: 'ENTRY', entityIds: [entryId] }]);
     notifyProjectPeers(
       {
         id: Number(entry.project_id),
@@ -2829,11 +2915,22 @@ router.delete('/entries/:entryId', authenticateToken, (req: Request, res: Respon
 router.post('/projects/:id/ideas', authenticateToken, (req: Request, res: Response) => {
   const projectId = Number(req.params.id);
   const userId = Number(req.user!.id);
-  const { title, note, parent_idea_id, related_idea_ids } = req.body || {};
+  const { title, note, parent_idea_id, related_idea_ids, attachment_ids } = req.body || {};
+  const ideaAttachmentIds = sanitizeAttachmentIds(attachment_ids);
+  const rawTitle = String(title || '').trim();
+  const rawNote = note ? String(note).trim() : null;
 
-  if (!title || !String(title).trim()) {
-    res.status(400).json({ error: '아이디어 제목을 입력해주세요.' });
+  if (!rawTitle && ideaAttachmentIds.length === 0) {
+    res.status(400).json({ error: '아이디어 제목 또는 첨부파일을 입력해주세요.' });
     return;
+  }
+
+  let resolvedIdeaTitle = rawTitle;
+  if (!resolvedIdeaTitle && ideaAttachmentIds.length > 0) {
+    const firstAtt = db
+      .prepare('SELECT original_name FROM shared_attachments WHERE id = ?')
+      .get(ideaAttachmentIds[0]) as { original_name?: string } | undefined;
+    resolvedIdeaTitle = firstAtt?.original_name || '첨부 아이디어';
   }
 
   const nowJst = getJstDateTimeStr();
@@ -2872,8 +2969,8 @@ router.post('/projects/:id/ideas', authenticateToken, (req: Request, res: Respon
         projectId,
         validParentId,
         JSON.stringify(validRelatedIds),
-        String(title).trim(),
-        note ? String(note).trim() : null,
+        resolvedIdeaTitle,
+        rawNote,
         userId
       );
 
@@ -2904,6 +3001,8 @@ router.post('/projects/:id/ideas', authenticateToken, (req: Request, res: Respon
     });
 
     const ideaId = tx();
+    const linkedIdeaAttachments =
+      ideaAttachmentIds.length > 0 ? linkAttachmentsToEntity('IDEA', ideaId, ideaAttachmentIds, userId) : [];
     const created = db.prepare(`
       SELECT i.*, u.name as author_name
       FROM journal_ideas i
@@ -2911,21 +3010,30 @@ router.post('/projects/:id/ideas', authenticateToken, (req: Request, res: Respon
       WHERE i.id = ?
     `).get(ideaId);
 
+    const actorName = req.user!.name;
+    const attSummary = buildAttachmentPushSummary(linkedIdeaAttachments);
+    const ideaSnippetKo = rawTitle ? resolvedIdeaTitle.slice(0, 60) : attSummary.ko;
+    const ideaSnippetJa = rawTitle ? resolvedIdeaTitle.slice(0, 60) : attSummary.ja;
+    const ideaSnippetEn = rawTitle ? resolvedIdeaTitle.slice(0, 60) : attSummary.en;
     notifyProjectPeers(
       { id: projectId, title: existing.title, mode: existing.mode, created_by: Number(existing.created_by) },
       userId,
-      `💡 ${req.user!.name} — ${String(title).trim().slice(0, 60)}`,
+      {
+        ko: `💡 ${actorName}님이 아이디어를 추가했습니다: ${ideaSnippetKo}`,
+        ja: `💡 ${actorName}さんがアイデアを追加しました: ${ideaSnippetJa}`,
+        en: `💡 ${actorName} added an idea: ${ideaSnippetEn}`,
+      },
       `idea-${ideaId}`
     );
 
-    res.status(201).json(formatIdeaRow(created));
+    res.status(201).json({ ...formatIdeaRow(created), attachments: linkedIdeaAttachments });
   } catch (err: any) {
     res.status(500).json({ error: '아이디어 등록 실패: ' + err.message });
   }
 });
 
 // 9. Update / link / promote idea
-router.patch('/ideas/:ideaId', authenticateToken, (req: Request, res: Response) => {
+router.patch('/ideas/:ideaId', authenticateToken, async (req: Request, res: Response) => {
   const ideaId = Number(req.params.ideaId);
   const userId = Number(req.user!.id);
   const { status, title, note, promoteToNextStep, parent_idea_id, related_idea_ids, toggle_related_idea_id } = req.body || {};
@@ -3084,14 +3192,18 @@ router.patch('/ideas/:ideaId', authenticateToken, (req: Request, res: Response) 
       syncContentAcrossLinkedEntities('IDEA', ideaId, { title: nextTitle, content: nextNote || '' }, userId);
     }
 
-    res.json(formatIdeaRow(updated));
+    const ideaAttachments = Array.isArray(req.body?.attachment_ids)
+      ? await updateEntityAttachments('IDEA', ideaId, req.body.attachment_ids, userId)
+      : getAttachmentsForEntity('IDEA', ideaId);
+
+    res.json({ ...formatIdeaRow(updated), attachments: ideaAttachments });
   } catch (err: any) {
     res.status(500).json({ error: '아이디어 수정 실패: ' + err.message });
   }
 });
 
 // 10. Delete idea
-router.delete('/ideas/:ideaId', authenticateToken, (req: Request, res: Response) => {
+router.delete('/ideas/:ideaId', authenticateToken, async (req: Request, res: Response) => {
   const ideaId = Number(req.params.ideaId);
   const userId = Number(req.user!.id);
 
@@ -3113,8 +3225,11 @@ router.delete('/ideas/:ideaId', authenticateToken, (req: Request, res: Response)
     }
 
     const projectId = Number(existing.project_id);
+    const deletedIdeaSubtreeIds = collectIdeaSubtreeIds(ideaId);
     db.transaction(() => {
-      removeLinksForEntity('IDEA', ideaId);
+      for (const sid of deletedIdeaSubtreeIds) {
+        removeLinksForEntity('IDEA', sid);
+      }
       db.prepare('DELETE FROM journal_ideas WHERE id = ?').run(ideaId);
       cleanupDeletedNodeFromMindMapLayout(projectId, `idea-${ideaId}`, userId);
       const remaining = db
@@ -3132,6 +3247,8 @@ router.delete('/ideas/:ideaId', authenticateToken, (req: Request, res: Response)
         }
       }
     })();
+
+    await cleanupAttachmentsForEntities([{ entityType: 'IDEA', entityIds: deletedIdeaSubtreeIds }]);
 
     notifyProjectPeers(
       {

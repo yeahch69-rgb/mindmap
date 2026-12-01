@@ -20,7 +20,13 @@ import adminRoutes from './routes/admin.js';
 import journalRoutes from './routes/journal.js';
 import pushRoutes from './routes/push.js';
 import spacesRoutes from './routes/spaces.js';
+import sharedAttachmentsRoutes from './routes/sharedAttachments.js';
 import translateRoutes from './routes/translate.js';
+import {
+  streamFromStorageWithLocalCache,
+  syncLocalUploadsToFirebaseStorage,
+} from './services/firebaseStorage.js';
+import { cleanupOrphanDraftAttachments } from './services/sharedAttachments.js';
 
 const app = express();
 const PORT = Number(process.env.PORT) || 4100;
@@ -68,11 +74,41 @@ app.use('/api/admin', adminRoutes);
 app.use('/api/journal', journalRoutes);
 app.use('/api/push', pushRoutes);
 app.use('/api/spaces', spacesRoutes);
+app.use('/api/shared-attachments', sharedAttachmentsRoutes);
 app.use('/api/translate', translateRoutes);
 
-// Serve built client bundle in production when present
+// Uploaded attachments static serving with local disk cache + Firebase Storage auto-restore
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+const uploadsDir = path.resolve(__dirname, '../uploads');
+if (!fs.existsSync(uploadsDir)) {
+  fs.mkdirSync(uploadsDir, { recursive: true });
+}
+
+app.use('/uploads', async (req, res, next) => {
+  const safeSubPath = req.path.replace(/^\/+/, '');
+  if (!safeSubPath || safeSubPath.includes('..')) {
+    res.status(400).send('Invalid file path');
+    return;
+  }
+  const localFilePath = path.resolve(uploadsDir, safeSubPath);
+  if (!localFilePath.startsWith(uploadsDir)) {
+    res.status(403).send('Forbidden');
+    return;
+  }
+  if (fs.existsSync(localFilePath) && fs.statSync(localFilePath).isFile()) {
+    return express.static(uploadsDir, { maxAge: '365d', immutable: true })(req, res, next);
+  }
+
+  const streamed = await streamFromStorageWithLocalCache(safeSubPath, localFilePath, res, {
+    cacheControl: 'public, max-age=31536000, immutable',
+  });
+  if (!streamed && !res.headersSent) {
+    res.status(404).send('File not found');
+  }
+});
+
+// Serve built client bundle in production when present
 const clientDistPath = path.resolve(__dirname, '../../client/dist');
 
 if (fs.existsSync(clientDistPath)) {
@@ -90,6 +126,12 @@ async function bootstrap() {
   startPushScheduler();
   startNygcShiftSyncScheduler();
   startCloudSyncDaemon();
+
+  void cleanupOrphanDraftAttachments();
+  void syncLocalUploadsToFirebaseStorage();
+  setInterval(() => {
+    void cleanupOrphanDraftAttachments();
+  }, 6 * 60 * 60 * 1000);
 
   app.listen(PORT, () => {
     console.log(`Project Mindmap server listening on http://localhost:${PORT}`);
