@@ -10,6 +10,7 @@ import {
   AttachmentEntityType,
   VALID_ATTACHMENT_ENTITY_TYPES,
   SHARED_ATTACHMENT_MAX_BYTES,
+  SHARED_ATTACHMENT_MAX_TOTAL_BYTES,
   SHARED_ATTACHMENT_MAX_FILES_PER_UPLOAD,
   saveUploadedAttachment,
   deleteDraftAttachment,
@@ -209,13 +210,13 @@ router.post('/upload', authenticateToken, (req: Request, res: Response) => {
     if (multerErr) {
       if (multerErr.code === 'LIMIT_FILE_SIZE') {
         return res.status(400).json({
-          error: '파일당 최대 20MB까지 업로드할 수 있습니다.',
+          error: '파일당 최대 50MB까지 업로드할 수 있습니다.',
           code: 'FILE_TOO_LARGE',
         });
       }
       if (multerErr.code === 'LIMIT_FILE_COUNT' || multerErr.code === 'LIMIT_UNEXPECTED_FILE') {
         return res.status(400).json({
-          error: '한 번에 최대 10개까지 첨부할 수 있습니다.',
+          error: '한 번에 최대 30개까지 첨부할 수 있습니다.',
           code: 'TOO_MANY_FILES',
         });
       }
@@ -229,8 +230,16 @@ router.post('/upload', authenticateToken, (req: Request, res: Response) => {
       }
       if (files.length > SHARED_ATTACHMENT_MAX_FILES_PER_UPLOAD) {
         return res.status(400).json({
-          error: '한 번에 최대 10개까지 첨부할 수 있습니다.',
+          error: '한 번에 최대 30개까지 첨부할 수 있습니다.',
           code: 'TOO_MANY_FILES',
+        });
+      }
+
+      const totalBytes = files.reduce((sum, f) => sum + Number(f.size || 0), 0);
+      if (totalBytes > SHARED_ATTACHMENT_MAX_TOTAL_BYTES) {
+        return res.status(400).json({
+          error: '총 첨부 용량은 최대 100MB까지 업로드할 수 있습니다.',
+          code: 'TOTAL_TOO_LARGE',
         });
       }
 
@@ -258,7 +267,7 @@ router.post('/upload', authenticateToken, (req: Request, res: Response) => {
       }
       if (err?.code === 'FILE_TOO_LARGE') {
         return res.status(400).json({
-          error: '파일당 최대 20MB까지 업로드할 수 있습니다.',
+          error: '파일당 최대 50MB까지 업로드할 수 있습니다.',
           code: 'FILE_TOO_LARGE',
         });
       }

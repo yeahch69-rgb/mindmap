@@ -17,8 +17,9 @@ import { broadcastSpaceUpdate } from '../utils/spaceRealtime.js';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-export const SHARED_ATTACHMENT_MAX_BYTES = 20 * 1024 * 1024; // 20MB per file
-export const SHARED_ATTACHMENT_MAX_FILES_PER_UPLOAD = 10; // 10 files per upload
+export const SHARED_ATTACHMENT_MAX_BYTES = 50 * 1024 * 1024; // 50MB per file
+export const SHARED_ATTACHMENT_MAX_TOTAL_BYTES = 100 * 1024 * 1024; // 100MB total per upload/entity
+export const SHARED_ATTACHMENT_MAX_FILES_PER_UPLOAD = 30; // 30 files max
 export const SHARED_ATTACHMENTS_SUBDIR = 'shared-attachments';
 export const SHARED_ATTACHMENTS_DIR = path.resolve(
   __dirname,

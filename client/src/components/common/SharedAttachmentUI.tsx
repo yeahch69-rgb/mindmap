@@ -395,7 +395,10 @@ export const AttachmentPicker: React.FC<AttachmentPickerProps> = ({
   const { L } = useLanguage();
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<{ done: number; total: number } | null>(null);
   const [errorMsg, setErrorMsg] = useState('');
+
+  const existingTotalBytes = attachments.reduce((sum, item) => sum + Number(item.file_size || 0), 0);
 
   const handleFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const rawFiles = Array.from(e.target.files || []);
@@ -403,13 +406,13 @@ export const AttachmentPicker: React.FC<AttachmentPickerProps> = ({
     setErrorMsg('');
     if (rawFiles.length === 0) return;
 
-    const validation = validateAttachmentSelection(rawFiles, attachments.length);
+    const validation = validateAttachmentSelection(rawFiles, attachments.length, existingTotalBytes);
     if (validation.errorKey === 'TOO_MANY_FILES') {
       setErrorMsg(
         L(
-          `한 번에 최대 ${SHARED_ATTACHMENT_MAX_FILES}개까지 첨부할 수 있습니다.`,
-          `一度に最大${SHARED_ATTACHMENT_MAX_FILES}件まで添付できます。`,
-          `You can attach up to ${SHARED_ATTACHMENT_MAX_FILES} files at once.`
+          `최대 ${SHARED_ATTACHMENT_MAX_FILES}개까지 첨부할 수 있습니다.`,
+          `最大${SHARED_ATTACHMENT_MAX_FILES}件まで添付できます。`,
+          `You can attach up to ${SHARED_ATTACHMENT_MAX_FILES} files.`
         )
       );
       return;
@@ -427,17 +430,31 @@ export const AttachmentPicker: React.FC<AttachmentPickerProps> = ({
     if (validation.errorKey === 'FILE_TOO_LARGE') {
       setErrorMsg(
         L(
-          `파일당 최대 20MB까지 업로드할 수 있습니다. (${validation.errorFileName || ''})`,
-          `1ファイルあたり最大20MBまでアップロードできます。（${validation.errorFileName || ''}）`,
-          `Each file must be 20MB or smaller. (${validation.errorFileName || ''})`
+          `파일당 최대 50MB까지 업로드할 수 있습니다. (${validation.errorFileName || ''})`,
+          `1ファイルあたり最大50MBまでアップロードできます。（${validation.errorFileName || ''}）`,
+          `Each file must be 50MB or smaller. (${validation.errorFileName || ''})`
+        )
+      );
+      return;
+    }
+    if (validation.errorKey === 'TOTAL_TOO_LARGE') {
+      setErrorMsg(
+        L(
+          '총 첨부 용량은 최대 100MB까지 업로드할 수 있습니다.',
+          '合計添付サイズは最大100MBまでアップロードできます。',
+          'Total attachment size must be 100MB or smaller.'
         )
       );
       return;
     }
 
     setUploading(true);
+    setUploadProgress({ done: 0, total: validation.validFiles.length });
     try {
-      const uploaded = await uploadSharedAttachments(validation.validFiles);
+      const uploaded = await uploadSharedAttachments(validation.validFiles, {
+        existingTotalBytes,
+        onProgress: (done, total) => setUploadProgress({ done, total }),
+      });
       if (uploaded.length > 0) {
         onChange([...attachments, ...uploaded]);
         if (onUploadComplete) {
@@ -445,16 +462,27 @@ export const AttachmentPicker: React.FC<AttachmentPickerProps> = ({
         }
       }
     } catch (err: any) {
-      setErrorMsg(
-        err?.message ||
+      if (err?.code === 'TOTAL_TOO_LARGE') {
+        setErrorMsg(
           L(
-            '파일 업로드 중 오류가 발생했습니다.',
-            'ファイルのアップロード中にエラーが発生しました。',
-            'Failed to upload files.'
+            '총 첨부 용량은 최대 100MB까지 업로드할 수 있습니다.',
+            '合計添付サイズは最大100MBまでアップロードできます。',
+            'Total attachment size must be 100MB or smaller.'
           )
-      );
+        );
+      } else {
+        setErrorMsg(
+          err?.message ||
+            L(
+              '파일 업로드 중 오류가 발생했습니다.',
+              'ファイルのアップロード中にエラーが発生しました。',
+              'Failed to upload files.'
+            )
+        );
+      }
     } finally {
       setUploading(false);
+      setUploadProgress(null);
     }
   };
 
@@ -486,9 +514,9 @@ export const AttachmentPicker: React.FC<AttachmentPickerProps> = ({
             compact ? 'px-2 py-1 text-[11px] font-medium' : 'px-2.5 py-1.5 text-xs font-medium'
           }`}
           title={L(
-            '사진·파일 첨부 (파일당 20MB, 최대 10개)',
-            '写真・ファイル添付（1件20MB・最大10件）',
-            'Attach photos/files (20MB max each, up to 10)'
+            '사진·파일 첨부 (총 100MB, 파일당 50MB, 최대 30개)',
+            '写真・ファイル添付（合計100MB・1件50MB・最大30件）',
+            'Attach photos/files (100MB total, 50MB max each, up to 30)'
           )}
         >
           {uploading ? (
@@ -498,14 +526,24 @@ export const AttachmentPicker: React.FC<AttachmentPickerProps> = ({
           )}
           <span>
             {uploading
-              ? L('업로드 중...', 'アップロード中...', 'Uploading...')
+              ? uploadProgress && uploadProgress.total > 1
+                ? L(
+                    `업로드 중 (${uploadProgress.done}/${uploadProgress.total})`,
+                    `アップロード中 (${uploadProgress.done}/${uploadProgress.total})`,
+                    `Uploading (${uploadProgress.done}/${uploadProgress.total})`
+                  )
+                : L('업로드 중...', 'アップロード中...', 'Uploading...')
               : label || L('사진/파일 첨부', '写真・ファイル添付', 'Attach files')}
           </span>
         </button>
 
         {!buttonOnly && !compact && (
           <span className="text-[11px] text-slate-400">
-            {L('최대 10개 · 파일당 20MB (동영상 제외)', '最大10件・20MB/件（動画除く）', 'Up to 10 files · 20MB each (no videos)')}
+            {L(
+              '총 100MB · 파일당 50MB · 최대 30개 (동영상 제외)',
+              '合計100MB・50MB/件・最大30件（動画除く）',
+              '100MB total · 50MB each · up to 30 files (no videos)'
+            )}
           </span>
         )}
       </div>

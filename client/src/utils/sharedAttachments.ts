@@ -24,8 +24,9 @@ export interface SharedAttachment {
   created_at: string;
 }
 
-export const SHARED_ATTACHMENT_MAX_BYTES = 20 * 1024 * 1024; // 20MB
-export const SHARED_ATTACHMENT_MAX_FILES = 10;
+export const SHARED_ATTACHMENT_MAX_BYTES = 50 * 1024 * 1024; // 50MB per file
+export const SHARED_ATTACHMENT_MAX_TOTAL_BYTES = 100 * 1024 * 1024; // 100MB total
+export const SHARED_ATTACHMENT_MAX_FILES = 30;
 
 const VIDEO_EXTENSIONS = new Set([
   '.mp4',
@@ -72,13 +73,14 @@ export function getAttachmentDownloadUrl(att: SharedAttachment): string {
 
 export interface UploadValidationResult {
   validFiles: File[];
-  errorKey?: 'VIDEO_NOT_ALLOWED' | 'FILE_TOO_LARGE' | 'TOO_MANY_FILES';
+  errorKey?: 'VIDEO_NOT_ALLOWED' | 'FILE_TOO_LARGE' | 'TOO_MANY_FILES' | 'TOTAL_TOO_LARGE';
   errorFileName?: string;
 }
 
 export function validateAttachmentSelection(
   incomingFiles: File[],
-  existingCount = 0
+  existingCount = 0,
+  existingTotalBytes = 0
 ): UploadValidationResult {
   if (incomingFiles.length === 0) return { validFiles: [] };
 
@@ -86,6 +88,7 @@ export function validateAttachmentSelection(
     return { validFiles: [], errorKey: 'TOO_MANY_FILES' };
   }
 
+  let nonImageIncomingBytes = 0;
   for (const file of incomingFiles) {
     if (isVideoFileClient(file)) {
       return { validFiles: [], errorKey: 'VIDEO_NOT_ALLOWED', errorFileName: file.name };
@@ -93,12 +96,31 @@ export function validateAttachmentSelection(
     if (file.size > SHARED_ATTACHMENT_MAX_BYTES) {
       return { validFiles: [], errorKey: 'FILE_TOO_LARGE', errorFileName: file.name };
     }
+    if (!file.type.toLowerCase().startsWith('image/')) {
+      nonImageIncomingBytes += file.size;
+    }
+  }
+
+  if (existingTotalBytes + nonImageIncomingBytes > SHARED_ATTACHMENT_MAX_TOTAL_BYTES) {
+    return { validFiles: [], errorKey: 'TOTAL_TOO_LARGE' };
   }
 
   return { validFiles: incomingFiles };
 }
 
-export async function uploadSharedAttachments(rawFiles: File[]): Promise<SharedAttachment[]> {
+export interface UploadSharedAttachmentsOptions {
+  existingTotalBytes?: number;
+  onProgress?: (completed: number, total: number) => void;
+}
+
+/**
+ * Prepares (resizes large images) and uploads files sequentially (1 file per request)
+ * so single-request body limits and Render 512MB RAM are never exceeded.
+ */
+export async function uploadSharedAttachments(
+  rawFiles: File[],
+  options?: UploadSharedAttachmentsOptions
+): Promise<SharedAttachment[]> {
   if (rawFiles.length === 0) return [];
   const prepared = await prepareUploadFiles(rawFiles, {
     maxDimension: 2048,
@@ -106,16 +128,41 @@ export async function uploadSharedAttachments(rawFiles: File[]): Promise<SharedA
     quality: 0.88,
   });
 
-  const formData = new FormData();
-  for (const file of prepared) {
-    formData.append('files', file, file.name);
+  const existingTotalBytes = options?.existingTotalBytes ?? 0;
+  const preparedTotalBytes = prepared.reduce((sum, f) => sum + f.size, 0);
+  if (existingTotalBytes + preparedTotalBytes > SHARED_ATTACHMENT_MAX_TOTAL_BYTES) {
+    const err: any = new Error('TOTAL_TOO_LARGE');
+    err.code = 'TOTAL_TOO_LARGE';
+    throw err;
   }
 
-  const res = await api.upload<{ attachments: SharedAttachment[] }>(
-    '/shared-attachments/upload',
-    formData
-  );
-  return Array.isArray(res?.attachments) ? res.attachments : [];
+  const uploadedAll: SharedAttachment[] = [];
+  const total = prepared.length;
+  options?.onProgress?.(0, total);
+
+  try {
+    for (let i = 0; i < prepared.length; i++) {
+      const file = prepared[i];
+      const formData = new FormData();
+      formData.append('files', file, file.name);
+
+      const res = await api.upload<{ attachments: SharedAttachment[] }>(
+        '/shared-attachments/upload',
+        formData
+      );
+      if (Array.isArray(res?.attachments)) {
+        uploadedAll.push(...res.attachments);
+      }
+      options?.onProgress?.(i + 1, total);
+    }
+  } catch (err) {
+    if (uploadedAll.length > 0) {
+      await Promise.allSettled(uploadedAll.map((att) => deleteDraftSharedAttachment(att.id)));
+    }
+    throw err;
+  }
+
+  return uploadedAll;
 }
 
 export async function deleteDraftSharedAttachment(attachmentId: number): Promise<void> {
