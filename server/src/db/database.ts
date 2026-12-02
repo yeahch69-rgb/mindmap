@@ -285,10 +285,15 @@ export function initDatabase() {
     CREATE TABLE IF NOT EXISTS shared_thoughts (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       space_id INTEGER NOT NULL REFERENCES collab_spaces(id) ON DELETE CASCADE,
+      thought_type TEXT NOT NULL DEFAULT 'NOTE', -- 'NOTE' | 'IDEA' | 'CHECKLIST' | 'SCHEDULE'
       title TEXT DEFAULT '',
       content TEXT NOT NULL,
       tags_json TEXT NOT NULL DEFAULT '[]',
-      status TEXT NOT NULL DEFAULT 'NEW', -- 'NEW' | 'DISCUSSING' | 'PROPOSED' | 'SCHEDULED' | 'ARCHIVED'
+      status TEXT NOT NULL DEFAULT 'NEW', -- 'NEW' | 'DISCUSSING' | 'RESOLVED' | 'PROPOSED' | 'SCHEDULED' | 'ARCHIVED'
+      conclusion TEXT NOT NULL DEFAULT '',
+      resolved_at TEXT,
+      resolved_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      is_completed INTEGER NOT NULL DEFAULT 0,
       is_pinned INTEGER NOT NULL DEFAULT 0,
       is_important INTEGER NOT NULL DEFAULT 0,
       author_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -298,6 +303,46 @@ export function initDatabase() {
     );
     CREATE INDEX IF NOT EXISTS idx_shared_thoughts_space
       ON shared_thoughts(space_id, updated_at DESC);
+
+    CREATE TABLE IF NOT EXISTS thought_acks (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      thought_id INTEGER NOT NULL REFERENCES shared_thoughts(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE(thought_id, user_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_thought_acks_thought
+      ON thought_acks(thought_id, id ASC);
+
+    CREATE TABLE IF NOT EXISTS thought_checklist_items (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      thought_id INTEGER NOT NULL REFERENCES shared_thoughts(id) ON DELETE CASCADE,
+      content TEXT NOT NULL,
+      is_done INTEGER NOT NULL DEFAULT 0,
+      assignee_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      done_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      done_at TEXT,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS idx_thought_checklist_items_thought
+      ON thought_checklist_items(thought_id, sort_order ASC, id ASC);
+
+    CREATE TABLE IF NOT EXISTS thought_notification_prefs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      thought_id INTEGER NOT NULL REFERENCES shared_thoughts(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      notify_assigned INTEGER NOT NULL DEFAULT 0,
+      notify_all_done INTEGER NOT NULL DEFAULT 0,
+      notify_resolved INTEGER NOT NULL DEFAULT 0,
+      notify_all_changes INTEGER NOT NULL DEFAULT 0,
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE(thought_id, user_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_thought_notification_prefs_thought
+      ON thought_notification_prefs(thought_id);
 
     CREATE TABLE IF NOT EXISTS thought_reactions (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -694,6 +739,38 @@ export function initDatabase() {
   if (!thoughtColNames.has('is_important')) {
     db.exec('ALTER TABLE shared_thoughts ADD COLUMN is_important INTEGER NOT NULL DEFAULT 0;');
   }
+  if (!thoughtColNames.has('thought_type')) {
+    db.transaction(() => {
+      db.exec("ALTER TABLE shared_thoughts ADD COLUMN thought_type TEXT NOT NULL DEFAULT 'NOTE';");
+      // One-time zero-loss classification of legacy thoughts:
+      // PROPOSED / SCHEDULED or linked to any calendar event -> SCHEDULE; all others -> IDEA
+      db.exec(`
+        UPDATE shared_thoughts
+        SET thought_type = 'SCHEDULE'
+        WHERE status IN ('PROPOSED', 'SCHEDULED')
+           OR EXISTS (
+             SELECT 1 FROM calendar_events e WHERE e.linked_thought_id = shared_thoughts.id
+           );
+      `);
+      db.exec(`
+        UPDATE shared_thoughts
+        SET thought_type = 'IDEA'
+        WHERE thought_type = 'NOTE';
+      `);
+    })();
+  }
+  if (!thoughtColNames.has('conclusion')) {
+    db.exec("ALTER TABLE shared_thoughts ADD COLUMN conclusion TEXT NOT NULL DEFAULT '';");
+  }
+  if (!thoughtColNames.has('resolved_at')) {
+    db.exec('ALTER TABLE shared_thoughts ADD COLUMN resolved_at TEXT;');
+  }
+  if (!thoughtColNames.has('resolved_by')) {
+    db.exec('ALTER TABLE shared_thoughts ADD COLUMN resolved_by INTEGER REFERENCES users(id) ON DELETE SET NULL;');
+  }
+  if (!thoughtColNames.has('is_completed')) {
+    db.exec('ALTER TABLE shared_thoughts ADD COLUMN is_completed INTEGER NOT NULL DEFAULT 0;');
+  }
 
   db.exec(`
     CREATE TABLE IF NOT EXISTS translation_cache (
@@ -896,8 +973,8 @@ export function seedDemoDataForUser(userId: number) {
 
     // Demo Thoughts
     const t1 = db.prepare(`
-      INSERT INTO shared_thoughts (space_id, title, content, tags_json, status, is_pinned, author_id, updated_by)
-      VALUES (?, ?, ?, ?, 'PROPOSED', 1, ?, ?)
+      INSERT INTO shared_thoughts (space_id, thought_type, title, content, tags_json, status, is_pinned, author_id, updated_by)
+      VALUES (?, 'SCHEDULE', ?, ?, ?, 'PROPOSED', 1, ?, ?)
     `).run(
       spaceId,
       '이번 달 팀 워크숍 겸 브레인스토밍 데이',
@@ -919,8 +996,8 @@ export function seedDemoDataForUser(userId: number) {
     `).run(t1Id, userId, '오후에는 다 같이 맛있는 저녁 먹으면서 회고까지 묶으면 더 좋을 것 같아요!');
 
     const t2 = db.prepare(`
-      INSERT INTO shared_thoughts (space_id, title, content, tags_json, status, is_pinned, author_id, updated_by)
-      VALUES (?, ?, ?, ?, 'NEW', 0, ?, ?)
+      INSERT INTO shared_thoughts (space_id, thought_type, title, content, tags_json, status, is_pinned, author_id, updated_by)
+      VALUES (?, 'IDEA', ?, ?, ?, 'NEW', 0, ?, ?)
     `).run(
       spaceId,
       '매주 금요일 15분 퀵 싱크 제안',

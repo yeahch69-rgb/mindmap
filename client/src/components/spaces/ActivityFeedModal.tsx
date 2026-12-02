@@ -118,10 +118,66 @@ export const ActivityFeedModal: React.FC<ActivityFeedModalProps> = ({
           `[Important] ${actor} posted an important note: "${title}"`
         );
       }
+      const tType = String(act.meta.thoughtType || '');
+      if (tType === 'NOTE') {
+        return L(
+          `${actor}님이 새 메모·자료를 등록했습니다: "${title}"`,
+          `${actor}さんが新しいメモ・資料を投稿しました：「${title}」`,
+          `${actor} posted a new note: "${title}"`
+        );
+      }
+      if (tType === 'CHECKLIST') {
+        return L(
+          `${actor}님이 새 체크리스트를 등록했습니다: "${title}"`,
+          `${actor}さんが新しいチェックリストを投稿しました：「${title}」`,
+          `${actor} posted a new checklist: "${title}"`
+        );
+      }
+      if (tType === 'SCHEDULE') {
+        return L(
+          `${actor}님이 새 일정 조율 메모를 등록했습니다: "${title}"`,
+          `${actor}さんが新しい日程調整メモを投稿しました：「${title}」`,
+          `${actor} posted a new schedule note: "${title}"`
+        );
+      }
       return L(
-        `${actor}님이 새 생각을 던졌습니다: "${title}"`,
+        `${actor}님이 새 생각을 등록했습니다: "${title}"`,
         `${actor}さんが新しいメモを投稿しました：「${title}」`,
         `${actor} dropped a new thought: "${title}"`
+      );
+    }
+    if (act.activity_type === 'THOUGHT_RESOLVED' && act.meta && typeof act.meta.title === 'string') {
+      const actor = String(act.meta.actorName || act.actor_name || '');
+      const title = act.meta.title;
+      const conclusion = typeof act.meta.conclusion === 'string' ? act.meta.conclusion : '';
+      if (conclusion) {
+        return L(
+          `${actor}님이 '${title}'을(를) 정리 완료했습니다: "${conclusion}"`,
+          `${actor}さんが「${title}」を整理完了しました：「${conclusion}」`,
+          `${actor} resolved '${title}': "${conclusion}"`
+        );
+      }
+      return L(
+        `${actor}님이 '${title}'을(를) 정리 완료했습니다.`,
+        `${actor}さんが「${title}」を整理完了しました。`,
+        `${actor} marked '${title}' as resolved.`
+      );
+    }
+    if (act.activity_type === 'THOUGHT_CHECKLIST_COMPLETED' && act.meta && typeof act.meta.title === 'string') {
+      const actor = String(act.meta.actorName || act.actor_name || '');
+      const title = act.meta.title;
+      const totalCount = Number(act.meta.totalCount || 0);
+      if (totalCount > 0) {
+        return L(
+          `${actor}님이 '${title}' 체크리스트(${totalCount}/${totalCount})를 모두 완료해 보관함으로 이동했습니다.`,
+          `${actor}さんが「${title}」(${totalCount}/${totalCount})をすべて完了し、アーカイブへ移動しました。`,
+          `${actor} completed all items (${totalCount}/${totalCount}) in '${title}' and archived it.`
+        );
+      }
+      return L(
+        `${actor}님이 '${title}' 할 일을 완료해 보관함으로 이동했습니다.`,
+        `${actor}さんが「${title}」を完了し、アーカイブへ移動しました。`,
+        `${actor} completed '${title}' and archived it.`
       );
     }
     return act.summary;

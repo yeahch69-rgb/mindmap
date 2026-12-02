@@ -1,23 +1,35 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  Archive,
+  ArchiveRestore,
   Bell,
+  BellRing,
   BookMarked,
   Calendar,
   CalendarPlus,
+  Check,
   CheckCircle2,
+  CheckSquare,
   Edit2,
+  Eye,
+  FileText,
   Hash,
   History,
   Lightbulb,
   MessageSquare,
   Pin,
+  Plus,
+  RotateCcw,
   Search,
   Send,
   Settings,
   Sparkles,
+  Square,
   Trash2,
+  User,
   Users,
+  X,
 } from 'lucide-react';
 import { api } from '../../api/client';
 import { useAuth } from '../../context/AuthContext';
@@ -26,8 +38,11 @@ import {
   CollabSpace,
   SharedThought,
   SpaceSelection,
+  ThoughtChecklistItem,
+  ThoughtNotificationPrefs,
   ThoughtStance,
   ThoughtStatus,
+  ThoughtType,
 } from '../../types/spaces';
 import { formatShortDate } from '../../utils/calendarUtils';
 import { formatJstTime, getJstDateKey } from '../../utils/dateTime';
@@ -37,10 +52,29 @@ import { useContentTranslation } from '../../hooks/useContentTranslation';
 import { ProposeDateModal } from './ProposeDateModal';
 import { SendToMindmapModal } from './SendToMindmapModal';
 import { ThoughtDetailModal } from './ThoughtDetailModal';
+import {
+  hasAnyThoughtNotificationPref,
+  ThoughtNotificationPrefsModal,
+} from './ThoughtNotificationPrefsModal';
 import { LinkedProjectsHeaderControl } from '../spaces/LinkedProjectsHeaderControl';
 import { SpaceOriginBadge } from '../spaces/SpaceOriginBadge';
 import { AttachmentGallery, AttachmentPicker } from '../common/SharedAttachmentUI';
 import { deleteDraftSharedAttachment, type SharedAttachment } from '../../utils/sharedAttachments';
+
+type MainFilter = 'ALL' | 'IMPORTANT' | 'NOTE' | 'IDEA' | 'CHECKLIST' | 'SCHEDULE' | 'ARCHIVED';
+type SubStatusFilter = 'ALL' | 'NEW' | 'DISCUSSING' | 'RESOLVED' | 'PROPOSED' | 'SCHEDULED';
+
+interface DraftChecklistItem {
+  tempId: string;
+  content: string;
+  assignee_id: number | null;
+}
+
+interface ToastState {
+  msg: string;
+  undoLabel?: string;
+  onUndo?: () => Promise<void>;
+}
 
 interface SharedThoughtsPageProps {
   spaces: CollabSpace[];
@@ -88,19 +122,24 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
   const [thoughts, setThoughts] = useState<SharedThought[]>([]);
   const [loading, setLoading] = useState(false);
 
-  // 1-Second Quick Drop Composer
+  // 1-Second Quick Drop Composer (Default: NOTE)
   const [composerSpaceId, setComposerSpaceId] = useState<number>(
     defaultWriteSpace?.id ?? spaces[0]?.id ?? 0
   );
+  const [quickType, setQuickType] = useState<ThoughtType>('NOTE');
   const [quickContent, setQuickContent] = useState('');
   const [quickTitle, setQuickTitle] = useState('');
   const [quickTagsText, setQuickTagsText] = useState('');
   const [quickImportant, setQuickImportant] = useState(false);
   const [quickAttachments, setQuickAttachments] = useState<SharedAttachment[]>([]);
+  const [quickChecklistItems, setQuickChecklistItems] = useState<DraftChecklistItem[]>([]);
+  const [quickCheckDraft, setQuickCheckDraft] = useState('');
+  const [quickCheckAssignee, setQuickCheckAssignee] = useState<number | ''>('');
   const [posting, setPosting] = useState(false);
 
   // Filters
-  const [statusFilter, setStatusFilter] = useState<'ALL' | 'IMPORTANT' | ThoughtStatus>('ALL');
+  const [mainFilter, setMainFilter] = useState<MainFilter>('ALL');
+  const [subStatusFilter, setSubStatusFilter] = useState<SubStatusFilter>('ALL');
   const [selectedTag, setSelectedTag] = useState<string>('');
   const [searchQuery, setSearchQuery] = useState('');
 
@@ -110,7 +149,17 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
   const [detailInitialEditMode, setDetailInitialEditMode] = useState(false);
   const [proposingThought, setProposingThought] = useState<SharedThought | null>(null);
   const [sendingToMindmapThought, setSendingToMindmapThought] = useState<SharedThought | null>(null);
-  const [toastMsg, setToastMsg] = useState('');
+  const [notifPrefsThought, setNotifPrefsThought] = useState<SharedThought | null>(null);
+
+  // Toast with optional Undo action
+  const [toast, setToast] = useState<ToastState | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     if (!isAllSpaces) return;
@@ -125,12 +174,34 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
     return spacesById.get(composerSpaceId) || defaultWriteSpace || spaces[0] || null;
   }, [isAllSpaces, activeSpace, spacesById, composerSpaceId, defaultWriteSpace, spaces]);
 
-  const showToast = useCallback((msg: string) => {
-    setToastMsg(msg);
-    window.setTimeout(() => {
-      setToastMsg((cur) => (cur === msg ? '' : cur));
-    }, 2800);
-  }, []);
+  useEffect(() => {
+    if (!effectiveComposerSpace) return;
+    const validIds = new Set(effectiveComposerSpace.members.map((m) => m.user_id));
+    setQuickCheckAssignee((cur) => (typeof cur === 'number' && !validIds.has(cur) ? '' : cur));
+    setQuickChecklistItems((prev) =>
+      prev.map((item) => ({
+        ...item,
+        assignee_id: item.assignee_id && validIds.has(item.assignee_id) ? item.assignee_id : null,
+      }))
+    );
+  }, [effectiveComposerSpace?.id]);
+
+  const showToast = useCallback(
+    (msg: string, options?: { undoLabel?: string; onUndo?: () => Promise<void>; durationMs?: number }) => {
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+      setToast({
+        msg,
+        undoLabel: options?.undoLabel,
+        onUndo: options?.onUndo,
+      });
+      const duration = options?.durationMs ?? (options?.onUndo ? 6500 : 2800);
+      toastTimerRef.current = window.setTimeout(() => {
+        setToast(null);
+        toastTimerRef.current = null;
+      }, duration);
+    },
+    []
+  );
 
   const loadThoughts = useCallback(async () => {
     if (!hasContext) return;
@@ -157,11 +228,17 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
 
   useEffect(() => {
     if (initialFocusThoughtId) {
+      setDetailInitialEditMode(false);
       setDetailThoughtSpaceId(initialFocusSpaceId ?? null);
       setDetailThoughtId(initialFocusThoughtId);
       onConsumeInitialFocus?.();
     }
   }, [initialFocusThoughtId, initialFocusSpaceId, onConsumeInitialFocus]);
+
+  const handleSelectMainFilter = (next: MainFilter) => {
+    setMainFilter(next);
+    setSubStatusFilter('ALL');
+  };
 
   const allTags = useMemo(() => {
     const counts = new Map<string, number>();
@@ -178,51 +255,110 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
   const filteredThoughts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return thoughts.filter((t) => {
-      if (statusFilter === 'ALL') {
+      const tType: ThoughtType = t.thought_type || 'NOTE';
+      if (mainFilter === 'ARCHIVED') {
+        if (t.status !== 'ARCHIVED') return false;
+      } else {
         if (t.status === 'ARCHIVED') return false;
-      } else if (statusFilter === 'IMPORTANT') {
-        if (!t.is_important || t.status === 'ARCHIVED') return false;
-      } else if (t.status !== statusFilter) {
-        return false;
+        if (mainFilter === 'IMPORTANT') {
+          if (!t.is_important) return false;
+        } else if (mainFilter !== 'ALL') {
+          if (tType !== mainFilter) return false;
+          if (subStatusFilter !== 'ALL' && t.status !== subStatusFilter) return false;
+        }
       }
       if (selectedTag && !t.tags.includes(selectedTag)) return false;
       if (q) {
-        const hay = `${t.title} ${t.content} ${t.author_name} ${t.tags.join(' ')}`.toLowerCase();
+        const checklistHay = (t.checklist_items || []).map((ci) => `${ci.content} ${ci.assignee_name}`).join(' ');
+        const hay = `${t.title} ${t.content} ${t.conclusion || ''} ${checklistHay} ${t.author_name} ${t.tags.join(' ')}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [thoughts, statusFilter, selectedTag, searchQuery]);
+  }, [thoughts, mainFilter, subStatusFilter, selectedTag, searchQuery]);
+
+  const handleAddDraftCheckItem = () => {
+    const text = quickCheckDraft.trim();
+    if (!text) return;
+    setQuickChecklistItems((prev) => [
+      ...prev,
+      {
+        tempId: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        content: text,
+        assignee_id: typeof quickCheckAssignee === 'number' ? quickCheckAssignee : null,
+      },
+    ]);
+    setQuickCheckDraft('');
+  };
+
+  const handleRemoveDraftCheckItem = (tempId: string) => {
+    setQuickChecklistItems((prev) => prev.filter((item) => item.tempId !== tempId));
+  };
+
+  const canQuickSubmit = Boolean(
+    quickContent.trim() ||
+      quickAttachments.length > 0 ||
+      (quickType === 'CHECKLIST' && (quickChecklistItems.length > 0 || quickCheckDraft.trim()))
+  );
 
   const handleQuickPost = async (e?: React.FormEvent) => {
     e?.preventDefault();
     const targetSpace = effectiveComposerSpace;
-    if (!targetSpace || (!quickContent.trim() && quickAttachments.length === 0) || posting) return;
+    if (!targetSpace || !canQuickSubmit || posting) return;
     try {
       setPosting(true);
       const postedImportant = quickImportant;
+      const postedType = quickType;
       const tags = quickTagsText
         .split(/[,\s]+/)
         .map((s) => s.replace(/^#/, '').trim())
         .filter(Boolean);
+
+      const finalChecklist =
+        postedType === 'CHECKLIST'
+          ? [
+              ...quickChecklistItems.map((ci) => ({ content: ci.content, assignee_id: ci.assignee_id })),
+              ...(quickCheckDraft.trim()
+                ? [
+                    {
+                      content: quickCheckDraft.trim(),
+                      assignee_id: typeof quickCheckAssignee === 'number' ? quickCheckAssignee : null,
+                    },
+                  ]
+                : []),
+            ]
+          : [];
+
       await api.post(`/spaces/${targetSpace.id}/thoughts`, {
+        thought_type: postedType,
         title: quickTitle.trim(),
         content: quickContent.trim(),
         tags,
         is_important: postedImportant,
         attachment_ids: quickAttachments.map((a) => a.id),
+        checklist_items: finalChecklist,
       });
+
       setQuickContent('');
       setQuickTitle('');
       setQuickTagsText('');
       setQuickImportant(false);
       setQuickAttachments([]);
+      setQuickChecklistItems([]);
+      setQuickCheckDraft('');
+      setQuickCheckAssignee('');
       await loadThoughts();
       onSpacesNeedRefresh();
       showToast(
         postedImportant
           ? L('중요 메모를 스페이스에 공유했습니다!', '重要メモを共有しました！', 'Shared your important note!')
-          : L('새 생각을 스페이스에 공유했습니다!', '新しい思考を共有しました！', 'Shared your thought!')
+          : postedType === 'CHECKLIST'
+            ? L('체크리스트를 등록했습니다!', 'チェックリストを登録しました！', 'Checklist created!')
+            : postedType === 'NOTE'
+              ? L('메모·자료를 등록했습니다!', 'メモ・資料を投稿しました！', 'Note posted!')
+              : postedType === 'SCHEDULE'
+                ? L('일정 조율 메모를 등록했습니다!', '日程調整メモを投稿しました！', 'Schedule memo posted!')
+                : L('새 생각·토론을 공유했습니다!', '新しいアイデアを共有しました！', 'Shared your idea!')
       );
     } finally {
       setPosting(false);
@@ -239,6 +375,105 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
     );
     setThoughts((prev) => prev.map((t) => (t.id === thought.id ? res.thought : t)));
     onSpacesNeedRefresh();
+  };
+
+  const handleCardAck = async (e: React.MouseEvent, thought: SharedThought) => {
+    e.stopPropagation();
+    const targetSpaceId = thought.space_id || activeSpace?.id;
+    if (!targetSpaceId) return;
+    const res = await api.post<{ thought: SharedThought; acked: boolean }>(
+      `/spaces/${targetSpaceId}/thoughts/${thought.id}/ack`
+    );
+    setThoughts((prev) => prev.map((t) => (t.id === thought.id ? res.thought : t)));
+  };
+
+  const triggerAutoArchiveUndoToast = useCallback(
+    (thoughtSpaceId: number, thoughtId: number, undoPayload: { itemId?: number }) => {
+      showToast(
+        L(
+          '모든 항목을 완료해 보관함으로 이동했습니다.',
+          'すべての項目が完了し、アーカイブへ移動しました。',
+          'All items completed and moved to Archive.'
+        ),
+        {
+          undoLabel: L('되돌리기', '元に戻す', 'Undo'),
+          onUndo: async () => {
+            if (undoPayload.itemId) {
+              const undoRes = await api.patch<{ thought: SharedThought }>(
+                `/spaces/${thoughtSpaceId}/thoughts/${thoughtId}/checklist/${undoPayload.itemId}`,
+                { is_done: false }
+              );
+              setThoughts((prev) => prev.map((t) => (t.id === thoughtId ? undoRes.thought : t)));
+            } else {
+              const undoRes = await api.patch<{ thought: SharedThought }>(
+                `/spaces/${thoughtSpaceId}/thoughts/${thoughtId}`,
+                { is_completed: false, status: 'NEW' }
+              );
+              setThoughts((prev) => prev.map((t) => (t.id === thoughtId ? undoRes.thought : t)));
+            }
+            onSpacesNeedRefresh();
+            showToast(L('보관함 이동을 되돌렸습니다.', 'アーカイブ移動を取り消しました。', 'Restored from Archive.'));
+          },
+        }
+      );
+    },
+    [L, onSpacesNeedRefresh, showToast]
+  );
+
+  const handleCardToggleCheckItem = async (
+    e: React.MouseEvent,
+    thought: SharedThought,
+    item: ThoughtChecklistItem
+  ) => {
+    e.stopPropagation();
+    const targetSpaceId = thought.space_id || activeSpace?.id;
+    if (!targetSpaceId) return;
+    const nextDone = !item.is_done;
+    const res = await api.patch<{ thought: SharedThought; auto_archived?: boolean }>(
+      `/spaces/${targetSpaceId}/thoughts/${thought.id}/checklist/${item.id}`,
+      { is_done: nextDone }
+    );
+    setThoughts((prev) => prev.map((t) => (t.id === thought.id ? res.thought : t)));
+    if (res.auto_archived) {
+      onSpacesNeedRefresh();
+      triggerAutoArchiveUndoToast(targetSpaceId, thought.id, { itemId: item.id });
+    }
+  };
+
+  const handleCardToggleSingleComplete = async (e: React.MouseEvent, thought: SharedThought) => {
+    e.stopPropagation();
+    const targetSpaceId = thought.space_id || activeSpace?.id;
+    if (!targetSpaceId) return;
+    const nextCompleted = !thought.is_completed && thought.status !== 'ARCHIVED';
+    const res = await api.patch<{ thought: SharedThought; auto_archived?: boolean }>(
+      `/spaces/${targetSpaceId}/thoughts/${thought.id}`,
+      { is_completed: nextCompleted }
+    );
+    setThoughts((prev) => prev.map((t) => (t.id === thought.id ? res.thought : t)));
+    onSpacesNeedRefresh();
+    if (res.auto_archived) {
+      triggerAutoArchiveUndoToast(targetSpaceId, thought.id, {});
+    } else if (!nextCompleted) {
+      showToast(L('보관함에서 복원했습니다.', 'アーカイブから復元しました。', 'Restored from Archive.'));
+    }
+  };
+
+  const handleCardToggleArchive = async (e: React.MouseEvent, thought: SharedThought) => {
+    e.stopPropagation();
+    const targetSpaceId = thought.space_id || activeSpace?.id;
+    if (!targetSpaceId) return;
+    const isArchived = thought.status === 'ARCHIVED';
+    const res = await api.patch<{ thought: SharedThought }>(
+      `/spaces/${targetSpaceId}/thoughts/${thought.id}`,
+      { status: isArchived ? 'NEW' : 'ARCHIVED' }
+    );
+    setThoughts((prev) => prev.map((t) => (t.id === thought.id ? res.thought : t)));
+    onSpacesNeedRefresh();
+    showToast(
+      isArchived
+        ? L('보관함에서 복원했습니다.', 'アーカイブから復元しました。', 'Restored from Archive.')
+        : L('보관함으로 이동했습니다.', 'アーカイブへ移動しました。', 'Moved to Archive.')
+    );
   };
 
   const handleCardTogglePin = async (e: React.MouseEvent, thought: SharedThought) => {
@@ -273,42 +508,69 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
     const targetSpaceId = thought.space_id || activeSpace?.id;
     if (!targetSpaceId) return;
     const ok = window.confirm(
-      L('이 생각 카드를 삭제할까요?', 'このアイデアを削除しますか？', 'Delete this thought?')
+      L('이 메모 카드를 삭제할까요?', 'このメモを削除しますか？', 'Delete this memo?')
     );
     if (!ok) return;
     await api.delete(`/spaces/${targetSpaceId}/thoughts/${thought.id}`);
     setThoughts((prev) => prev.filter((t) => t.id !== thought.id));
     onSpacesNeedRefresh();
-    showToast(L('생각 카드를 삭제했습니다.', 'アイデアを削除しました。', 'Thought deleted.'));
+    showToast(L('메모 카드를 삭제했습니다.', 'メモを削除しました。', 'Memo deleted.'));
+  };
+
+  const handleNotificationPrefsUpdated = (thoughtId: number, prefs: ThoughtNotificationPrefs) => {
+    setThoughts((prev) =>
+      prev.map((t) => (t.id === thoughtId ? { ...t, my_notification_prefs: prefs } : t))
+    );
+    setNotifPrefsThought((cur) => (cur && cur.id === thoughtId ? { ...cur, my_notification_prefs: prefs } : cur));
+  };
+
+  const typeMeta = (type: ThoughtType) => {
+    switch (type) {
+      case 'NOTE':
+        return {
+          emoji: '📝',
+          label: L('메모·자료', 'メモ・資料', 'Note'),
+          shortLabel: L('메모', 'メモ', 'Note'),
+          cls: 'bg-slate-100 text-slate-800 border-slate-200',
+        };
+      case 'IDEA':
+        return {
+          emoji: '💡',
+          label: L('생각·토론', 'アイデア・議論', 'Idea'),
+          shortLabel: L('생각·토론', '議論', 'Idea'),
+          cls: 'bg-amber-50 text-amber-900 border-amber-200',
+        };
+      case 'CHECKLIST':
+        return {
+          emoji: '✅',
+          label: L('할 일·체크리스트', 'チェックリスト', 'Checklist'),
+          shortLabel: L('체크리스트', 'チェック', 'Checklist'),
+          cls: 'bg-emerald-50 text-emerald-900 border-emerald-200',
+        };
+      case 'SCHEDULE':
+        return {
+          emoji: '📅',
+          label: L('일정 조율', '日程調整', 'Schedule'),
+          shortLabel: L('일정', '日程', 'Schedule'),
+          cls: 'bg-sky-50 text-sky-900 border-sky-200',
+        };
+    }
   };
 
   const statusMeta = (status: ThoughtStatus) => {
     switch (status) {
       case 'NEW':
-        return {
-          label: L('새 생각', '新着', 'New'),
-          cls: 'bg-sky-100 text-sky-900 border-sky-200',
-        };
+        return { label: L('새 생각', '新着', 'New'), cls: 'bg-sky-100 text-sky-900 border-sky-200' };
       case 'DISCUSSING':
-        return {
-          label: L('논의중', '議論中', 'Discussing'),
-          cls: 'bg-violet-100 text-violet-900 border-violet-200',
-        };
+        return { label: L('논의중', '議論中', 'Discussing'), cls: 'bg-violet-100 text-violet-900 border-violet-200' };
+      case 'RESOLVED':
+        return { label: L('정리됨', '整理済', 'Resolved'), cls: 'bg-teal-100 text-teal-900 border-teal-300' };
       case 'PROPOSED':
-        return {
-          label: L('일정 제안됨', '日程提案中', 'Date Proposed'),
-          cls: 'bg-amber-100 text-amber-950 border-amber-300',
-        };
+        return { label: L('일정 제안됨', '日程提案中', 'Date Proposed'), cls: 'bg-amber-100 text-amber-950 border-amber-300' };
       case 'SCHEDULED':
-        return {
-          label: L('일정 확정됨', '予定確定', 'Scheduled'),
-          cls: 'bg-emerald-100 text-emerald-900 border-emerald-300',
-        };
+        return { label: L('일정 확정됨', '予定確定', 'Scheduled'), cls: 'bg-emerald-100 text-emerald-900 border-emerald-300' };
       case 'ARCHIVED':
-        return {
-          label: L('보관됨', 'アーカイブ', 'Archived'),
-          cls: 'bg-ivory-200 text-charcoal-600 border-ivory-300',
-        };
+        return { label: L('보관됨', 'アーカイブ', 'Archived'), cls: 'bg-ivory-200 text-charcoal-600 border-ivory-300' };
     }
   };
 
@@ -338,24 +600,84 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
     );
   }
 
+  const activeThoughts = thoughts.filter((t) => t.status !== 'ARCHIVED');
   const counts = {
-    ALL: thoughts.filter((t) => t.status !== 'ARCHIVED').length,
-    IMPORTANT: thoughts.filter((t) => t.is_important && t.status !== 'ARCHIVED').length,
-    NEW: thoughts.filter((t) => t.status === 'NEW').length,
-    DISCUSSING: thoughts.filter((t) => t.status === 'DISCUSSING').length,
-    PROPOSED: thoughts.filter((t) => t.status === 'PROPOSED').length,
-    SCHEDULED: thoughts.filter((t) => t.status === 'SCHEDULED').length,
+    ALL: activeThoughts.length,
+    IMPORTANT: activeThoughts.filter((t) => t.is_important).length,
+    NOTE: activeThoughts.filter((t) => (t.thought_type || 'NOTE') === 'NOTE').length,
+    IDEA: activeThoughts.filter((t) => t.thought_type === 'IDEA').length,
+    CHECKLIST: activeThoughts.filter((t) => t.thought_type === 'CHECKLIST').length,
+    SCHEDULE: activeThoughts.filter((t) => t.thought_type === 'SCHEDULE').length,
+    ARCHIVED: thoughts.filter((t) => t.status === 'ARCHIVED').length,
   };
+
+  const ideaSubCounts = {
+    ALL: counts.IDEA,
+    NEW: activeThoughts.filter((t) => t.thought_type === 'IDEA' && t.status === 'NEW').length,
+    DISCUSSING: activeThoughts.filter((t) => t.thought_type === 'IDEA' && t.status === 'DISCUSSING').length,
+    RESOLVED: activeThoughts.filter((t) => t.thought_type === 'IDEA' && t.status === 'RESOLVED').length,
+  };
+
+  const scheduleSubCounts = {
+    ALL: counts.SCHEDULE,
+    PROPOSED: activeThoughts.filter((t) => t.thought_type === 'SCHEDULE' && t.status === 'PROPOSED').length,
+    SCHEDULED: activeThoughts.filter((t) => t.thought_type === 'SCHEDULE' && t.status === 'SCHEDULED').length,
+  };
+
+  const composerMembers = effectiveComposerSpace?.members || [];
+
+  const composerPlaceholder =
+    quickType === 'NOTE'
+      ? L(
+          '공유할 메모나 자료, 참고 링크 등을 가볍게 적어보세요... (Ctrl+Enter로 즉시 등록)',
+          '共有したいメモや資料、参考リンクなどを気軽に書いてみましょう... (Ctrl+Enterで投稿)',
+          'Jot down a note, reference, or link to share with the space... (Ctrl+Enter)'
+        )
+      : quickType === 'IDEA'
+        ? L(
+            '함께 논의해보고 싶은 생각이나 아이디어를 툭 던져보세요... (Ctrl+Enter로 즉시 공유)',
+            'みんなで話し合いたいアイデアや考えを気軽に投げてみましょう... (Ctrl+Enterで投稿)',
+            'Drop a raw idea or topic for the team to react and refine... (Ctrl+Enter)'
+          )
+        : quickType === 'CHECKLIST'
+          ? L(
+              '간단한 설명(선택) — 아래에서 체크항목과 담당자를 바로 추가할 수 있어요',
+              '簡単なメモ（任意）— 下からチェック項目と担当者をすぐ追加できます',
+              'Optional description — add checklist items & assignees below...'
+            )
+          : L(
+              '조율하고 싶은 일정 배경이나 후보 날짜 메모를 적어보세요... (Ctrl+Enter)',
+              '調整したい予定の背景や候補日メモを書いてみましょう... (Ctrl+Enter)',
+              'Describe the schedule to coordinate or tentative dates... (Ctrl+Enter)'
+            );
 
   return (
     <div className="space-y-3.5 pb-20 lg:pb-6">
-      {toastMsg && (
-        <div className="fixed bottom-20 lg:bottom-6 left-4 right-4 sm:left-auto sm:max-w-sm z-50 px-4 py-2.5 rounded-xl bg-charcoal-900 text-white text-xs font-bold shadow-xl break-words">
-          {toastMsg}
+      {toast && (
+        <div className="fixed bottom-20 lg:bottom-6 left-4 right-4 sm:left-auto sm:max-w-md z-50 px-4 py-2.5 rounded-xl bg-charcoal-900 text-white text-xs font-bold shadow-xl flex items-center justify-between gap-3">
+          <span className="break-words">{toast.msg}</span>
+          {toast.onUndo && (
+            <button
+              type="button"
+              onClick={() => {
+                const fn = toast.onUndo;
+                setToast(null);
+                if (toastTimerRef.current) {
+                  window.clearTimeout(toastTimerRef.current);
+                  toastTimerRef.current = null;
+                }
+                if (fn) void fn();
+              }}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-400 hover:bg-amber-300 text-charcoal-950 text-[11px] font-extrabold shrink-0 transition"
+            >
+              <RotateCcw className="w-3 h-3" />
+              {toast.undoLabel || L('되돌리기', '元に戻す', 'Undo')}
+            </button>
+          )}
         </div>
       )}
 
-      {/* Top Header Bar */}
+      {/* Top Space Header Bar (Mindmap) */}
       <div className="bg-white rounded-2xl border border-ivory-300 px-3 sm:px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 shadow-2xs">
         <div className="flex items-center gap-2 min-w-0">
           {isAllSpaces ? (
@@ -393,7 +715,7 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
 
           <span className="hidden md:inline-flex items-center gap-1 text-xs text-charcoal-500">
             <Lightbulb className="w-3.5 h-3.5 text-amber-600" />
-            {L('생각을 툭 던지고 함께 다듬어 캘린더로 이어보세요', 'アイデアを投げて、みんなで育てて予定にしよう', 'Drop thoughts, shape together, schedule on calendar')}
+            {L('메모·토론·체크리스트·일정 조율을 한곳에서', 'メモ・議論・チェックリスト・日程調整をひとつに', 'Notes, ideas, checklists & schedules in one pad')}
           </span>
         </div>
 
@@ -439,7 +761,7 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
         </div>
       </div>
 
-      {/* 1-Second Quick Thought Drop Composer */}
+      {/* 1-Second Quick Drop Composer */}
       <form
         onSubmit={handleQuickPost}
         className={`bg-white rounded-2xl border-2 shadow-xs p-3.5 space-y-2.5 transition ${
@@ -448,11 +770,36 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
             : 'border-forest-200 focus-within:border-forest-600'
         }`}
       >
-        {isAllSpaces && spaces.length > 1 && effectiveComposerSpace && (
-          <div className="flex items-center justify-between gap-2 pb-1 border-b border-ivory-200">
-            <span className="text-[11px] font-bold text-charcoal-500">
-              {L('저장할 스페이스', '保存先スペース', 'Target Space')}
-            </span>
+        {/* Top Row: Type Selector + Optional Space Selector */}
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b border-ivory-200">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                { id: 'NOTE', label: L('📝 메모·자료', '📝 メモ・資料', '📝 Note') },
+                { id: 'IDEA', label: L('💡 생각·토론', '💡 アイデア・議論', '💡 Idea') },
+                { id: 'CHECKLIST', label: L('✅ 할 일·체크리스트', '✅ チェックリスト', '✅ Checklist') },
+                { id: 'SCHEDULE', label: L('📅 일정 조율', '📅 日程調整', '📅 Schedule') },
+              ] as const
+            ).map((opt) => {
+              const active = quickType === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setQuickType(opt.id)}
+                  className={`px-2.5 py-1 rounded-full text-xs font-bold border transition ${
+                    active
+                      ? 'bg-forest-800 text-white border-forest-900 shadow-2xs'
+                      : 'bg-ivory-50 text-charcoal-700 border-ivory-300 hover:bg-ivory-100'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {isAllSpaces && spaces.length > 1 && effectiveComposerSpace && (
             <div className="flex items-center gap-1.5 min-w-0">
               <span
                 className="w-2.5 h-2.5 rounded-full shrink-0"
@@ -461,7 +808,7 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
               <select
                 value={effectiveComposerSpace.id}
                 onChange={(e) => setComposerSpaceId(Number(e.target.value))}
-                className="text-xs font-bold text-charcoal-900 bg-ivory-50 border border-ivory-300 rounded-lg px-2 py-1 focus:outline-none focus:ring-2 focus:ring-forest-600 max-w-[220px]"
+                className="text-xs font-bold text-charcoal-900 bg-ivory-50 border border-ivory-300 rounded-lg px-2 py-1 focus:outline-none focus:ring-2 focus:ring-forest-600 max-w-[200px]"
               >
                 {spaces.map((s) => (
                   <option key={s.id} value={s.id}>
@@ -470,8 +817,9 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
                 ))}
               </select>
             </div>
-          </div>
-        )}
+          )}
+        </div>
+
         <input
           type="text"
           value={quickTitle}
@@ -481,30 +829,112 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
         />
 
         <textarea
-          rows={2}
+          rows={quickType === 'CHECKLIST' ? 1 : 2}
           value={quickContent}
           onChange={(e) => setQuickContent(e.target.value)}
           onKeyDown={(e) => {
             if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+              if (e.nativeEvent.isComposing) return;
               e.preventDefault();
               void handleQuickPost();
             }
           }}
-          placeholder={L(
-            '지금 머릿속에 떠오른 생각이나 해보고 싶은 아이디어를 부담 없이 툭 던져놓으세요... (Ctrl+Enter로 즉시 공유)',
-            '頭に浮かんだアイデアや共有したい考えを気軽に投げてみましょう... (Ctrl+Enterで投稿)',
-            'Drop any raw thought or idea for the group to see, react, refine, or schedule... (Ctrl+Enter)'
-          )}
+          placeholder={composerPlaceholder}
           className="w-full px-3 py-2 text-xs sm:text-sm rounded-xl bg-ivory-50/70 border border-ivory-200 focus:outline-none focus:bg-white focus:border-forest-400 resize-none leading-relaxed"
         />
 
+        {/* Conditional Checklist Builder */}
+        {quickType === 'CHECKLIST' && (
+          <div className="p-2.5 rounded-xl bg-emerald-50/60 border border-emerald-200 space-y-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <input
+                type="text"
+                value={quickCheckDraft}
+                onChange={(e) => setQuickCheckDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey) {
+                    if (e.nativeEvent.isComposing) return;
+                    e.preventDefault();
+                    handleAddDraftCheckItem();
+                  }
+                }}
+                placeholder={L(
+                  '체크항목 입력 후 Enter 또는 추가 클릭...',
+                  'チェック項目を入力してEnter...',
+                  'Type a checklist item and press Enter...'
+                )}
+                className="flex-1 min-w-[170px] px-2.5 py-1.5 text-xs rounded-lg bg-white border border-emerald-300 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              />
+              {composerMembers.length > 0 && (
+                <select
+                  value={quickCheckAssignee}
+                  onChange={(e) => setQuickCheckAssignee(e.target.value ? Number(e.target.value) : '')}
+                  className="px-2 py-1.5 text-xs rounded-lg bg-white border border-emerald-300 text-charcoal-800 focus:outline-none focus:ring-2 focus:ring-emerald-500 max-w-[140px]"
+                  title={L('담당자 선택', '担当者を選択', 'Select assignee')}
+                >
+                  <option value="">{L('👤 담당자 없음', '👤 担当者なし', '👤 Unassigned')}</option>
+                  {composerMembers.map((m) => (
+                    <option key={m.user_id} value={m.user_id}>
+                      {m.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+              <button
+                type="button"
+                onClick={handleAddDraftCheckItem}
+                disabled={!quickCheckDraft.trim()}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 disabled:opacity-40 text-white text-xs font-bold transition"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                {L('추가', '追加', 'Add')}
+              </button>
+            </div>
+
+            {quickChecklistItems.length > 0 && (
+              <div className="space-y-1">
+                {quickChecklistItems.map((ci) => {
+                  const assigneeName = ci.assignee_id
+                    ? composerMembers.find((m) => m.user_id === ci.assignee_id)?.name || ''
+                    : '';
+                  return (
+                    <div
+                      key={ci.tempId}
+                      className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-white border border-emerald-200 text-xs"
+                    >
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <Square className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                        <span className="text-charcoal-800 break-words">{ci.content}</span>
+                        {assigneeName && (
+                          <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-sky-50 text-sky-800 border border-sky-200 text-[10px] font-bold shrink-0">
+                            <User className="w-2.5 h-2.5" />
+                            {assigneeName}
+                          </span>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveDraftCheckItem(ci.tempId)}
+                        className="p-0.5 rounded text-charcoal-400 hover:text-rose-600 hover:bg-rose-50 transition shrink-0"
+                        title={L('제거', '削除', 'Remove')}
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
         <AttachmentPicker
-          compact
           attachments={quickAttachments}
           onChange={setQuickAttachments}
           onRemoveAttachment={async (att) => {
-            await deleteDraftSharedAttachment(att.id);
+            if (att.ref_count === 0) await deleteDraftSharedAttachment(att.id);
           }}
+          compact
         />
 
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -539,73 +969,155 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
           </div>
 
           <div className="flex items-center gap-1.5">
-            <Button type="submit" size="sm" disabled={posting || (!quickContent.trim() && quickAttachments.length === 0)}>
+            <Button type="submit" size="sm" disabled={posting || !canQuickSubmit}>
               <Send className="w-3.5 h-3.5 mr-1" />
-              {L('생각 등록', 'アイデア登録', 'Post Thought')}
+              {quickType === 'CHECKLIST'
+                ? L('체크리스트 등록', 'リスト登録', 'Add Checklist')
+                : quickType === 'NOTE'
+                  ? L('메모 등록', 'メモ登録', 'Post Note')
+                  : quickType === 'SCHEDULE'
+                    ? L('일정 메모 등록', '日程メモ登録', 'Post Schedule')
+                    : L('생각 등록', 'アイデア登録', 'Post Idea')}
             </Button>
           </div>
         </div>
       </form>
 
-      {/* Filter Pills & Search */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-1.5">
-          {(
-            [
-              { id: 'ALL', label: L('전체', 'すべて', 'All'), count: counts.ALL },
-              { id: 'IMPORTANT', label: L('❗ 중요 메모', '❗ 重要メモ', '❗ Important'), count: counts.IMPORTANT },
-              { id: 'NEW', label: L('✨ 새 생각', '✨ 新着', '✨ New'), count: counts.NEW },
-              { id: 'DISCUSSING', label: L('💬 논의중', '💬 議論中', '💬 Discussing'), count: counts.DISCUSSING },
-              { id: 'PROPOSED', label: L('📅 일정 제안됨', '📅 日程提案', '📅 Proposed'), count: counts.PROPOSED },
-              { id: 'SCHEDULED', label: L('✅ 확정됨', '✅ 確定済', '✅ Scheduled'), count: counts.SCHEDULED },
-            ] as const
-          ).map((tab) => {
-            const isActive = statusFilter === tab.id;
-            const isImportantTab = tab.id === 'IMPORTANT';
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setStatusFilter(tab.id)}
-                className={`px-2.5 py-1 rounded-full text-xs font-bold border transition inline-flex items-center gap-1 ${
-                  isActive
-                    ? isImportantTab
-                      ? 'bg-rose-700 text-white border-rose-800 shadow-2xs'
-                      : 'bg-forest-800 text-white border-forest-900 shadow-2xs'
-                    : isImportantTab
-                      ? 'bg-rose-50/70 text-rose-800 border-rose-200 hover:bg-rose-100/70'
-                      : 'bg-white text-charcoal-700 border-ivory-300 hover:bg-ivory-50'
-                }`}
-              >
-                <span>{tab.label}</span>
-                <span
-                  className={`text-[10px] ${
+      {/* Main 1-Line Filter Bar & Search */}
+      <div className="space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                { id: 'ALL', label: L('전체', 'すべて', 'All'), count: counts.ALL },
+                { id: 'IMPORTANT', label: L('❗ 중요', '❗ 重要', '❗ Important'), count: counts.IMPORTANT },
+                { id: 'NOTE', label: L('📝 메모', '📝 メモ', '📝 Notes'), count: counts.NOTE },
+                { id: 'IDEA', label: L('💡 생각·토론', '💡 議論', '💡 Ideas'), count: counts.IDEA },
+                { id: 'CHECKLIST', label: L('✅ 체크리스트', '✅ リスト', '✅ Checklists'), count: counts.CHECKLIST },
+                { id: 'SCHEDULE', label: L('📅 일정', '📅 日程', '📅 Schedule'), count: counts.SCHEDULE },
+                { id: 'ARCHIVED', label: L('📦 보관함', '📦 アーカイブ', '📦 Archive'), count: counts.ARCHIVED },
+              ] as const
+            ).map((tab) => {
+              const isActive = mainFilter === tab.id;
+              const isImportantTab = tab.id === 'IMPORTANT';
+              const isArchiveTab = tab.id === 'ARCHIVED';
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => handleSelectMainFilter(tab.id)}
+                  className={`px-2.5 py-1 rounded-full text-xs font-bold border transition inline-flex items-center gap-1 ${
                     isActive
                       ? isImportantTab
-                        ? 'text-rose-200'
-                        : 'text-forest-200'
+                        ? 'bg-rose-700 text-white border-rose-800 shadow-2xs'
+                        : isArchiveTab
+                          ? 'bg-charcoal-700 text-white border-charcoal-800 shadow-2xs'
+                          : 'bg-forest-800 text-white border-forest-900 shadow-2xs'
                       : isImportantTab
-                        ? 'text-rose-500'
-                        : 'text-charcoal-400'
+                        ? 'bg-rose-50/70 text-rose-800 border-rose-200 hover:bg-rose-100/70'
+                        : isArchiveTab
+                          ? 'bg-ivory-100 text-charcoal-600 border-ivory-300 hover:bg-ivory-200'
+                          : 'bg-white text-charcoal-700 border-ivory-300 hover:bg-ivory-50'
                   }`}
                 >
-                  {tab.count}
-                </span>
-              </button>
-            );
-          })}
+                  <span>{tab.label}</span>
+                  <span
+                    className={`text-[10px] ${
+                      isActive
+                        ? isImportantTab
+                          ? 'text-rose-200'
+                          : isArchiveTab
+                            ? 'text-ivory-200'
+                            : 'text-forest-200'
+                        : isImportantTab
+                          ? 'text-rose-500'
+                          : 'text-charcoal-400'
+                    }`}
+                  >
+                    {tab.count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="relative w-full sm:w-56">
+            <Search className="w-3.5 h-3.5 text-charcoal-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder={L('메모·체크항목·태그 검색', 'メモ・項目・タグ検索...', 'Search memos & items...')}
+              className="w-full pl-8 pr-3 py-1.5 text-xs rounded-xl bg-white border border-ivory-300 focus:outline-none focus:ring-2 focus:ring-forest-500"
+            />
+          </div>
         </div>
 
-        <div className="relative w-full sm:w-56">
-          <Search className="w-3.5 h-3.5 text-charcoal-400 absolute left-3 top-1/2 -translate-y-1/2" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder={L('생각·태그·작성자 검색', '検索...', 'Search thoughts...')}
-            className="w-full pl-8 pr-3 py-1.5 text-xs rounded-xl bg-white border border-ivory-300 focus:outline-none focus:ring-2 focus:ring-forest-500"
-          />
-        </div>
+        {/* Conditional Sub-Status Chips (only for IDEA or SCHEDULE) */}
+        {mainFilter === 'IDEA' && (
+          <div className="flex flex-wrap items-center gap-1.5 pl-1">
+            <span className="text-[11px] font-bold text-charcoal-400 mr-0.5">
+              {L('진행 상태:', 'ステータス:', 'Status:')}
+            </span>
+            {(
+              [
+                { id: 'ALL', label: L('전체', 'すべて', 'All'), count: ideaSubCounts.ALL },
+                { id: 'NEW', label: L('✨ 새 생각', '✨ 新着', '✨ New'), count: ideaSubCounts.NEW },
+                { id: 'DISCUSSING', label: L('💬 논의중', '💬 議論中', '💬 Discussing'), count: ideaSubCounts.DISCUSSING },
+                { id: 'RESOLVED', label: L('✅ 정리됨', '✅ 整理済', '✅ Resolved'), count: ideaSubCounts.RESOLVED },
+              ] as const
+            ).map((chip) => {
+              const active = subStatusFilter === chip.id;
+              return (
+                <button
+                  key={chip.id}
+                  type="button"
+                  onClick={() => setSubStatusFilter(chip.id)}
+                  className={`px-2 py-0.5 rounded-full text-[11px] font-bold border transition inline-flex items-center gap-1 ${
+                    active
+                      ? 'bg-amber-600 text-white border-amber-700'
+                      : 'bg-amber-50/70 text-amber-950 border-amber-200 hover:bg-amber-100'
+                  }`}
+                >
+                  <span>{chip.label}</span>
+                  <span className={`text-[10px] ${active ? 'text-amber-100' : 'text-amber-700/70'}`}>{chip.count}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {mainFilter === 'SCHEDULE' && (
+          <div className="flex flex-wrap items-center gap-1.5 pl-1">
+            <span className="text-[11px] font-bold text-charcoal-400 mr-0.5">
+              {L('일정 상태:', '日程状態:', 'Schedule:')}
+            </span>
+            {(
+              [
+                { id: 'ALL', label: L('전체', 'すべて', 'All'), count: scheduleSubCounts.ALL },
+                { id: 'PROPOSED', label: L('📅 제안됨', '📅 提案中', '📅 Proposed'), count: scheduleSubCounts.PROPOSED },
+                { id: 'SCHEDULED', label: L('✅ 확정됨', '✅ 確定済', '✅ Confirmed'), count: scheduleSubCounts.SCHEDULED },
+              ] as const
+            ).map((chip) => {
+              const active = subStatusFilter === chip.id;
+              return (
+                <button
+                  key={chip.id}
+                  type="button"
+                  onClick={() => setSubStatusFilter(chip.id)}
+                  className={`px-2 py-0.5 rounded-full text-[11px] font-bold border transition inline-flex items-center gap-1 ${
+                    active
+                      ? 'bg-sky-700 text-white border-sky-800'
+                      : 'bg-sky-50/70 text-sky-950 border-sky-200 hover:bg-sky-100'
+                  }`}
+                >
+                  <span>{chip.label}</span>
+                  <span className={`text-[10px] ${active ? 'text-sky-100' : 'text-sky-700/70'}`}>{chip.count}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* Tag Strip */}
@@ -637,51 +1149,87 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
         </div>
       )}
 
-      {/* Thoughts Card Grid (PC 2-3 cols, Mobile 1 col) */}
+      {/* Thoughts Card Grid */}
       {loading && thoughts.length === 0 ? (
         <div className="py-16 text-center text-xs text-charcoal-500">
-          {L('공유된 생각들을 불러오는 중...', '読み込み中...', 'Loading thoughts...')}
+          {L('공유 메모를 불러오는 중...', '読み込み中...', 'Loading shared memos...')}
         </div>
       ) : filteredThoughts.length === 0 ? (
         <div className="bg-white rounded-2xl border border-dashed border-ivory-300 py-14 px-6 text-center space-y-2">
-          {statusFilter === 'IMPORTANT' ? (
+          {mainFilter === 'IMPORTANT' ? (
             <AlertCircle className="w-8 h-8 text-rose-500 mx-auto" />
+          ) : mainFilter === 'ARCHIVED' ? (
+            <Archive className="w-8 h-8 text-charcoal-400 mx-auto" />
+          ) : mainFilter === 'CHECKLIST' ? (
+            <CheckSquare className="w-8 h-8 text-emerald-600 mx-auto" />
+          ) : mainFilter === 'NOTE' ? (
+            <FileText className="w-8 h-8 text-slate-500 mx-auto" />
           ) : (
             <Lightbulb className="w-8 h-8 text-amber-500 mx-auto" />
           )}
           <div className="text-sm font-bold text-charcoal-800">
-            {statusFilter === 'IMPORTANT'
+            {mainFilter === 'IMPORTANT'
               ? L('아직 등록된 중요 메모가 없습니다', '重要メモはまだありません', 'No important notes yet')
-              : L('아직 올려진 생각이 없습니다', 'まだ共有されたアイデアはありません', 'No shared thoughts yet')}
+              : mainFilter === 'ARCHIVED'
+                ? L('보관함이 비어 있습니다', 'アーカイブは空です', 'Archive is empty')
+                : mainFilter === 'CHECKLIST'
+                  ? L('등록된 체크리스트가 없습니다', 'チェックリストはまだありません', 'No checklists yet')
+                  : mainFilter === 'NOTE'
+                    ? L('등록된 메모·자료가 없습니다', 'メモ・資料はまだありません', 'No notes yet')
+                    : L('조건에 맞는 공유 메모가 없습니다', '該当する共有メモはありません', 'No matching memos')}
           </div>
           <p className="text-xs text-charcoal-500 max-w-md mx-auto">
-            {statusFilter === 'IMPORTANT'
+            {mainFilter === 'ARCHIVED'
               ? L(
-                  '위 입력창에서 [중요 메모]를 체크하고 등록하거나, 기존 메모의 상세 화면에서 중요 메모로 지정할 수 있습니다.',
-                  '上の入力欄で「重要メモ」にチェックして投稿するか、既存メモの詳細画面から重要メモに設定できます。',
-                  'Check "Important" above when posting, or toggle it inside any existing note.'
+                  '완료된 체크리스트나 보관 처리한 메모가 여기에 차곡차곡 정리됩니다. 필요하면 언제든 다시 복원할 수 있습니다.',
+                  '完了したチェックリストやアーカイブしたメモがここに整理されます。いつでも復元できます。',
+                  'Completed checklists and archived memos appear here. You can restore them anytime.'
                 )
               : L(
-                  '위 입력창에 머릿속 아이디어를 편하게 툭 던져보세요. 멤버들이 [좋다/더 생각해본다/별로다] 피드백을 남기고, 수정 제안이나 캘린더 날짜 제안까지 바로 이어갈 수 있습니다.',
-                  '上の入力欄にアイデアを気軽に投稿してみてください。メンバー同士でリアクションや修正提案、日程提案までスムーズに連携できます。',
-                  'Drop your first thought above. Members can react, propose edits/additions, and link dates directly to the shared calendar.'
+                  '위 입력창에서 메모·자료, 생각·토론, 할 일·체크리스트, 일정 조율 중 목적에 맞는 유형을 골라 가볍게 등록해 보세요.',
+                  '上の入力欄からメモ・資料、アイデア・議論、チェックリスト、日程調整を選んで気軽に投稿してみましょう。',
+                  'Pick Note, Idea, Checklist, or Schedule above to share with your space.'
                 )}
           </p>
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 gap-3.5">
           {filteredThoughts.map((t) => {
+            const tType: ThoughtType = t.thought_type || 'NOTE';
+            const tm = typeMeta(tType);
             const st = statusMeta(t.status);
-            const good = t.reactions.filter((r) => r.stance === 'GOOD');
-            const think = t.reactions.filter((r) => r.stance === 'THINK');
-            const bad = t.reactions.filter((r) => r.stance === 'BAD');
-            const myStance = t.reactions.find((r) => r.user_id === user?.id)?.stance || null;
+            const isArchived = t.status === 'ARCHIVED';
+            const good = (t.reactions || []).filter((r) => r.stance === 'GOOD');
+            const think = (t.reactions || []).filter((r) => r.stance === 'THINK');
+            const bad = (t.reactions || []).filter((r) => r.stance === 'BAD');
+            const myStance = (t.reactions || []).find((r) => r.user_id === user?.id)?.stance || null;
+            const acks = t.acks || [];
+            const ackedByMe = acks.some((a) => a.user_id === user?.id);
+            const checklist = t.checklist_items || [];
+            const doneCount = checklist.filter((ci) => ci.is_done).length;
+            const hasCustomNotif = hasAnyThoughtNotificationPref(t.my_notification_prefs);
 
-            const cardKey = `thought-${t.id}`;
-            const cardTranslated = translator.isTranslated(cardKey);
-            const showCardTrans = translator.shouldShowButton(t.title, t.content);
-            const dispTitle = translator.getText(cardKey, 'title', t.title);
-            const dispContent = translator.getText(cardKey, 'content', t.content);
+            const tKey = `thought-card-${t.id}`;
+            const isTrans = translator.isTranslated(tKey);
+            const checklistTexts = checklist.map((ci) => ci.content);
+            const showTransBtn = translator.shouldShowButton(t.title, t.content, t.conclusion, ...checklistTexts);
+            const displayTitle = translator.getText(tKey, 'title', t.title);
+            const displayContent = translator.getText(tKey, 'content', t.content);
+            const displayConclusion = translator.getText(tKey, 'conclusion', t.conclusion);
+            const visibleChecklist = isTrans ? checklist : checklist.slice(0, 6);
+            const hiddenCheckCount = checklist.length - visibleChecklist.length;
+
+            const buildCardTransFields = () => {
+              const fields: Record<string, string> = {
+                title: t.title,
+                content: t.content,
+                conclusion: t.conclusion || '',
+              };
+              for (const ci of checklist) {
+                fields[`ci_${ci.id}`] = ci.content;
+              }
+              return fields;
+            };
 
             return (
               <article
@@ -692,13 +1240,15 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
                   setDetailThoughtId(t.id);
                 }}
                 className={`rounded-2xl border p-4 flex flex-col justify-between gap-3 cursor-pointer transition hover:shadow-md ${
-                  t.is_important && t.is_pinned
-                    ? 'bg-rose-50/25 border-rose-300 ring-1 ring-amber-300/80 hover:border-rose-400'
-                    : t.is_important
-                      ? 'bg-rose-50/25 border-rose-300 hover:border-rose-400'
-                      : t.is_pinned
-                        ? 'bg-white border-amber-300 ring-1 ring-amber-200/70 hover:border-forest-400'
-                        : 'bg-white border-ivory-300 hover:border-forest-400'
+                  isArchived
+                    ? 'bg-ivory-50/70 border-ivory-300 opacity-90 hover:border-charcoal-400'
+                    : t.is_important && t.is_pinned
+                      ? 'bg-rose-50/25 border-rose-300 ring-1 ring-amber-300/80 hover:border-rose-400'
+                      : t.is_important
+                        ? 'bg-rose-50/25 border-rose-300 hover:border-rose-400'
+                        : t.is_pinned
+                          ? 'bg-white border-amber-300 ring-1 ring-amber-200/70 hover:border-forest-400'
+                          : 'bg-white border-ivory-300 hover:border-forest-400'
                 }`}
               >
                 <div className="space-y-2.5">
@@ -706,16 +1256,31 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                       {isAllSpaces && <SpaceOriginBadge space={spacesById.get(t.space_id)} />}
-                      {t.is_important ? (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border bg-rose-100 text-rose-900 border-rose-300">
+                      <span className={`inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[10px] font-bold border ${tm.cls}`}>
+                        <span>{tm.emoji}</span>
+                        <span>{tm.shortLabel}</span>
+                      </span>
+                      {t.is_important && (
+                        <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[10px] font-bold border bg-rose-100 text-rose-900 border-rose-300">
                           <AlertCircle className="w-2.5 h-2.5 text-rose-600 shrink-0" />
-                          {L('중요 메모', '重要メモ', 'Important')}
+                          {L('중요', '重要', 'Important')}
                         </span>
-                      ) : (
+                      )}
+                      {isArchived ? (
                         <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${st.cls}`}>
                           {st.label}
                         </span>
-                      )}
+                      ) : tType === 'CHECKLIST' ? (
+                        checklist.length > 0 ? (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold border bg-emerald-100 text-emerald-900 border-emerald-200">
+                            {doneCount}/{checklist.length}
+                          </span>
+                        ) : null
+                      ) : tType === 'IDEA' || tType === 'SCHEDULE' ? (
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${st.cls}`}>
+                          {st.label}
+                        </span>
+                      ) : null}
                       {t.revision_count > 0 && (
                         <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-violet-50 text-violet-800 border border-violet-200 text-[10px] font-bold">
                           <History className="w-2.5 h-2.5" />
@@ -725,23 +1290,38 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
                       <span className="text-[10px] text-charcoal-400">
                         {t.author_name} · {getJstDateKey(t.created_at).slice(5)} {formatJstTime(t.created_at)}
                       </span>
-                      <TranslateButton
-                        visible={showCardTrans}
-                        translated={cardTranslated}
-                        loading={translator.isTranslating(cardKey)}
-                        error={translator.getError(cardKey)}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void translator.toggleTranslate(
-                            cardKey,
-                            { title: t.title, content: t.content },
-                            'shared-thought'
-                          );
-                        }}
-                      />
                     </div>
 
                     <div className="flex items-center gap-0.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setNotifPrefsThought(t);
+                        }}
+                        className={`p-1 rounded-lg transition ${
+                          hasCustomNotif
+                            ? 'bg-forest-100 text-forest-800 hover:bg-forest-200'
+                            : 'text-charcoal-400 hover:text-forest-700 hover:bg-ivory-100'
+                        }`}
+                        title={L('이 메모의 내 푸시 알림 설정', 'このメモの個人通知設定', 'Push alert settings for this memo')}
+                        aria-label={L('알림 설정', '通知設定', 'Notification settings')}
+                      >
+                        {hasCustomNotif ? <BellRing className="w-3.5 h-3.5" /> : <Bell className="w-3.5 h-3.5" />}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => void handleCardToggleArchive(e, t)}
+                        className={`p-1 rounded-lg transition ${
+                          isArchived
+                            ? 'bg-emerald-100 text-emerald-800 hover:bg-emerald-200'
+                            : 'text-charcoal-400 hover:text-charcoal-700 hover:bg-ivory-100'
+                        }`}
+                        title={isArchived ? L('보관함에서 복원', 'アーカイブから復元', 'Restore from Archive') : L('보관함으로 이동', 'アーカイブへ移動', 'Move to Archive')}
+                        aria-label={isArchived ? L('복원', '復元', 'Restore') : L('보관', 'アーカイブ', 'Archive')}
+                      >
+                        {isArchived ? <ArchiveRestore className="w-3.5 h-3.5" /> : <Archive className="w-3.5 h-3.5" />}
+                      </button>
                       <button
                         type="button"
                         onClick={(e) => void handleCardTogglePin(e, t)}
@@ -778,19 +1358,135 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
 
                   {/* Title & Content */}
                   <div className="space-y-1">
-                    {t.title && <h3 className="text-sm font-bold text-charcoal-900 leading-snug">{dispTitle}</h3>}
-                    {dispContent && (
+                    {displayTitle && <h3 className="text-sm font-bold text-charcoal-900 leading-snug">{displayTitle}</h3>}
+                    {displayContent && (
                       <p
                         className={`text-xs text-charcoal-700 whitespace-pre-wrap leading-relaxed ${
-                          cardTranslated ? '' : 'line-clamp-4'
+                          isTrans ? '' : 'line-clamp-4'
                         }`}
                       >
-                        {dispContent}
+                        {displayContent}
                       </p>
+                    )}
+                    {showTransBtn && (
+                      <div className="pt-1 flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
+                        <TranslateButton
+                          translated={isTrans}
+                          loading={translator.isTranslating(tKey)}
+                          error={translator.getError(tKey)}
+                          onClick={() =>
+                            void translator.toggleTranslate(tKey, buildCardTransFields(), 'shared_thought')
+                          }
+                        />
+                      </div>
                     )}
                   </div>
 
-                  {/* Card Attachments */}
+                  {/* IDEA Conclusion Callout */}
+                  {tType === 'IDEA' && displayConclusion && (
+                    <div className="p-2.5 rounded-xl bg-teal-50 border border-teal-200 space-y-0.5">
+                      <div className="text-[10px] font-extrabold text-teal-800 flex items-center gap-1">
+                        <CheckCircle2 className="w-3 h-3 shrink-0" />
+                        <span>{L('한 줄 결론', '一言結論', 'Conclusion')}</span>
+                      </div>
+                      <p className="text-xs font-medium text-teal-950 whitespace-pre-wrap leading-snug">
+                        {displayConclusion}
+                      </p>
+                    </div>
+                  )}
+
+                  {/* CHECKLIST Direct Interactive Items on Card */}
+                  {tType === 'CHECKLIST' && (
+                    <div
+                      className="p-2.5 rounded-xl bg-emerald-50/50 border border-emerald-200/80 space-y-2"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      {checklist.length > 0 ? (
+                        <>
+                          <div className="flex items-center justify-between gap-2 text-[10px] font-bold text-emerald-900">
+                            <span>
+                              {L(`진행률 ${doneCount}/${checklist.length}`, `進捗 ${doneCount}/${checklist.length}`, `Progress ${doneCount}/${checklist.length}`)}
+                            </span>
+                            <span>{Math.round((doneCount / checklist.length) * 100)}%</span>
+                          </div>
+                          <div className="w-full h-1.5 rounded-full bg-emerald-100 overflow-hidden">
+                            <div
+                              className="h-full bg-emerald-600 rounded-full transition-all"
+                              style={{ width: `${Math.round((doneCount / checklist.length) * 100)}%` }}
+                            />
+                          </div>
+                          <div className="space-y-1">
+                            {visibleChecklist.map((ci) => {
+                              const itemText = translator.getText(tKey, `ci_${ci.id}`, ci.content);
+                              return (
+                                <button
+                                  key={ci.id}
+                                  type="button"
+                                  onClick={(e) => void handleCardToggleCheckItem(e, t, ci)}
+                                  className="w-full flex items-start gap-2 px-2 py-1 rounded-lg hover:bg-white/80 text-left transition group"
+                                >
+                                  <span
+                                    className={`mt-0.5 w-4 h-4 rounded border flex items-center justify-center shrink-0 transition ${
+                                      ci.is_done
+                                        ? 'bg-emerald-600 border-emerald-700 text-white'
+                                        : 'bg-white border-emerald-400 group-hover:border-emerald-600'
+                                    }`}
+                                  >
+                                    {ci.is_done && <Check className="w-3 h-3" />}
+                                  </span>
+                                  <span
+                                    className={`text-xs flex-1 min-w-0 break-words leading-snug ${
+                                      ci.is_done ? 'line-through text-charcoal-400' : 'text-charcoal-800'
+                                    }`}
+                                  >
+                                    {itemText}
+                                  </span>
+                                  {ci.assignee_name && (
+                                    <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-sky-50 text-sky-800 border border-sky-200 text-[10px] font-bold shrink-0">
+                                      <User className="w-2.5 h-2.5" />
+                                      {ci.assignee_name}
+                                    </span>
+                                  )}
+                                </button>
+                              );
+                            })}
+                          </div>
+                          {hiddenCheckCount > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setDetailInitialEditMode(false);
+                                setDetailThoughtSpaceId(t.space_id);
+                                setDetailThoughtId(t.id);
+                              }}
+                              className="text-[11px] font-bold text-emerald-800 hover:underline pl-2"
+                            >
+                              {L(`+${hiddenCheckCount}개 항목 더 보기`, `+他${hiddenCheckCount}件を見る`, `+${hiddenCheckCount} more items`)}
+                            </button>
+                          )}
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={(e) => void handleCardToggleSingleComplete(e, t)}
+                          className={`w-full py-2 px-3 rounded-xl text-xs font-bold border transition flex items-center justify-center gap-1.5 ${
+                            isArchived || t.is_completed
+                              ? 'bg-emerald-700 text-white border-emerald-800 hover:bg-emerald-800'
+                              : 'bg-white text-emerald-900 border-emerald-300 hover:bg-emerald-100/70'
+                          }`}
+                        >
+                          <CheckCircle2 className="w-4 h-4 shrink-0" />
+                          <span>
+                            {isArchived || t.is_completed
+                              ? L('완료됨 (클릭해 복원)', '完了済（クリックで復元）', 'Completed (click to restore)')
+                              : L('완료 처리 (보관함 이동)', '完了にする（アーカイブ移動）', 'Mark Done (Archive)')}
+                          </span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Attachments Preview */}
                   {t.attachments && t.attachments.length > 0 && (
                     <AttachmentGallery attachments={t.attachments} compact />
                   )}
@@ -863,55 +1559,92 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
                   )}
                 </div>
 
-                {/* Bottom Reactions & Organic Bridge Actions */}
+                {/* Bottom Type-Specific Interaction & Organic Bridge Actions */}
                 <div className="space-y-2.5 pt-2 border-t border-ivory-200">
-                  {/* 3-Stance Quick Buttons */}
-                  <div className="grid grid-cols-3 gap-1.5">
-                    <button
-                      type="button"
-                      onClick={(e) => void handleCardReact(e, t, 'GOOD')}
-                      className={`py-1.5 px-1.5 rounded-lg text-[11px] font-bold border transition text-center ${
-                        myStance === 'GOOD'
-                          ? 'bg-emerald-700 text-white border-emerald-800'
-                          : 'bg-ivory-50 text-charcoal-700 border-ivory-200 hover:bg-emerald-50 hover:border-emerald-300'
-                      }`}
-                    >
-                      👍 {L('좋다', 'いい', 'Good')} {good.length > 0 ? good.length : ''}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={(e) => void handleCardReact(e, t, 'THINK')}
-                      className={`py-1.5 px-1.5 rounded-lg text-[11px] font-bold border transition text-center ${
-                        myStance === 'THINK'
-                          ? 'bg-amber-600 text-white border-amber-700'
-                          : 'bg-ivory-50 text-charcoal-700 border-ivory-200 hover:bg-amber-50 hover:border-amber-300'
-                      }`}
-                    >
-                      🤔 {L('고민', '検討', 'Think')} {think.length > 0 ? think.length : ''}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={(e) => void handleCardReact(e, t, 'BAD')}
-                      className={`py-1.5 px-1.5 rounded-lg text-[11px] font-bold border transition text-center ${
-                        myStance === 'BAD'
-                          ? 'bg-rose-700 text-white border-rose-800'
-                          : 'bg-ivory-50 text-charcoal-700 border-ivory-200 hover:bg-rose-50 hover:border-rose-300'
-                      }`}
-                    >
-                      👎 {L('별로', '微妙', 'No')} {bad.length > 0 ? bad.length : ''}
-                    </button>
-                  </div>
-
-                  {/* Transparent Stance Names */}
-                  {t.reactions.length > 0 && (
-                    <div className="text-[10px] text-charcoal-500 flex flex-wrap gap-x-2 gap-y-0.5">
-                      {good.length > 0 && <span>👍 {good.map((r) => r.user_name).join(', ')}</span>}
-                      {think.length > 0 && <span>🤔 {think.map((r) => r.user_name).join(', ')}</span>}
-                      {bad.length > 0 && <span>👎 {bad.map((r) => r.user_name).join(', ')}</span>}
+                  {tType === 'NOTE' && (
+                    <div className="space-y-1.5">
+                      <button
+                        type="button"
+                        onClick={(e) => void handleCardAck(e, t)}
+                        className={`w-full py-1.5 px-2.5 rounded-xl text-xs font-bold border transition flex items-center justify-center gap-1.5 ${
+                          ackedByMe
+                            ? 'bg-forest-800 text-white border-forest-900 shadow-2xs'
+                            : 'bg-ivory-50 text-charcoal-700 border-ivory-300 hover:bg-forest-50 hover:border-forest-300'
+                        }`}
+                      >
+                        <Eye className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          {ackedByMe
+                            ? L('확인했어요 ✓', '確認しました ✓', 'Acknowledged ✓')
+                            : L('확인했어요', '確認しました', 'Acknowledge')}
+                        </span>
+                        {acks.length > 0 && (
+                          <span
+                            className={`px-1.5 py-0.2 rounded-full text-[10px] ${
+                              ackedByMe ? 'bg-forest-700 text-forest-100' : 'bg-ivory-200 text-charcoal-700'
+                            }`}
+                          >
+                            {acks.length}
+                          </span>
+                        )}
+                      </button>
+                      {acks.length > 0 && (
+                        <div className="text-[10px] text-charcoal-500 truncate">
+                          👀 {L('확인:', '確認:', 'Seen by:')} {acks.map((a) => a.user_name).join(', ')}
+                        </div>
+                      )}
                     </div>
                   )}
 
-                  {/* Bridge Actions: Propose Date, Send to Mindmap & Open Proposals Thread */}
+                  {(tType === 'IDEA' || tType === 'SCHEDULE') && (
+                    <>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        <button
+                          type="button"
+                          onClick={(e) => void handleCardReact(e, t, 'GOOD')}
+                          className={`py-1.5 px-1.5 rounded-lg text-[11px] font-bold border transition text-center ${
+                            myStance === 'GOOD'
+                              ? 'bg-emerald-700 text-white border-emerald-800'
+                              : 'bg-ivory-50 text-charcoal-700 border-ivory-200 hover:bg-emerald-50 hover:border-emerald-300'
+                          }`}
+                        >
+                          👍 {L('좋다', 'いい', 'Good')} {good.length > 0 ? good.length : ''}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => void handleCardReact(e, t, 'THINK')}
+                          className={`py-1.5 px-1.5 rounded-lg text-[11px] font-bold border transition text-center ${
+                            myStance === 'THINK'
+                              ? 'bg-amber-600 text-white border-amber-700'
+                              : 'bg-ivory-50 text-charcoal-700 border-ivory-200 hover:bg-amber-50 hover:border-amber-300'
+                          }`}
+                        >
+                          🤔 {L('고민', '検討', 'Think')} {think.length > 0 ? think.length : ''}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => void handleCardReact(e, t, 'BAD')}
+                          className={`py-1.5 px-1.5 rounded-lg text-[11px] font-bold border transition text-center ${
+                            myStance === 'BAD'
+                              ? 'bg-rose-700 text-white border-rose-800'
+                              : 'bg-ivory-50 text-charcoal-700 border-ivory-200 hover:bg-rose-50 hover:border-rose-300'
+                          }`}
+                        >
+                          👎 {L('별로', '微妙', 'No')} {bad.length > 0 ? bad.length : ''}
+                        </button>
+                      </div>
+
+                      {t.reactions.length > 0 && (
+                        <div className="text-[10px] text-charcoal-500 flex flex-wrap gap-x-2 gap-y-0.5">
+                          {good.length > 0 && <span>👍 {good.map((r) => r.user_name).join(', ')}</span>}
+                          {think.length > 0 && <span>🤔 {think.map((r) => r.user_name).join(', ')}</span>}
+                          {bad.length > 0 && <span>👎 {bad.map((r) => r.user_name).join(', ')}</span>}
+                        </div>
+                      )}
+                    </>
+                  )}
+
+                  {/* Bridge Actions */}
                   <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1">
                     <div className="flex items-center gap-1.5">
                       <button
@@ -967,6 +1700,14 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
         </div>
       )}
 
+      {/* Per-Thought Push Notification Preferences Modal */}
+      <ThoughtNotificationPrefsModal
+        isOpen={Boolean(notifPrefsThought)}
+        onClose={() => setNotifPrefsThought(null)}
+        thought={notifPrefsThought}
+        onUpdated={handleNotificationPrefsUpdated}
+      />
+
       {/* Propose Date -> Calendar Modal */}
       {proposingThoughtSpace && (
         <ProposeDateModal
@@ -1005,7 +1746,7 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
         />
       )}
 
-      {/* Thought Detail + Typed Proposals + Merge History Modal */}
+      {/* Thought Detail Modal */}
       <ThoughtDetailModal
         isOpen={Boolean(detailThoughtId && resolvedDetailThoughtSpace)}
         onClose={() => {
@@ -1018,10 +1759,19 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
         thoughtId={detailThoughtId}
         initialEditMode={detailInitialEditMode}
         realtimeTick={realtimeTick}
-        onOpenProposeDate={(th) => setProposingThought(th)}
-        onOpenSendToMindmap={(th) => setSendingToMindmapThought(th)}
+        onOpenProposeDate={(th) => {
+          setDetailThoughtId(null);
+          setProposingThought(th);
+        }}
+        onOpenSendToMindmap={(th) => {
+          setDetailThoughtId(null);
+          setSendingToMindmapThought(th);
+        }}
         onJumpToCalendarEvent={onJumpToCalendarEvent}
         onJumpToMindmapProject={onJumpToMindmapProject}
+        onAutoArchived={(spaceId, thoughtId, itemId) => {
+          triggerAutoArchiveUndoToast(spaceId, thoughtId, { itemId });
+        }}
         onMutated={() => {
           void loadThoughts();
           onSpacesNeedRefresh();

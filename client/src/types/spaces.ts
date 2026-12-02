@@ -208,7 +208,8 @@ export interface CalendarEventComment {
   created_at: string;
 }
 
-export type ThoughtStatus = 'NEW' | 'DISCUSSING' | 'PROPOSED' | 'SCHEDULED' | 'ARCHIVED';
+export type ThoughtType = 'NOTE' | 'IDEA' | 'CHECKLIST' | 'SCHEDULE';
+export type ThoughtStatus = 'NEW' | 'DISCUSSING' | 'RESOLVED' | 'PROPOSED' | 'SCHEDULED' | 'ARCHIVED';
 export type ThoughtStance = 'GOOD' | 'THINK' | 'BAD';
 export type ThoughtCommentType = 'COMMENT' | 'EDIT_PROPOSAL' | 'ADD_PROPOSAL';
 
@@ -219,13 +220,46 @@ export interface ThoughtReaction {
   user_name: string;
 }
 
+export interface ThoughtAck {
+  thought_id: number;
+  user_id: number;
+  user_name: string;
+  created_at: string;
+}
+
+export interface ThoughtChecklistItem {
+  id: number;
+  thought_id: number;
+  content: string;
+  is_done: boolean;
+  assignee_id: number | null;
+  assignee_name: string;
+  done_by: number | null;
+  done_by_name: string;
+  done_at: string | null;
+  sort_order: number;
+}
+
+export interface ThoughtNotificationPrefs {
+  notify_assigned: boolean;
+  notify_all_done: boolean;
+  notify_resolved: boolean;
+  notify_all_changes: boolean;
+}
+
 export interface SharedThought {
   id: number;
   space_id: number;
+  thought_type: ThoughtType;
   title: string;
   content: string;
   tags: string[];
   status: ThoughtStatus;
+  conclusion: string;
+  resolved_at: string | null;
+  resolved_by: number | null;
+  resolved_by_name: string;
+  is_completed: boolean;
   is_pinned: boolean;
   is_important: boolean;
   author_id: number;
@@ -235,6 +269,9 @@ export interface SharedThought {
   created_at: string;
   updated_at: string;
   reactions: ThoughtReaction[];
+  acks: ThoughtAck[];
+  checklist_items: ThoughtChecklistItem[];
+  my_notification_prefs: ThoughtNotificationPrefs;
   comment_count: number;
   open_proposal_count: number;
   revision_count: number;

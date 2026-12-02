@@ -255,9 +255,117 @@ function recordActivity(
   return actId;
 }
 
+const VALID_THOUGHT_TYPES = ['NOTE', 'IDEA', 'CHECKLIST', 'SCHEDULE'] as const;
+type ThoughtType = (typeof VALID_THOUGHT_TYPES)[number];
+const VALID_THOUGHT_STATUSES = ['NEW', 'DISCUSSING', 'RESOLVED', 'PROPOSED', 'SCHEDULED', 'ARCHIVED'] as const;
+type ThoughtPrefEventKind = 'ASSIGNED' | 'ALL_DONE' | 'RESOLVED' | 'STATE_CHANGE';
+
+function normalizeThoughtType(raw: unknown, fallback: ThoughtType = 'NOTE'): ThoughtType {
+  return typeof raw === 'string' && (VALID_THOUGHT_TYPES as readonly string[]).includes(raw)
+    ? (raw as ThoughtType)
+    : fallback;
+}
+
+function getThoughtTypeLabels(type: ThoughtType) {
+  switch (type) {
+    case 'NOTE':
+      return { icon: '📝', ko: '메모·자료', ja: 'メモ・資料', en: 'Note' };
+    case 'IDEA':
+      return { icon: '💡', ko: '생각·토론', ja: 'アイデア・議論', en: 'Idea' };
+    case 'CHECKLIST':
+      return { icon: '✅', ko: '할 일·체크리스트', ja: 'チェックリスト', en: 'Checklist' };
+    case 'SCHEDULE':
+      return { icon: '📅', ko: '일정 조율', ja: '日程調整', en: 'Schedule' };
+  }
+}
+
+function getThoughtStatusLabels(status: string) {
+  switch (status) {
+    case 'NEW':
+      return { ko: '새 항목', ja: '新着', en: 'New' };
+    case 'DISCUSSING':
+      return { ko: '논의중', ja: '議論中', en: 'Discussing' };
+    case 'RESOLVED':
+      return { ko: '정리됨', ja: '整理済', en: 'Resolved' };
+    case 'PROPOSED':
+      return { ko: '일정 제안됨', ja: '日程提案中', en: 'Date Proposed' };
+    case 'SCHEDULED':
+      return { ko: '일정 확정됨', ja: '予定確定', en: 'Scheduled' };
+    case 'ARCHIVED':
+      return { ko: '보관함', ja: 'アーカイブ', en: 'Archived' };
+    default:
+      return { ko: status, ja: status, en: status };
+  }
+}
+
+function getThoughtLabelLocalized(
+  thought: { title?: string | null; content?: string | null },
+  fallbackKo = '메모',
+  fallbackJa = 'メモ',
+  fallbackEn = 'Note'
+) {
+  const raw =
+    String(thought.title || '').trim() || String(thought.content || '').replace(/\s+/g, ' ').trim();
+  const short = raw ? (raw.length > 36 ? `${raw.slice(0, 35)}…` : raw) : '';
+  return {
+    ko: short || fallbackKo,
+    ja: short || fallbackJa,
+    en: short || fallbackEn,
+  };
+}
+
+function notifyThoughtSubscribers(
+  spaceId: number,
+  thoughtId: number,
+  kind: ThoughtPrefEventKind,
+  actorId: number,
+  payload: PushNotificationPayload,
+  excludeUserIds: number[] = []
+): number[] {
+  const col =
+    kind === 'ASSIGNED'
+      ? 'notify_assigned'
+      : kind === 'ALL_DONE'
+        ? 'notify_all_done'
+        : kind === 'RESOLVED'
+          ? 'notify_resolved'
+          : null;
+
+  const sql = col
+    ? `
+      SELECT p.user_id
+      FROM thought_notification_prefs p
+      INNER JOIN collab_space_members m ON m.space_id = ? AND m.user_id = p.user_id
+      WHERE p.thought_id = ?
+        AND (p.${col} = 1 OR p.notify_all_changes = 1)
+        AND p.user_id != ?
+    `
+    : `
+      SELECT p.user_id
+      FROM thought_notification_prefs p
+      INNER JOIN collab_space_members m ON m.space_id = ? AND m.user_id = p.user_id
+      WHERE p.thought_id = ?
+        AND p.notify_all_changes = 1
+        AND p.user_id != ?
+    `;
+
+  const excludeSet = new Set(excludeUserIds);
+  const rows = db.prepare(sql).all(spaceId, thoughtId, actorId) as Array<{ user_id: number }>;
+  const recipients = Array.from(
+    new Set(rows.map((r) => Number(r.user_id)).filter((id) => id > 0 && !excludeSet.has(id)))
+  );
+  if (recipients.length === 0) return [];
+  void sendPushToUsers(recipients, payload);
+  return recipients;
+}
+
 function syncLinkedThoughtStatus(thoughtId: number) {
-  const thought = db.prepare('SELECT id, status FROM shared_thoughts WHERE id = ?').get(thoughtId) as any;
+  const thought = db
+    .prepare('SELECT id, status, thought_type FROM shared_thoughts WHERE id = ?')
+    .get(thoughtId) as any;
   if (!thought || thought.status === 'ARCHIVED') return;
+  const thoughtType = normalizeThoughtType(thought.thought_type, 'IDEA');
+  if (thoughtType !== 'SCHEDULE' && thoughtType !== 'IDEA') return;
 
   const counts = db
     .prepare(`
@@ -382,7 +490,7 @@ function hydrateEventRows(rows: any[]) {
   });
 }
 
-function hydrateThoughtRows(rows: any[]) {
+function hydrateThoughtRows(rows: any[], currentUserId?: number) {
   if (rows.length === 0) return [];
   const ids = rows.map((r) => Number(r.id));
   const placeholders = ids.map(() => '?').join(',');
@@ -402,6 +510,100 @@ function hydrateThoughtRows(rows: any[]) {
     const arr = reactionsByThought.get(Number(r.thought_id)) || [];
     arr.push(r);
     reactionsByThought.set(Number(r.thought_id), arr);
+  }
+
+  const ackRows = db
+    .prepare(`
+      SELECT a.thought_id, a.user_id, u.name as user_name, a.created_at
+      FROM thought_acks a
+      INNER JOIN users u ON u.id = a.user_id
+      WHERE a.thought_id IN (${placeholders})
+      ORDER BY a.id ASC
+    `)
+    .all(...ids) as Array<{ thought_id: number; user_id: number; user_name: string; created_at: string }>;
+
+  const acksByThought = new Map<number, typeof ackRows>();
+  for (const a of ackRows) {
+    const arr = acksByThought.get(Number(a.thought_id)) || [];
+    arr.push({
+      thought_id: Number(a.thought_id),
+      user_id: Number(a.user_id),
+      user_name: a.user_name || '',
+      created_at: a.created_at,
+    });
+    acksByThought.set(Number(a.thought_id), arr);
+  }
+
+  const checklistRows = db
+    .prepare(`
+      SELECT ci.*, au.name as assignee_name, du.name as done_by_name
+      FROM thought_checklist_items ci
+      LEFT JOIN users au ON au.id = ci.assignee_id
+      LEFT JOIN users du ON du.id = ci.done_by
+      WHERE ci.thought_id IN (${placeholders})
+      ORDER BY ci.sort_order ASC, ci.id ASC
+    `)
+    .all(...ids) as any[];
+
+  const checklistByThought = new Map<number, any[]>();
+  for (const ci of checklistRows) {
+    const tid = Number(ci.thought_id);
+    const arr = checklistByThought.get(tid) || [];
+    arr.push({
+      id: Number(ci.id),
+      thought_id: tid,
+      content: ci.content || '',
+      is_done: Boolean(ci.is_done),
+      assignee_id: ci.assignee_id ? Number(ci.assignee_id) : null,
+      assignee_name: ci.assignee_name || '',
+      done_by: ci.done_by ? Number(ci.done_by) : null,
+      done_by_name: ci.done_by_name || '',
+      done_at: ci.done_at || null,
+      sort_order: Number(ci.sort_order || 0),
+    });
+    checklistByThought.set(tid, arr);
+  }
+
+  const prefsByThought = new Map<
+    number,
+    { notify_assigned: boolean; notify_all_done: boolean; notify_resolved: boolean; notify_all_changes: boolean }
+  >();
+  if (currentUserId && currentUserId > 0) {
+    const prefRows = db
+      .prepare(`
+        SELECT thought_id, notify_assigned, notify_all_done, notify_resolved, notify_all_changes
+        FROM thought_notification_prefs
+        WHERE thought_id IN (${placeholders}) AND user_id = ?
+      `)
+      .all(...ids, currentUserId) as Array<{
+      thought_id: number;
+      notify_assigned: number;
+      notify_all_done: number;
+      notify_resolved: number;
+      notify_all_changes: number;
+    }>;
+    for (const p of prefRows) {
+      prefsByThought.set(Number(p.thought_id), {
+        notify_assigned: Boolean(p.notify_assigned),
+        notify_all_done: Boolean(p.notify_all_done),
+        notify_resolved: Boolean(p.notify_resolved),
+        notify_all_changes: Boolean(p.notify_all_changes),
+      });
+    }
+  }
+
+  const resolvedByIds = Array.from(
+    new Set(rows.map((r) => (r.resolved_by ? Number(r.resolved_by) : 0)).filter((id) => id > 0))
+  );
+  const resolvedByNameMap = new Map<number, string>();
+  if (resolvedByIds.length > 0) {
+    const rPh = resolvedByIds.map(() => '?').join(',');
+    const uRows = db
+      .prepare(`SELECT id, name FROM users WHERE id IN (${rPh})`)
+      .all(...resolvedByIds) as Array<{ id: number; name: string }>;
+    for (const u of uRows) {
+      resolvedByNameMap.set(Number(u.id), u.name || '');
+    }
   }
 
   const commentStats = db
@@ -462,13 +664,20 @@ function hydrateThoughtRows(rows: any[]) {
   return rows.map((r) => {
     const tid = Number(r.id);
     const stats = commentStatMap.get(tid) || { comment_count: 0, open_proposal_count: 0 };
+    const resolvedById = r.resolved_by ? Number(r.resolved_by) : null;
     return {
       id: tid,
       space_id: Number(r.space_id),
+      thought_type: normalizeThoughtType(r.thought_type, 'NOTE'),
       title: r.title || '',
       content: r.content,
       tags: safeJsonParse<string[]>(r.tags_json, []),
       status: r.status || 'NEW',
+      conclusion: r.conclusion || '',
+      resolved_at: r.resolved_at || null,
+      resolved_by: resolvedById,
+      resolved_by_name: resolvedById ? resolvedByNameMap.get(resolvedById) || '' : '',
+      is_completed: Boolean(r.is_completed),
       is_pinned: Boolean(r.is_pinned),
       is_important: Boolean(r.is_important),
       author_id: Number(r.author_id),
@@ -478,6 +687,14 @@ function hydrateThoughtRows(rows: any[]) {
       created_at: r.created_at,
       updated_at: r.updated_at,
       reactions: reactionsByThought.get(tid) || [],
+      acks: acksByThought.get(tid) || [],
+      checklist_items: checklistByThought.get(tid) || [],
+      my_notification_prefs: prefsByThought.get(tid) || {
+        notify_assigned: false,
+        notify_all_done: false,
+        notify_resolved: false,
+        notify_all_changes: false,
+      },
       comment_count: stats.comment_count,
       open_proposal_count: stats.open_proposal_count,
       revision_count: revCountMap.get(tid) || 0,
@@ -2194,7 +2411,7 @@ router.get('/all/thoughts', (req: Request, res: Response) => {
     `)
     .all(...spaceIds) as any[];
 
-  res.json({ thoughts: hydrateThoughtRows(rows) });
+  res.json({ thoughts: hydrateThoughtRows(rows, userId) });
 });
 
 router.get('/:spaceId/thoughts', (req: Request, res: Response) => {
@@ -2216,7 +2433,7 @@ router.get('/:spaceId/thoughts', (req: Request, res: Response) => {
     `)
     .all(spaceId) as any[];
 
-  res.json({ thoughts: hydrateThoughtRows(rows) });
+  res.json({ thoughts: hydrateThoughtRows(rows, userId) });
 });
 
 router.post('/:spaceId/thoughts', (req: Request, res: Response) => {
@@ -2227,44 +2444,91 @@ router.post('/:spaceId/thoughts', (req: Request, res: Response) => {
     return;
   }
 
+  const thoughtType = normalizeThoughtType(req.body?.thought_type, 'NOTE');
   const title = String(req.body?.title || '').trim();
   const content = String(req.body?.content || '').trim();
+  const conclusion = String(req.body?.conclusion || '').trim();
   const isImportant = Boolean(req.body?.is_important);
   const attachmentIds = sanitizeAttachmentIds(req.body?.attachment_ids);
   const tags = Array.isArray(req.body?.tags)
     ? Array.from(new Set(req.body.tags.map((t: unknown) => String(t || '').trim().replace(/^#/, '')).filter(Boolean))).slice(0, 8)
     : [];
 
-  if (!content && attachmentIds.length === 0) {
-    res.status(400).json({ error: '공유할 생각 내용 또는 첨부파일을 입력해 주세요.' });
+  const rawChecklist = Array.isArray(req.body?.checklist_items) ? req.body.checklist_items : [];
+  const validMemberIds = new Set(
+    (db.prepare('SELECT user_id FROM collab_space_members WHERE space_id = ?').all(spaceId) as Array<{ user_id: number }>).map(
+      (m) => Number(m.user_id)
+    )
+  );
+  const sanitizedChecklistItems: Array<{ content: string; assignee_id: number | null }> = [];
+  for (const item of rawChecklist.slice(0, 50)) {
+    const itemText = typeof item === 'string' ? item.trim() : String((item as any)?.content || '').trim();
+    if (!itemText) continue;
+    const rawAssignee = typeof item === 'object' && item !== null ? Number((item as any).assignee_id) : 0;
+    const assigneeId = Number.isInteger(rawAssignee) && rawAssignee > 0 && validMemberIds.has(rawAssignee)
+      ? rawAssignee
+      : null;
+    sanitizedChecklistItems.push({ content: itemText, assignee_id: assigneeId });
+  }
+
+  if (!content && attachmentIds.length === 0 && sanitizedChecklistItems.length === 0) {
+    res.status(400).json({ error: '공유할 내용, 첨부파일, 또는 체크리스트 항목을 입력해 주세요.' });
     return;
   }
 
-  const result = db
-    .prepare(`
-      INSERT INTO shared_thoughts (space_id, title, content, tags_json, status, is_important, author_id, updated_by)
-      VALUES (?, ?, ?, ?, 'NEW', ?, ?, ?)
-    `)
-    .run(spaceId, title, content, JSON.stringify(tags), isImportant ? 1 : 0, userId, userId);
+  const thoughtId = db.transaction(() => {
+    const result = db
+      .prepare(`
+        INSERT INTO shared_thoughts (
+          space_id, thought_type, title, content, tags_json, status, conclusion, is_important, author_id, updated_by
+        )
+        VALUES (?, ?, ?, ?, ?, 'NEW', ?, ?, ?, ?)
+      `)
+      .run(
+        spaceId,
+        thoughtType,
+        title,
+        content,
+        JSON.stringify(tags),
+        conclusion,
+        isImportant ? 1 : 0,
+        userId,
+        userId
+      );
+    const tid = Number(result.lastInsertRowid);
+    if (sanitizedChecklistItems.length > 0) {
+      const ins = db.prepare(`
+        INSERT INTO thought_checklist_items (thought_id, content, is_done, assignee_id, sort_order, created_by)
+        VALUES (?, ?, 0, ?, ?, ?)
+      `);
+      sanitizedChecklistItems.forEach((ci, idx) => {
+        ins.run(tid, ci.content, ci.assignee_id, idx, userId);
+      });
+    }
+    return tid;
+  })();
 
-  const thoughtId = Number(result.lastInsertRowid);
   const linkedAttachments =
     attachmentIds.length > 0 ? linkAttachmentsToEntity('THOUGHT', thoughtId, attachmentIds, userId) : [];
   const space = getSpaceById(spaceId);
   const spaceName = space?.name || '공유 메모장';
   const actorName = req.user!.name;
+  const typeMeta = getThoughtTypeLabels(thoughtType);
   const attSummary = buildAttachmentPushSummary(linkedAttachments);
-  const labelKo = title || (content ? (content.length > 36 ? `${content.slice(0, 35)}…` : content) : attSummary.ko);
-  const labelJa = title || (content ? (content.length > 36 ? `${content.slice(0, 35)}…` : content) : attSummary.ja);
-  const labelEn = title || (content ? (content.length > 36 ? `${content.slice(0, 35)}…` : content) : attSummary.en);
+  const firstCheck = sanitizedChecklistItems[0]?.content || '';
+  const fallbackText = content || firstCheck;
+  const labelKo = title || (fallbackText ? (fallbackText.length > 36 ? `${fallbackText.slice(0, 35)}…` : fallbackText) : attSummary.ko);
+  const labelJa = title || (fallbackText ? (fallbackText.length > 36 ? `${fallbackText.slice(0, 35)}…` : fallbackText) : attSummary.ja);
+  const labelEn = title || (fallbackText ? (fallbackText.length > 36 ? `${fallbackText.slice(0, 35)}…` : fallbackText) : attSummary.en);
   const summary = isImportant
     ? `${actorName}님이 중요 메모를 등록했습니다: "${labelKo}"`
-    : `${actorName}님이 새 생각을 던졌습니다: "${labelKo}"`;
+    : `${actorName}님이 새 ${typeMeta.ko}을(를) 등록했습니다: "${labelKo}"`;
 
   recordActivity(spaceId, userId, 'THOUGHT_CREATED', 'THOUGHT', thoughtId, summary, {
     actorName,
     title: labelKo,
     isImportant,
+    thoughtType,
   });
   notifySpacePeers(
     spaceId,
@@ -2281,12 +2545,12 @@ router.post('/:spaceId/thoughts', (req: Request, res: Response) => {
           tag: `space-thought-${thoughtId}`,
         }
       : {
-          titleKo: `💡 ${spaceName}`,
+          titleKo: `${typeMeta.icon} ${spaceName}`,
           bodyKo: summary,
-          titleJa: `💡 ${spaceName}`,
-          bodyJa: `${actorName}さんが新しいメモを投稿しました：「${labelJa}」`,
-          titleEn: `💡 ${spaceName}`,
-          bodyEn: `${actorName} dropped a new thought: "${labelEn}"`,
+          titleJa: `${typeMeta.icon} ${spaceName}`,
+          bodyJa: `${actorName}さんが新しい${typeMeta.ja}を投稿しました：「${labelJa}」`,
+          titleEn: `${typeMeta.icon} ${spaceName}`,
+          bodyEn: `${actorName} posted a new ${typeMeta.en.toLowerCase()}: "${labelEn}"`,
           url: `/?tab=thoughts&space=${spaceId}&thought=${thoughtId}`,
           tag: `space-thought-${thoughtId}`,
         }
@@ -2302,7 +2566,7 @@ router.post('/:spaceId/thoughts', (req: Request, res: Response) => {
     `)
     .get(thoughtId);
 
-  res.status(201).json({ thought: hydrateThoughtRows([created])[0] });
+  res.status(201).json({ thought: hydrateThoughtRows([created], userId)[0] });
 });
 
 router.get('/:spaceId/thoughts/:thoughtId', (req: Request, res: Response) => {
@@ -2354,7 +2618,7 @@ router.get('/:spaceId/thoughts/:thoughtId', (req: Request, res: Response) => {
   const attachmentsByComment = getAttachmentsForEntities('THOUGHT_COMMENT', commentIds);
 
   res.json({
-    thought: hydrateThoughtRows([row])[0],
+    thought: hydrateThoughtRows([row], userId)[0],
     comments: comments.map((c) => ({
       id: Number(c.id),
       thought_id: Number(c.thought_id),
@@ -2400,19 +2664,68 @@ router.patch('/:spaceId/thoughts/:thoughtId', async (req: Request, res: Response
     return;
   }
 
+  const actorName = req.user!.name;
+  const existingType = normalizeThoughtType(existing.thought_type, 'NOTE');
+  const nextThoughtType =
+    req.body?.thought_type !== undefined
+      ? normalizeThoughtType(req.body.thought_type, existingType)
+      : existingType;
   const title = req.body?.title !== undefined ? String(req.body.title).trim() : existing.title;
   const content = req.body?.content !== undefined ? String(req.body.content).trim() : existing.content;
+  const conclusion =
+    req.body?.conclusion !== undefined ? String(req.body.conclusion).trim() : String(existing.conclusion || '');
   const tagsJson = Array.isArray(req.body?.tags)
     ? JSON.stringify(
         Array.from(new Set(req.body.tags.map((t: unknown) => String(t || '').trim().replace(/^#/, '')).filter(Boolean))).slice(0, 8)
       )
     : existing.tags_json;
-  const status =
-    req.body?.status !== undefined && ['NEW', 'DISCUSSING', 'PROPOSED', 'SCHEDULED', 'ARCHIVED'].includes(req.body.status)
-      ? req.body.status
-      : existing.status;
+  let nextStatus =
+    req.body?.status !== undefined && (VALID_THOUGHT_STATUSES as readonly string[]).includes(req.body.status)
+      ? String(req.body.status)
+      : String(existing.status || 'NEW');
   const isPinned = req.body?.is_pinned !== undefined ? (req.body.is_pinned ? 1 : 0) : existing.is_pinned;
   const isImportant = req.body?.is_important !== undefined ? (req.body.is_important ? 1 : 0) : existing.is_important;
+
+  const existingChecklistCount = Number(
+    (
+      db.prepare('SELECT COUNT(*) as cnt FROM thought_checklist_items WHERE thought_id = ?').get(thoughtId) as {
+        cnt: number;
+      }
+    )?.cnt || 0
+  );
+
+  if (nextThoughtType !== existingType && nextThoughtType !== 'IDEA' && nextStatus === 'RESOLVED') {
+    nextStatus = 'NEW';
+  }
+
+  let nextIsCompleted = Number(existing.is_completed ? 1 : 0);
+  let autoArchived = false;
+  if (req.body?.is_completed !== undefined) {
+    if (Boolean(req.body.is_completed) && nextThoughtType === 'CHECKLIST' && existingChecklistCount === 0) {
+      nextIsCompleted = 1;
+      if (existing.status !== 'ARCHIVED') {
+        nextStatus = 'ARCHIVED';
+        autoArchived = true;
+      }
+    } else if (!Boolean(req.body.is_completed)) {
+      nextIsCompleted = 0;
+      if (existing.status === 'ARCHIVED' && req.body?.status === undefined) {
+        nextStatus = 'NEW';
+      }
+    }
+  } else if (req.body?.status !== undefined && req.body.status !== 'ARCHIVED' && existing.status === 'ARCHIVED') {
+    nextIsCompleted = 0;
+  }
+
+  let resolvedAt: string | null = existing.resolved_at || null;
+  let resolvedBy: number | null = existing.resolved_by ? Number(existing.resolved_by) : null;
+  if (nextStatus === 'RESOLVED' && existing.status !== 'RESOLVED') {
+    resolvedAt = getJstDateTimeStr();
+    resolvedBy = userId;
+  } else if (nextStatus !== 'RESOLVED' && existing.status === 'RESOLVED') {
+    resolvedAt = null;
+    resolvedBy = null;
+  }
 
   const hasIncomingAttachmentIds = Array.isArray(req.body?.attachment_ids);
   const incomingAttachmentIds = hasIncomingAttachmentIds ? sanitizeAttachmentIds(req.body.attachment_ids) : null;
@@ -2420,8 +2733,8 @@ router.patch('/:spaceId/thoughts/:thoughtId', async (req: Request, res: Response
     ? incomingAttachmentIds!.length
     : getAttachmentsForEntity('THOUGHT', thoughtId).length;
 
-  if (!content && effectiveAttachmentCount === 0) {
-    res.status(400).json({ error: '생각 내용 또는 첨부파일이 필요합니다.' });
+  if (!content && effectiveAttachmentCount === 0 && existingChecklistCount === 0) {
+    res.status(400).json({ error: '내용, 첨부파일, 또는 체크리스트 항목이 필요합니다.' });
     return;
   }
 
@@ -2430,16 +2743,36 @@ router.patch('/:spaceId/thoughts/:thoughtId', async (req: Request, res: Response
       db.prepare(`
         INSERT INTO thought_revisions (thought_id, editor_id, change_type, previous_content, new_content, note)
         VALUES (?, ?, 'MANUAL_EDIT', ?, ?, ?)
-      `).run(thoughtId, userId, existing.content, content, `${req.user!.name}님이 직접 수정함`);
+      `).run(thoughtId, userId, existing.content, content, `${actorName}님이 직접 수정함`);
     }
 
     db.prepare(`
       UPDATE shared_thoughts
-      SET title = ?, content = ?, tags_json = ?, status = ?, is_pinned = ?, is_important = ?, updated_by = ?, updated_at = CURRENT_TIMESTAMP
+      SET thought_type = ?, title = ?, content = ?, tags_json = ?, status = ?, conclusion = ?,
+          resolved_at = ?, resolved_by = ?, is_completed = ?, is_pinned = ?, is_important = ?,
+          updated_by = ?, updated_at = CURRENT_TIMESTAMP
       WHERE id = ?
-    `).run(title, content, tagsJson, status, isPinned, isImportant, userId, thoughtId);
+    `).run(
+      nextThoughtType,
+      title,
+      content,
+      tagsJson,
+      nextStatus,
+      conclusion,
+      resolvedAt,
+      resolvedBy,
+      nextIsCompleted,
+      isPinned,
+      isImportant,
+      userId,
+      thoughtId
+    );
   });
   tx();
+
+  if (nextThoughtType === 'SCHEDULE' && nextThoughtType !== existingType) {
+    syncLinkedThoughtStatus(thoughtId);
+  }
 
   if (title !== existing.title || content !== existing.content) {
     syncContentAcrossLinkedEntities('THOUGHT', thoughtId, { title, content }, userId);
@@ -2449,7 +2782,83 @@ router.patch('/:spaceId/thoughts/:thoughtId', async (req: Request, res: Response
     await updateEntityAttachments('THOUGHT', thoughtId, incomingAttachmentIds!, userId);
   }
 
-  broadcastSpaceUpdate(spaceId, 'THOUGHT_UPDATED', { thoughtId, actorId: userId });
+  const space = getSpaceById(spaceId);
+  const spaceName = space?.name || '공유 메모장';
+  const label = getThoughtLabelLocalized({ title, content });
+  const justResolved = nextStatus === 'RESOLVED' && existing.status !== 'RESOLVED';
+  const conclusionUpdatedWhileResolved =
+    nextStatus === 'RESOLVED' && conclusion !== String(existing.conclusion || '') && conclusion.length > 0;
+
+  if (justResolved || conclusionUpdatedWhileResolved) {
+    const conclusionSnippet = conclusion.length > 50 ? `${conclusion.slice(0, 49)}…` : conclusion;
+    const summaryKo = conclusionSnippet
+      ? `${actorName}님이 '${label.ko}'을(를) 정리 완료했습니다: "${conclusionSnippet}"`
+      : `${actorName}님이 '${label.ko}'을(를) 정리 완료했습니다.`;
+    recordActivity(spaceId, userId, 'THOUGHT_RESOLVED', 'THOUGHT', thoughtId, summaryKo, {
+      actorName,
+      title: label.ko,
+      conclusion: conclusionSnippet,
+    });
+    notifyThoughtSubscribers(spaceId, thoughtId, 'RESOLVED', userId, {
+      titleKo: `💡 [정리됨] ${spaceName}`,
+      bodyKo: summaryKo,
+      titleJa: `💡 [整理済] ${spaceName}`,
+      bodyJa: conclusionSnippet
+        ? `${actorName}さんが「${label.ja}」を整理完了しました：「${conclusionSnippet}」`
+        : `${actorName}さんが「${label.ja}」を整理完了しました。`,
+      titleEn: `💡 [Resolved] ${spaceName}`,
+      bodyEn: conclusionSnippet
+        ? `${actorName} resolved '${label.en}': "${conclusionSnippet}"`
+        : `${actorName} marked '${label.en}' as resolved.`,
+      url: `/?tab=thoughts&space=${spaceId}&thought=${thoughtId}`,
+      tag: `space-thought-res-${thoughtId}`,
+    });
+  } else if (autoArchived) {
+    const summaryKo = `${actorName}님이 '${label.ko}' 할 일을 완료해 보관함으로 이동했습니다.`;
+    recordActivity(spaceId, userId, 'THOUGHT_CHECKLIST_COMPLETED', 'THOUGHT', thoughtId, summaryKo, {
+      actorName,
+      title: label.ko,
+      totalCount: 0,
+    });
+    notifyThoughtSubscribers(spaceId, thoughtId, 'ALL_DONE', userId, {
+      titleKo: `✅ [전체 완료] ${spaceName}`,
+      bodyKo: summaryKo,
+      titleJa: `✅ [すべて完了] ${spaceName}`,
+      bodyJa: `${actorName}さんが「${label.ja}」を完了し、アーカイブへ移動しました。`,
+      titleEn: `✅ [All Done] ${spaceName}`,
+      bodyEn: `${actorName} completed '${label.en}' and archived it.`,
+      url: `/?tab=thoughts&space=${spaceId}&thought=${thoughtId}`,
+      tag: `space-thought-done-${thoughtId}`,
+    });
+  } else {
+    broadcastSpaceUpdate(spaceId, 'THOUGHT_UPDATED', { thoughtId, actorId: userId });
+    if (nextStatus !== existing.status || nextThoughtType !== existingType) {
+      const nextStLabel = getThoughtStatusLabels(nextStatus);
+      const nextTypeLabel = getThoughtTypeLabels(nextThoughtType);
+      const bodyKo =
+        nextThoughtType !== existingType
+          ? `${actorName}님이 '${label.ko}' 유형을 [${nextTypeLabel.ko}](으)로 변경했습니다.`
+          : `${actorName}님이 '${label.ko}' 상태를 [${nextStLabel.ko}](으)로 변경했습니다.`;
+      const bodyJa =
+        nextThoughtType !== existingType
+          ? `${actorName}さんが「${label.ja}」の種類を[${nextTypeLabel.ja}]に変更しました。`
+          : `${actorName}さんが「${label.ja}」のステータスを[${nextStLabel.ja}]に変更しました。`;
+      const bodyEn =
+        nextThoughtType !== existingType
+          ? `${actorName} changed '${label.en}' type to [${nextTypeLabel.en}].`
+          : `${actorName} changed '${label.en}' status to [${nextStLabel.en}].`;
+      notifyThoughtSubscribers(spaceId, thoughtId, 'STATE_CHANGE', userId, {
+        titleKo: `🔔 ${spaceName}`,
+        bodyKo,
+        titleJa: `🔔 ${spaceName}`,
+        bodyJa,
+        titleEn: `🔔 ${spaceName}`,
+        bodyEn,
+        url: `/?tab=thoughts&space=${spaceId}&thought=${thoughtId}`,
+        tag: `space-thought-state-${thoughtId}`,
+      });
+    }
+  }
 
   const updated = db
     .prepare(`
@@ -2461,7 +2870,7 @@ router.patch('/:spaceId/thoughts/:thoughtId', async (req: Request, res: Response
     `)
     .get(thoughtId);
 
-  res.json({ thought: hydrateThoughtRows([updated])[0] });
+  res.json({ thought: hydrateThoughtRows([updated], userId)[0], auto_archived: autoArchived });
 });
 
 router.delete('/:spaceId/thoughts/:thoughtId', async (req: Request, res: Response) => {
@@ -2505,7 +2914,7 @@ router.post('/:spaceId/thoughts/:thoughtId/react', (req: Request, res: Response)
   }
 
   const thought = db
-    .prepare('SELECT id, title, content, status FROM shared_thoughts WHERE id = ? AND space_id = ?')
+    .prepare('SELECT id, title, content, status, thought_type FROM shared_thoughts WHERE id = ? AND space_id = ?')
     .get(thoughtId, spaceId) as any;
   if (!thought) {
     res.status(404).json({ error: '생각을 찾을 수 없습니다.' });
@@ -2518,6 +2927,7 @@ router.post('/:spaceId/thoughts/:thoughtId/react', (req: Request, res: Response)
     return;
   }
 
+  const thoughtType = normalizeThoughtType(thought.thought_type, 'IDEA');
   let appliedStance: string | null = null;
   if (!stance) {
     db.prepare('DELETE FROM thought_reactions WHERE thought_id = ? AND user_id = ?').run(thoughtId, userId);
@@ -2536,7 +2946,7 @@ router.post('/:spaceId/thoughts/:thoughtId/react', (req: Request, res: Response)
       `).run(thoughtId, userId, stance);
       appliedStance = stance;
 
-      if (thought.status === 'NEW') {
+      if (thought.status === 'NEW' && (thoughtType === 'IDEA' || thoughtType === 'SCHEDULE')) {
         db.prepare(`UPDATE shared_thoughts SET status = 'DISCUSSING', updated_at = CURRENT_TIMESTAMP WHERE id = ?`).run(
           thoughtId
         );
@@ -2569,7 +2979,460 @@ router.post('/:spaceId/thoughts/:thoughtId/react', (req: Request, res: Response)
     `)
     .get(thoughtId);
 
-  res.json({ thought: hydrateThoughtRows([updated])[0] });
+  res.json({ thought: hydrateThoughtRows([updated], userId)[0] });
+});
+
+// Toggle "확인했어요" (Acknowledge) on a thought
+router.post('/:spaceId/thoughts/:thoughtId/ack', (req: Request, res: Response) => {
+  const userId = req.user!.id;
+  const actorName = req.user!.name;
+  const spaceId = Number(req.params.spaceId);
+  const thoughtId = Number(req.params.thoughtId);
+  if (!getMembership(spaceId, userId)) {
+    res.status(403).json({ error: '접근 권한이 없습니다.' });
+    return;
+  }
+
+  const thought = db
+    .prepare('SELECT id, title, content, thought_type FROM shared_thoughts WHERE id = ? AND space_id = ?')
+    .get(thoughtId, spaceId) as any;
+  if (!thought) {
+    res.status(404).json({ error: '생각을 찾을 수 없습니다.' });
+    return;
+  }
+
+  const existingAck = db
+    .prepare('SELECT id FROM thought_acks WHERE thought_id = ? AND user_id = ?')
+    .get(thoughtId, userId) as { id: number } | undefined;
+
+  let acked = false;
+  if (existingAck) {
+    db.prepare('DELETE FROM thought_acks WHERE id = ?').run(existingAck.id);
+    acked = false;
+  } else {
+    db.prepare('INSERT OR IGNORE INTO thought_acks (thought_id, user_id) VALUES (?, ?)').run(thoughtId, userId);
+    acked = true;
+  }
+
+  broadcastSpaceUpdate(spaceId, 'THOUGHT_ACK', { thoughtId, actorId: userId, acked });
+
+  if (acked) {
+    const space = getSpaceById(spaceId);
+    const spaceName = space?.name || '공유 메모장';
+    const label = getThoughtLabelLocalized(thought);
+    notifyThoughtSubscribers(spaceId, thoughtId, 'STATE_CHANGE', userId, {
+      titleKo: `👀 ${spaceName}`,
+      bodyKo: `${actorName}님이 '${label.ko}'을(를) 확인했습니다.`,
+      titleJa: `👀 ${spaceName}`,
+      bodyJa: `${actorName}さんが「${label.ja}」を確認しました。`,
+      titleEn: `👀 ${spaceName}`,
+      bodyEn: `${actorName} acknowledged '${label.en}'.`,
+      url: `/?tab=thoughts&space=${spaceId}&thought=${thoughtId}`,
+      tag: `space-thought-ack-${thoughtId}`,
+    });
+  }
+
+  const updated = db
+    .prepare(`
+      SELECT t.*, au.name as author_name, uu.name as updated_by_name
+      FROM shared_thoughts t
+      INNER JOIN users au ON au.id = t.author_id
+      LEFT JOIN users uu ON uu.id = t.updated_by
+      WHERE t.id = ?
+    `)
+    .get(thoughtId);
+
+  res.json({ thought: hydrateThoughtRows([updated], userId)[0], acked });
+});
+
+// Checklist item: Add
+router.post('/:spaceId/thoughts/:thoughtId/checklist', (req: Request, res: Response) => {
+  const userId = req.user!.id;
+  const actorName = req.user!.name;
+  const spaceId = Number(req.params.spaceId);
+  const thoughtId = Number(req.params.thoughtId);
+  if (!getMembership(spaceId, userId)) {
+    res.status(403).json({ error: '접근 권한이 없습니다.' });
+    return;
+  }
+
+  const thought = db
+    .prepare('SELECT * FROM shared_thoughts WHERE id = ? AND space_id = ?')
+    .get(thoughtId, spaceId) as any;
+  if (!thought) {
+    res.status(404).json({ error: '생각을 찾을 수 없습니다.' });
+    return;
+  }
+
+  const content = String(req.body?.content || '').trim();
+  if (!content) {
+    res.status(400).json({ error: '체크리스트 항목 내용을 입력해 주세요.' });
+    return;
+  }
+
+  let assigneeId: number | null = null;
+  if (req.body?.assignee_id !== undefined && req.body?.assignee_id !== null && req.body?.assignee_id !== '') {
+    const candidate = Number(req.body.assignee_id);
+    if (Number.isInteger(candidate) && candidate > 0) {
+      const valid = filterValidSpaceAttendees(spaceId, [candidate]);
+      if (valid.length > 0) assigneeId = valid[0];
+    }
+  }
+
+  const maxOrderRow = db
+    .prepare('SELECT COALESCE(MAX(sort_order), -1) as max_order FROM thought_checklist_items WHERE thought_id = ?')
+    .get(thoughtId) as { max_order: number };
+  const nextOrder = Number(maxOrderRow?.max_order ?? -1) + 1;
+
+  const itemId = db.transaction(() => {
+    const ins = db
+      .prepare(`
+        INSERT INTO thought_checklist_items (thought_id, content, is_done, assignee_id, sort_order, created_by)
+        VALUES (?, ?, 0, ?, ?, ?)
+      `)
+      .run(thoughtId, content, assigneeId, nextOrder, userId);
+
+    if (thought.status === 'ARCHIVED' && normalizeThoughtType(thought.thought_type, 'NOTE') === 'CHECKLIST') {
+      db.prepare(`UPDATE shared_thoughts SET status = 'NEW', is_completed = 0, updated_by = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`).run(
+        userId,
+        thoughtId
+      );
+    } else {
+      db.prepare('UPDATE shared_thoughts SET updated_by = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?').run(
+        userId,
+        thoughtId
+      );
+    }
+    return Number(ins.lastInsertRowid);
+  })();
+
+  broadcastSpaceUpdate(spaceId, 'THOUGHT_CHECKLIST_UPDATED', { thoughtId, itemId, actorId: userId });
+
+  const space = getSpaceById(spaceId);
+  const spaceName = space?.name || '공유 메모장';
+  const label = getThoughtLabelLocalized(thought);
+  const itemSnippet = content.length > 36 ? `${content.slice(0, 35)}…` : content;
+
+  if (assigneeId) {
+    const assigneeRow = db.prepare('SELECT name FROM users WHERE id = ?').get(assigneeId) as { name?: string } | undefined;
+    const assigneeName = assigneeRow?.name || '';
+    notifyThoughtSubscribers(spaceId, thoughtId, 'ASSIGNED', userId, {
+      titleKo: `👤 [담당자 배정] ${spaceName}`,
+      bodyKo: `${actorName}님이 '${label.ko}'의 "${itemSnippet}" 담당자로 ${assigneeName}님을 지정했습니다.`,
+      titleJa: `👤 [担当者割当] ${spaceName}`,
+      bodyJa: `${actorName}さんが「${label.ja}」の「${itemSnippet}」担当者に${assigneeName}さんを指定しました。`,
+      titleEn: `👤 [Assigned] ${spaceName}`,
+      bodyEn: `${actorName} assigned ${assigneeName} to "${itemSnippet}" in '${label.en}'.`,
+      url: `/?tab=thoughts&space=${spaceId}&thought=${thoughtId}`,
+      tag: `space-thought-assign-${thoughtId}-${itemId}`,
+    });
+  } else {
+    notifyThoughtSubscribers(spaceId, thoughtId, 'STATE_CHANGE', userId, {
+      titleKo: `✅ ${spaceName}`,
+      bodyKo: `${actorName}님이 '${label.ko}'에 체크 항목을 추가했습니다: "${itemSnippet}"`,
+      titleJa: `✅ ${spaceName}`,
+      bodyJa: `${actorName}さんが「${label.ja}」にチェック項目を追加しました：「${itemSnippet}」`,
+      titleEn: `✅ ${spaceName}`,
+      bodyEn: `${actorName} added a checklist item to '${label.en}': "${itemSnippet}"`,
+      url: `/?tab=thoughts&space=${spaceId}&thought=${thoughtId}`,
+      tag: `space-thought-ci-add-${thoughtId}`,
+    });
+  }
+
+  const updated = db
+    .prepare(`
+      SELECT t.*, au.name as author_name, uu.name as updated_by_name
+      FROM shared_thoughts t
+      INNER JOIN users au ON au.id = t.author_id
+      LEFT JOIN users uu ON uu.id = t.updated_by
+      WHERE t.id = ?
+    `)
+    .get(thoughtId);
+
+  const hydrated = hydrateThoughtRows([updated], userId)[0];
+  const createdItem = hydrated.checklist_items.find((ci: any) => ci.id === itemId) || null;
+  res.status(201).json({ thought: hydrated, item: createdItem });
+});
+
+// Checklist item: Update (toggle done / edit content / change assignee)
+router.patch('/:spaceId/thoughts/:thoughtId/checklist/:itemId', (req: Request, res: Response) => {
+  const userId = req.user!.id;
+  const actorName = req.user!.name;
+  const spaceId = Number(req.params.spaceId);
+  const thoughtId = Number(req.params.thoughtId);
+  const itemId = Number(req.params.itemId);
+  if (!getMembership(spaceId, userId)) {
+    res.status(403).json({ error: '접근 권한이 없습니다.' });
+    return;
+  }
+
+  const thought = db
+    .prepare('SELECT * FROM shared_thoughts WHERE id = ? AND space_id = ?')
+    .get(thoughtId, spaceId) as any;
+  if (!thought) {
+    res.status(404).json({ error: '생각을 찾을 수 없습니다.' });
+    return;
+  }
+
+  const existingItem = db
+    .prepare('SELECT * FROM thought_checklist_items WHERE id = ? AND thought_id = ?')
+    .get(itemId, thoughtId) as any;
+  if (!existingItem) {
+    res.status(404).json({ error: '체크리스트 항목을 찾을 수 없습니다.' });
+    return;
+  }
+
+  const nextContent = req.body?.content !== undefined ? String(req.body.content).trim() : String(existingItem.content || '');
+  if (!nextContent) {
+    res.status(400).json({ error: '체크리스트 항목 내용을 입력해 주세요.' });
+    return;
+  }
+
+  const prevDone = Boolean(existingItem.is_done);
+  const nextDone = req.body?.is_done !== undefined ? Boolean(req.body.is_done) : prevDone;
+  const doneChanged = nextDone !== prevDone;
+
+  const prevAssigneeId = existingItem.assignee_id ? Number(existingItem.assignee_id) : null;
+  let nextAssigneeId = prevAssigneeId;
+  if (req.body?.assignee_id !== undefined) {
+    if (req.body.assignee_id === null || req.body.assignee_id === '' || Number(req.body.assignee_id) === 0) {
+      nextAssigneeId = null;
+    } else {
+      const candidate = Number(req.body.assignee_id);
+      if (Number.isInteger(candidate) && candidate > 0) {
+        const valid = filterValidSpaceAttendees(spaceId, [candidate]);
+        nextAssigneeId = valid.length > 0 ? valid[0] : null;
+      }
+    }
+  }
+  const assigneeChanged = nextAssigneeId !== prevAssigneeId;
+
+  const doneBy = doneChanged ? (nextDone ? userId : null) : (existingItem.done_by ? Number(existingItem.done_by) : null);
+  const doneAt = doneChanged ? (nextDone ? getJstDateTimeStr() : null) : (existingItem.done_at || null);
+
+  let autoArchived = false;
+  let totalCount = 0;
+
+  db.transaction(() => {
+    db.prepare(`
+      UPDATE thought_checklist_items
+      SET content = ?, is_done = ?, assignee_id = ?, done_by = ?, done_at = ?, updated_at = CURRENT_TIMESTAMP
+      WHERE id = ?
+    `).run(nextContent, nextDone ? 1 : 0, nextAssigneeId, doneBy, doneAt, itemId);
+
+    if (doneChanged && normalizeThoughtType(thought.thought_type, 'NOTE') === 'CHECKLIST') {
+      const stats = db
+        .prepare(`
+          SELECT COUNT(*) as total_cnt, SUM(CASE WHEN is_done = 1 THEN 1 ELSE 0 END) as done_cnt
+          FROM thought_checklist_items
+          WHERE thought_id = ?
+        `)
+        .get(thoughtId) as { total_cnt: number; done_cnt: number | null };
+      totalCount = Number(stats?.total_cnt || 0);
+      const doneCount = Number(stats?.done_cnt || 0);
+
+      if (nextDone && totalCount > 0 && doneCount === totalCount && thought.status !== 'ARCHIVED') {
+        db.prepare(`
+          UPDATE shared_thoughts
+          SET status = 'ARCHIVED', is_completed = 1, updated_by = ?, updated_at = CURRENT_TIMESTAMP
+          WHERE id = ?
+        `).run(userId, thoughtId);
+        autoArchived = true;
+      } else if (!nextDone && thought.status === 'ARCHIVED') {
+        db.prepare(`
+          UPDATE shared_thoughts
+          SET status = 'NEW', is_completed = 0, updated_by = ?, updated_at = CURRENT_TIMESTAMP
+          WHERE id = ?
+        `).run(userId, thoughtId);
+      } else {
+        db.prepare('UPDATE shared_thoughts SET updated_by = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?').run(
+          userId,
+          thoughtId
+        );
+      }
+    } else {
+      db.prepare('UPDATE shared_thoughts SET updated_by = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?').run(
+        userId,
+        thoughtId
+      );
+    }
+  })();
+
+  const space = getSpaceById(spaceId);
+  const spaceName = space?.name || '공유 메모장';
+  const label = getThoughtLabelLocalized(thought);
+  const itemSnippet = nextContent.length > 36 ? `${nextContent.slice(0, 35)}…` : nextContent;
+  const notifiedUsers: number[] = [];
+
+  if (autoArchived) {
+    const summaryKo = `${actorName}님이 '${label.ko}' 체크리스트(${totalCount}/${totalCount})를 모두 완료해 보관함으로 이동했습니다.`;
+    recordActivity(spaceId, userId, 'THOUGHT_CHECKLIST_COMPLETED', 'THOUGHT', thoughtId, summaryKo, {
+      actorName,
+      title: label.ko,
+      totalCount,
+    });
+    const sent = notifyThoughtSubscribers(spaceId, thoughtId, 'ALL_DONE', userId, {
+      titleKo: `🎉 [체크리스트 전체 완료] ${spaceName}`,
+      bodyKo: summaryKo,
+      titleJa: `🎉 [チェックリスト完了] ${spaceName}`,
+      bodyJa: `${actorName}さんが「${label.ja}」(${totalCount}/${totalCount})をすべて完了し、アーカイブへ移動しました。`,
+      titleEn: `🎉 [Checklist Completed] ${spaceName}`,
+      bodyEn: `${actorName} completed all items (${totalCount}/${totalCount}) in '${label.en}' and archived it.`,
+      url: `/?tab=thoughts&space=${spaceId}&thought=${thoughtId}`,
+      tag: `space-thought-all-done-${thoughtId}`,
+    });
+    notifiedUsers.push(...sent);
+  } else {
+    broadcastSpaceUpdate(spaceId, 'THOUGHT_CHECKLIST_UPDATED', { thoughtId, itemId, actorId: userId });
+  }
+
+  if (assigneeChanged && nextAssigneeId) {
+    const assigneeRow = db.prepare('SELECT name FROM users WHERE id = ?').get(nextAssigneeId) as { name?: string } | undefined;
+    const assigneeName = assigneeRow?.name || '';
+    const sent = notifyThoughtSubscribers(
+      spaceId,
+      thoughtId,
+      'ASSIGNED',
+      userId,
+      {
+        titleKo: `👤 [담당자 배정] ${spaceName}`,
+        bodyKo: `${actorName}님이 '${label.ko}'의 "${itemSnippet}" 담당자로 ${assigneeName}님을 지정했습니다.`,
+        titleJa: `👤 [担当者割当] ${spaceName}`,
+        bodyJa: `${actorName}さんが「${label.ja}」の「${itemSnippet}」担当者に${assigneeName}さんを指定しました。`,
+        titleEn: `👤 [Assigned] ${spaceName}`,
+        bodyEn: `${actorName} assigned ${assigneeName} to "${itemSnippet}" in '${label.en}'.`,
+        url: `/?tab=thoughts&space=${spaceId}&thought=${thoughtId}`,
+        tag: `space-thought-assign-${thoughtId}-${itemId}`,
+      },
+      notifiedUsers
+    );
+    notifiedUsers.push(...sent);
+  }
+
+  if (doneChanged && !autoArchived) {
+    notifyThoughtSubscribers(
+      spaceId,
+      thoughtId,
+      'STATE_CHANGE',
+      userId,
+      {
+        titleKo: `✅ ${spaceName}`,
+        bodyKo: nextDone
+          ? `${actorName}님이 '${label.ko}'의 "${itemSnippet}" 항목을 완료 체크했습니다.`
+          : `${actorName}님이 '${label.ko}'의 "${itemSnippet}" 완료 체크를 해제했습니다.`,
+        titleJa: `✅ ${spaceName}`,
+        bodyJa: nextDone
+          ? `${actorName}さんが「${label.ja}」の「${itemSnippet}」を完了チェックしました。`
+          : `${actorName}さんが「${label.ja}」の「${itemSnippet}」の完了チェックを解除しました。`,
+        titleEn: `✅ ${spaceName}`,
+        bodyEn: nextDone
+          ? `${actorName} checked off "${itemSnippet}" in '${label.en}'.`
+          : `${actorName} unchecked "${itemSnippet}" in '${label.en}'.`,
+        url: `/?tab=thoughts&space=${spaceId}&thought=${thoughtId}`,
+        tag: `space-thought-ci-toggle-${thoughtId}-${itemId}`,
+      },
+      notifiedUsers
+    );
+  }
+
+  const updated = db
+    .prepare(`
+      SELECT t.*, au.name as author_name, uu.name as updated_by_name
+      FROM shared_thoughts t
+      INNER JOIN users au ON au.id = t.author_id
+      LEFT JOIN users uu ON uu.id = t.updated_by
+      WHERE t.id = ?
+    `)
+    .get(thoughtId);
+
+  const hydrated = hydrateThoughtRows([updated], userId)[0];
+  const updatedItem = hydrated.checklist_items.find((ci: any) => ci.id === itemId) || null;
+  res.json({ thought: hydrated, item: updatedItem, auto_archived: autoArchived });
+});
+
+// Checklist item: Delete
+router.delete('/:spaceId/thoughts/:thoughtId/checklist/:itemId', (req: Request, res: Response) => {
+  const userId = req.user!.id;
+  const spaceId = Number(req.params.spaceId);
+  const thoughtId = Number(req.params.thoughtId);
+  const itemId = Number(req.params.itemId);
+  if (!getMembership(spaceId, userId)) {
+    res.status(403).json({ error: '접근 권한이 없습니다.' });
+    return;
+  }
+
+  const existingItem = db
+    .prepare('SELECT id FROM thought_checklist_items WHERE id = ? AND thought_id = ?')
+    .get(itemId, thoughtId);
+  if (!existingItem) {
+    res.status(404).json({ error: '체크리스트 항목을 찾을 수 없습니다.' });
+    return;
+  }
+
+  db.prepare('DELETE FROM thought_checklist_items WHERE id = ?').run(itemId);
+  db.prepare('UPDATE shared_thoughts SET updated_by = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?').run(
+    userId,
+    thoughtId
+  );
+  broadcastSpaceUpdate(spaceId, 'THOUGHT_CHECKLIST_UPDATED', { thoughtId, itemId, actorId: userId });
+
+  const updated = db
+    .prepare(`
+      SELECT t.*, au.name as author_name, uu.name as updated_by_name
+      FROM shared_thoughts t
+      INNER JOIN users au ON au.id = t.author_id
+      LEFT JOIN users uu ON uu.id = t.updated_by
+      WHERE t.id = ?
+    `)
+    .get(thoughtId);
+
+  res.json({ thought: hydrateThoughtRows([updated], userId)[0] });
+});
+
+// Per-user x per-thought granular push notification preferences
+router.put('/:spaceId/thoughts/:thoughtId/notification-prefs', (req: Request, res: Response) => {
+  const userId = req.user!.id;
+  const spaceId = Number(req.params.spaceId);
+  const thoughtId = Number(req.params.thoughtId);
+  if (!getMembership(spaceId, userId)) {
+    res.status(403).json({ error: '접근 권한이 없습니다.' });
+    return;
+  }
+
+  const thought = db
+    .prepare('SELECT id FROM shared_thoughts WHERE id = ? AND space_id = ?')
+    .get(thoughtId, spaceId);
+  if (!thought) {
+    res.status(404).json({ error: '생각을 찾을 수 없습니다.' });
+    return;
+  }
+
+  const notifyAssigned = req.body?.notify_assigned ? 1 : 0;
+  const notifyAllDone = req.body?.notify_all_done ? 1 : 0;
+  const notifyResolved = req.body?.notify_resolved ? 1 : 0;
+  const notifyAllChanges = req.body?.notify_all_changes ? 1 : 0;
+
+  db.prepare(`
+    INSERT INTO thought_notification_prefs (
+      thought_id, user_id, notify_assigned, notify_all_done, notify_resolved, notify_all_changes, updated_at
+    )
+    VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+    ON CONFLICT(thought_id, user_id) DO UPDATE SET
+      notify_assigned = excluded.notify_assigned,
+      notify_all_done = excluded.notify_all_done,
+      notify_resolved = excluded.notify_resolved,
+      notify_all_changes = excluded.notify_all_changes,
+      updated_at = CURRENT_TIMESTAMP
+  `).run(thoughtId, userId, notifyAssigned, notifyAllDone, notifyResolved, notifyAllChanges);
+
+  res.json({
+    notification_prefs: {
+      notify_assigned: Boolean(notifyAssigned),
+      notify_all_done: Boolean(notifyAllDone),
+      notify_resolved: Boolean(notifyResolved),
+      notify_all_changes: Boolean(notifyAllChanges),
+    },
+  });
 });
 
 router.post('/:spaceId/thoughts/:thoughtId/comments', (req: Request, res: Response) => {
@@ -2582,7 +3445,7 @@ router.post('/:spaceId/thoughts/:thoughtId/comments', (req: Request, res: Respon
   }
 
   const thought = db
-    .prepare('SELECT id, title, content, status, author_id FROM shared_thoughts WHERE id = ? AND space_id = ?')
+    .prepare('SELECT id, title, content, status, thought_type, author_id FROM shared_thoughts WHERE id = ? AND space_id = ?')
     .get(thoughtId, spaceId) as any;
   if (!thought) {
     res.status(404).json({ error: '생각을 찾을 수 없습니다.' });
@@ -2610,7 +3473,8 @@ router.post('/:spaceId/thoughts/:thoughtId/comments', (req: Request, res: Respon
   const linkedAttachments =
     attachmentIds.length > 0 ? linkAttachmentsToEntity('THOUGHT_COMMENT', commentId, attachmentIds, userId) : [];
 
-  if (thought.status === 'NEW') {
+  const cmtThoughtType = normalizeThoughtType(thought.thought_type, 'IDEA');
+  if (thought.status === 'NEW' && (cmtThoughtType === 'IDEA' || cmtThoughtType === 'SCHEDULE')) {
     db.prepare(`UPDATE shared_thoughts SET status = 'DISCUSSING', updated_at = CURRENT_TIMESTAMP WHERE id = ?`).run(
       thoughtId
     );
@@ -3237,13 +4101,14 @@ router.post('/from-mindmap/thought', (req: Request, res: Response) => {
     return;
   }
 
+  const incomingType = normalizeThoughtType(req.body?.thought_type, sourceType === 'IDEA' ? 'IDEA' : 'NOTE');
   const thoughtId = db.transaction(() => {
     const tRes = db
       .prepare(`
-        INSERT INTO shared_thoughts (space_id, title, content, tags_json, status, author_id, updated_by)
-        VALUES (?, ?, ?, ?, 'NEW', ?, ?)
+        INSERT INTO shared_thoughts (space_id, thought_type, title, content, tags_json, status, author_id, updated_by)
+        VALUES (?, ?, ?, ?, ?, 'NEW', ?, ?)
       `)
-      .run(spaceId, title, content, JSON.stringify(tags), userId, userId);
+      .run(spaceId, incomingType, title, content, JSON.stringify(tags), userId, userId);
     const tid = Number(tRes.lastInsertRowid);
     createCrossLink(sourceType, sourceId, 'THOUGHT', tid, {
       spaceId,
@@ -3284,7 +4149,7 @@ router.post('/from-mindmap/thought', (req: Request, res: Response) => {
     `)
     .get(thoughtId);
 
-  res.status(201).json({ thought: hydrateThoughtRows([created])[0] });
+  res.status(201).json({ thought: hydrateThoughtRows([created], userId)[0] });
 });
 
 // 6C. Mindmap (Project / Idea / Entry) -> Shared Calendar Event
