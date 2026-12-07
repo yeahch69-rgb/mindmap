@@ -2197,6 +2197,7 @@ export const ProjectJournal: React.FC<ProjectJournalProps> = ({
         <DraggableFab
           label={L('새 프로젝트', '新規プロジェクト', 'New Project')}
           onClick={handleOpenCreateModal}
+          dataTour="mindmap-new-project-fab"
         />
       )}
 
@@ -2254,6 +2255,7 @@ export const ProjectJournal: React.FC<ProjectJournalProps> = ({
             <Button
               variant="primary"
               size="sm"
+              data-tour="mindmap-new-project"
               onClick={handleOpenCreateModal}
               className="flex items-center gap-1.5 whitespace-nowrap"
             >
@@ -2292,7 +2294,7 @@ export const ProjectJournal: React.FC<ProjectJournalProps> = ({
       </div>
 
       {/* 3-Second Quick Capture Inbox Bar */}
-      <div className="!mt-0 sm:!mt-3 space-y-2.5">
+      <div data-tour="mindmap-quick-inbox" className="!mt-0 sm:!mt-3 space-y-2.5">
         <form onSubmit={handleAddInbox} className="flex items-center gap-2">
           <div className="relative flex-1 min-w-0">
             <Inbox className="w-4 h-4 text-forest-700 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -2414,7 +2416,7 @@ export const ProjectJournal: React.FC<ProjectJournalProps> = ({
         </div>
       )}
       {/* 4-Card Forget-Prevention Dashboard */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-3">
+      <div data-tour="mindmap-turn-dashboard" className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-3">
         <button
           type="button"
           onClick={() => setTurnFilter(prev => prev === 'MY_TURN' ? 'ALL' : 'MY_TURN')}
@@ -2534,7 +2536,10 @@ export const ProjectJournal: React.FC<ProjectJournalProps> = ({
         </div>
 
         {/* View Mode Switcher */}
-        <div className="w-full sm:w-auto bg-ivory-100 p-0.5 rounded-lg border border-ivory-300 grid grid-cols-3 sm:flex items-center font-bold shrink-0">
+        <div
+          data-tour="mindmap-view-switcher"
+          className="w-full sm:w-auto bg-ivory-100 p-0.5 rounded-lg border border-ivory-300 grid grid-cols-3 sm:flex items-center font-bold shrink-0"
+        >
           <button
             type="button"
             onClick={() => setViewMode('BOARD')}
@@ -3198,7 +3203,7 @@ export const ProjectJournal: React.FC<ProjectJournalProps> = ({
                         ? L(`⏳ 상대 턴(${activeTurnName})`, `⏳ 相手(${activeTurnName})`, `⏳ Theirs (${activeTurnName})`)
                         : L('⏳ 상대 턴', '⏳ 相手', '⏳ Theirs');
                       return (
-                        <div className="space-y-1.5">
+                        <div data-tour="mindmap-detail-turn-switcher" className="space-y-1.5">
                           <span className="text-[11px] font-bold text-charcoal-500 block">
                             {L('현재 턴 상태 (원클릭 전환)', '現在のターン (ワンタップ切替)', 'Current Turn (1-tap)')}
                           </span>
@@ -3623,7 +3628,10 @@ export const ProjectJournal: React.FC<ProjectJournalProps> = ({
                     )}
 
                     {/* Detail Subtabs: Timeline (incl. Ideas) vs Tree Mind Map vs Free Mind Map */}
-                    <div className="grid grid-cols-3 gap-1 bg-ivory-100 p-1 rounded-xl border border-ivory-300 text-xs font-bold">
+                    <div
+                      data-tour="mindmap-detail-subtabs"
+                      className="grid grid-cols-3 gap-1 bg-ivory-100 p-1 rounded-xl border border-ivory-300 text-xs font-bold"
+                    >
                       <button
                         type="button"
                         onClick={() => setDetailSubTab('TIMELINE')}

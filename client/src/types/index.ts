@@ -8,4 +8,5 @@ export interface AuthUser {
   fontSize?: string;
   mobileFontSize?: string;
   pushEnabled?: boolean;
+  completedTours?: string[];
 }

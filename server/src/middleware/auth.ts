@@ -4,6 +4,25 @@ import { db } from '../db/database.js';
 
 export const JWT_SECRET = process.env.JWT_SECRET || 'standalone-project-journal-dev-secret-key';
 
+export const VALID_TOUR_KEYS = new Set(['mindmap', 'calendar', 'thoughts', 'common']);
+
+export function parseCompletedTours(raw: unknown): string[] {
+  if (!raw) return [];
+  try {
+    const arr = Array.isArray(raw) ? raw : JSON.parse(String(raw));
+    if (!Array.isArray(arr)) return [];
+    const seen = new Set<string>();
+    for (const item of arr) {
+      if (typeof item === 'string' && VALID_TOUR_KEYS.has(item)) {
+        seen.add(item);
+      }
+    }
+    return Array.from(seen);
+  } catch {
+    return [];
+  }
+}
+
 export interface AuthUserPayload {
   id: number;
   email: string;
@@ -12,6 +31,7 @@ export interface AuthUserPayload {
   fontSize?: string;
   mobileFontSize?: string;
   pushEnabled?: boolean;
+  completedTours?: string[];
 }
 
 declare global {
@@ -40,7 +60,7 @@ export function authenticateToken(req: Request, res: Response, next: NextFunctio
   try {
     const decoded = jwt.verify(token, JWT_SECRET) as any;
     const row = db
-      .prepare('SELECT id, email, name, role, font_size, mobile_font_size, push_enabled FROM users WHERE id = ?')
+      .prepare('SELECT id, email, name, role, font_size, mobile_font_size, push_enabled, completed_tours FROM users WHERE id = ?')
       .get(Number(decoded.id)) as any;
 
     if (!row) {
@@ -56,6 +76,7 @@ export function authenticateToken(req: Request, res: Response, next: NextFunctio
       fontSize: String(row.font_size || '100'),
       mobileFontSize: String(row.mobile_font_size || '100'),
       pushEnabled: Boolean(row.push_enabled ?? 1),
+      completedTours: parseCompletedTours(row.completed_tours),
     };
     next();
   } catch {

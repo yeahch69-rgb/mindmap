@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Bell, BookMarked, Download, LogOut, Shield, SlidersHorizontal } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Bell, BookMarked, BookOpen, Download, LogOut, Shield, SlidersHorizontal } from 'lucide-react';
 import { api, getStoredToken } from './api/client';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { LanguageProvider, useLanguage } from './context/LanguageContext';
@@ -9,6 +9,9 @@ import {
   BeforeInstallPromptEvent,
   ProfileModal,
 } from './components/common/ProfileModal';
+import { HelpManualModal } from './components/common/HelpManualModal';
+import { SpotlightTourOverlay } from './components/common/SpotlightTourOverlay';
+import { HelpTabKey } from './data/helpManual';
 import { DesktopSidebar, MobileBottomNav } from './components/layout/AppNavigation';
 import { SpaceSettingsModal } from './components/spaces/SpaceSettingsModal';
 import { ActivityFeedModal } from './components/spaces/ActivityFeedModal';
@@ -23,7 +26,7 @@ const LAST_INDIVIDUAL_SPACE_KEY = 'pj_last_individual_space_id';
 const SIDEBAR_COLLAPSED_KEY = 'pj_sidebar_collapsed';
 
 const AppShell: React.FC = () => {
-  const { user, isLoading, logout } = useAuth();
+  const { user, isLoading, isSessionSynced, logout, updatePreferences } = useAuth();
   const { L, language, setLanguage } = useLanguage();
 
   const [pendingInviteToken, setPendingInviteToken] = useState<string | null>(() => {
@@ -129,8 +132,11 @@ const AppShell: React.FC = () => {
   // SSE realtime tick
   const [realtimeTick, setRealtimeTick] = useState(0);
 
-  // Modals
+  // Modals & Help/Tour
   const [isProfileOpen, setIsProfileOpen] = useState(false);
+  const [isHelpOpen, setIsHelpOpen] = useState(false);
+  const [activeTourKey, setActiveTourKey] = useState<HelpTabKey | null>(null);
+  const dismissedToursRef = useRef<Set<string>>(new Set());
   const [isAdminUsersOpen, setIsAdminUsersOpen] = useState(false);
   const [adminModalTab, setAdminModalTab] = useState<AdminModalTab>('users');
   const [spaceModalMode, setSpaceModalMode] = useState<'create' | 'edit' | null>(null);
@@ -519,6 +525,75 @@ const AppShell: React.FC = () => {
     return spaces.find((s) => s.id === spaceModalTarget.id) || spaceModalTarget;
   }, [spaces, spaceModalTarget]);
 
+  // Reset local tour dismissal cache when switching accounts
+  useEffect(() => {
+    dismissedToursRef.current = new Set();
+    setActiveTourKey(null);
+  }, [user?.id]);
+
+  // Auto-launch interactive spotlight tour once per unseen main tab (non-intrusive)
+  useEffect(() => {
+    if (!user || isLoading || !isSessionSynced) return;
+    if (activeTourKey) return;
+
+    const tabKey = activeTab;
+    const completed = user.completedTours || [];
+    if (completed.includes(tabKey) || dismissedToursRef.current.has(tabKey)) return;
+
+    if (
+      pendingInviteToken ||
+      pendingSpaceInviteToken ||
+      isHelpOpen ||
+      isProfileOpen ||
+      isAdminUsersOpen ||
+      Boolean(spaceModalMode) ||
+      activityFeedOpen
+    ) {
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      if (document.querySelector('[data-modal-body="true"]')) return;
+      setActiveTourKey(tabKey);
+    }, 550);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    user,
+    isLoading,
+    isSessionSynced,
+    activeTab,
+    activeTourKey,
+    pendingInviteToken,
+    pendingSpaceInviteToken,
+    isHelpOpen,
+    isProfileOpen,
+    isAdminUsersOpen,
+    spaceModalMode,
+    activityFeedOpen,
+  ]);
+
+  const handleStartTour = useCallback((tourKey: HelpTabKey) => {
+    window.setTimeout(() => {
+      setActiveTourKey(tourKey);
+    }, 80);
+  }, []);
+
+  const handleFinishTour = useCallback(
+    (tourKey: HelpTabKey) => {
+      dismissedToursRef.current.add(tourKey);
+      setActiveTourKey(null);
+      if (!user) return;
+      const completed = user.completedTours || [];
+      if (!completed.includes(tourKey)) {
+        void updatePreferences({ completeTour: tourKey }).catch(() => {
+          // ignore transient network error; local ref still avoids loop in this session
+        });
+      }
+    },
+    [user, updatePreferences]
+  );
+
   const totalUnread = useMemo(() => spaces.reduce((sum, s) => sum + (s.unread_count || 0), 0), [spaces]);
   const totalProposed = useMemo(() => spaces.reduce((sum, s) => sum + (s.proposed_event_count || 0), 0), [spaces]);
 
@@ -558,7 +633,10 @@ const AppShell: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-            <div className="hidden sm:flex items-center bg-ivory-100 border border-ivory-300 rounded-lg p-0.5 text-[11px] font-bold">
+            <div
+              data-tour="common-lang-switcher"
+              className="hidden sm:flex items-center bg-ivory-100 border border-ivory-300 rounded-lg p-0.5 text-[11px] font-bold"
+            >
               {(['ko', 'ja', 'en'] as const).map((lang) => (
                 <button
                   key={lang}
@@ -572,6 +650,17 @@ const AppShell: React.FC = () => {
                 </button>
               ))}
             </div>
+
+            <button
+              type="button"
+              data-tour="common-help-btn"
+              onClick={() => setIsHelpOpen(true)}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-forest-50 hover:bg-forest-100 text-forest-800 border border-forest-200 text-xs font-bold transition shadow-2xs cursor-pointer"
+              title={L('사용 설명서 · 스포트라이트 투어', '使い方ガイド・ツアー', 'User Guide & Spotlight Tour')}
+            >
+              <BookOpen className="w-3.5 h-3.5 shrink-0" />
+              <span>{L('사용법', '使い方', 'Guide')}</span>
+            </button>
 
             {deferredInstallPrompt && (
               <button
@@ -615,6 +704,7 @@ const AppShell: React.FC = () => {
 
             <button
               type="button"
+              data-tour="common-profile-btn"
               onClick={() => setIsProfileOpen(true)}
               className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-forest-50 hover:bg-forest-100 text-forest-900 border border-forest-200 text-xs font-bold max-w-[150px] transition"
               title={L('프로필 · 글자 크기 · 푸시 설정', 'プロフィール・文字サイズ・通知設定', 'Profile & Preferences')}
@@ -812,6 +902,19 @@ const AppShell: React.FC = () => {
         onJumpToEvent={(eventId, startDate, spaceId) => handleJumpToCalendarEvent(eventId, startDate, spaceId)}
         onJumpToThought={(thoughtId, spaceId) => handleJumpToThought(thoughtId, spaceId)}
         onMarkedRead={() => void loadSpaces()}
+      />
+
+      <HelpManualModal
+        isOpen={isHelpOpen}
+        onClose={() => setIsHelpOpen(false)}
+        currentTab={activeTab}
+        onStartTour={handleStartTour}
+      />
+
+      <SpotlightTourOverlay
+        isOpen={Boolean(activeTourKey)}
+        tourKey={activeTourKey}
+        onFinish={handleFinishTour}
       />
     </div>
   );

@@ -1675,7 +1675,10 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
       )}
 
       {/* Top Toolbar */}
-      <div className="bg-white rounded-2xl border border-ivory-300 px-3 sm:px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 shadow-2xs">
+      <div
+        data-tour="calendar-space-month-bar"
+        className="bg-white rounded-2xl border border-ivory-300 px-3 sm:px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 shadow-2xs"
+      >
         {/* Left: Space Switcher (especially handy on mobile/tablet!) + Month controls */}
         <div className="flex flex-wrap items-center gap-2 min-w-0">
           <div className="flex items-center gap-1.5">
@@ -1788,7 +1791,7 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
             </button>
           )}
 
-          <Button size="sm" onClick={() => openNewEventForDate(selectedDate)}>
+          <Button size="sm" data-tour="calendar-add-event-btn" onClick={() => openNewEventForDate(selectedDate)}>
             <Plus className="w-4 h-4 sm:mr-1" />
             <span className="hidden sm:inline">{L('일정 추가', '予定追加', 'Add Event')}</span>
           </Button>
@@ -1873,7 +1876,10 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
       {/* Main Split: Calendar Grid (max 1100px) + Selected Day Agenda (absorbs all extra width on wide monitors / collapsed sidebar) */}
       <div className="grid grid-cols-1 xl:grid-cols-[min(1100px,calc(100%_-_436px))_minmax(420px,1fr)] gap-4 items-start">
         {/* Monthly Calendar Grid Card */}
-        <div className="bg-white rounded-2xl border border-ivory-300 overflow-hidden shadow-2xs select-none">
+        <div
+          data-tour="calendar-month-grid"
+          className="bg-white rounded-2xl border border-ivory-300 overflow-hidden shadow-2xs select-none"
+        >
           {/* Swipeable 3-Pane Viewport (Weekday Header + Week Rows) */}
           <div
             ref={swipeViewportRef}
@@ -1994,7 +2000,10 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
         </div>
 
         {/* Selected Day Agenda Sidebar (Desktop >= 1280px; Mobile/Tablet uses Slide-Up Bottom Sheet) */}
-        <div className="hidden xl:block xl:sticky xl:top-16 bg-white rounded-2xl border border-ivory-300 overflow-hidden shadow-2xs">
+        <div
+          data-tour="calendar-day-agenda"
+          className="hidden xl:block xl:sticky xl:top-16 bg-white rounded-2xl border border-ivory-300 overflow-hidden shadow-2xs"
+        >
           <div className="px-4 py-3 bg-ivory-50 border-b border-ivory-200 flex items-center justify-between gap-2">
             <div>
               <div className="flex items-center gap-1.5 flex-wrap">

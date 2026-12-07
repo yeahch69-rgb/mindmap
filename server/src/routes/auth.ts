@@ -2,7 +2,7 @@ import { Router, Request, Response } from 'express';
 import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
 import { db, seedDemoDataForUser } from '../db/database.js';
-import { authenticateToken, signAuthToken } from '../middleware/auth.js';
+import { authenticateToken, parseCompletedTours, signAuthToken, VALID_TOUR_KEYS } from '../middleware/auth.js';
 
 const router = Router();
 
@@ -86,6 +86,7 @@ function formatUser(row: any) {
     fontSize: String(row.font_size || '100'),
     mobileFontSize: String(row.mobile_font_size || '100'),
     pushEnabled: Boolean(row.push_enabled ?? 1),
+    completedTours: parseCompletedTours(row.completed_tours),
   };
 }
 
@@ -133,7 +134,7 @@ router.post('/register', (req: Request, res: Response) => {
       .run(cleanEmail, hash, cleanName, assignedRole);
 
     const userRow = db
-      .prepare('SELECT id, email, name, role, font_size, mobile_font_size, push_enabled FROM users WHERE id = ?')
+      .prepare('SELECT id, email, name, role, font_size, mobile_font_size, push_enabled, completed_tours FROM users WHERE id = ?')
       .get(Number(info.lastInsertRowid));
     const userPayload = formatUser(userRow);
     const token = signAuthToken(userPayload);
@@ -156,19 +157,19 @@ router.post('/login', (req: Request, res: Response) => {
 
   try {
     let userRow = db
-      .prepare('SELECT id, email, name, role, password_hash, font_size, mobile_font_size, push_enabled FROM users WHERE email = ?')
+      .prepare('SELECT id, email, name, role, password_hash, font_size, mobile_font_size, push_enabled, completed_tours FROM users WHERE email = ?')
       .get(cleanEmail) as any;
 
     if (!userRow && cleanEmail === 'admin') {
       const envAdminEmail = process.env.ADMIN_EMAIL?.trim().toLowerCase();
       if (envAdminEmail) {
         userRow = db
-          .prepare('SELECT id, email, name, role, password_hash, font_size, mobile_font_size, push_enabled FROM users WHERE email = ?')
+          .prepare('SELECT id, email, name, role, password_hash, font_size, mobile_font_size, push_enabled, completed_tours FROM users WHERE email = ?')
           .get(envAdminEmail) as any;
       }
       if (!userRow) {
         userRow = db
-          .prepare("SELECT id, email, name, role, password_hash, font_size, mobile_font_size, push_enabled FROM users WHERE role = 'ADMIN' ORDER BY id ASC LIMIT 1")
+          .prepare("SELECT id, email, name, role, password_hash, font_size, mobile_font_size, push_enabled, completed_tours FROM users WHERE role = 'ADMIN' ORDER BY id ASC LIMIT 1")
           .get() as any;
       }
     }
@@ -200,7 +201,7 @@ router.post('/demo', (_req: Request, res: Response) => {
     seedDemoDataForUser(userId);
 
     const userRow = db
-      .prepare('SELECT id, email, name, role, font_size, mobile_font_size, push_enabled FROM users WHERE id = ?')
+      .prepare('SELECT id, email, name, role, font_size, mobile_font_size, push_enabled, completed_tours FROM users WHERE id = ?')
       .get(userId);
     const userPayload = formatUser(userRow);
     const token = signAuthToken(userPayload);
@@ -217,11 +218,11 @@ router.get('/me', authenticateToken, (req: Request, res: Response) => {
 
 router.patch('/preferences', authenticateToken, (req: Request, res: Response) => {
   const userId = Number(req.user!.id);
-  const { name, fontSize, mobileFontSize, pushEnabled, language } = req.body || {};
+  const { name, fontSize, mobileFontSize, pushEnabled, language, completedTours, completeTour } = req.body || {};
 
   try {
     const current = db
-      .prepare('SELECT id, email, name, role, font_size, mobile_font_size, push_enabled, language FROM users WHERE id = ?')
+      .prepare('SELECT id, email, name, role, font_size, mobile_font_size, push_enabled, language, completed_tours FROM users WHERE id = ?')
       .get(userId) as any;
     if (!current) {
       res.status(404).json({ error: '사용자를 찾을 수 없습니다.' });
@@ -237,14 +238,25 @@ router.patch('/preferences', authenticateToken, (req: Request, res: Response) =>
     const nextLanguage =
       language === 'ko' || language === 'ja' || language === 'en' ? language : (current.language || 'ko');
 
+    let nextCompletedToursArr = parseCompletedTours(current.completed_tours);
+    if (Array.isArray(completedTours)) {
+      nextCompletedToursArr = parseCompletedTours(completedTours);
+    }
+    if (typeof completeTour === 'string' && VALID_TOUR_KEYS.has(completeTour)) {
+      if (!nextCompletedToursArr.includes(completeTour)) {
+        nextCompletedToursArr = [...nextCompletedToursArr, completeTour];
+      }
+    }
+    const nextCompletedToursJson = JSON.stringify(nextCompletedToursArr);
+
     db.prepare(`
       UPDATE users
-      SET name = ?, font_size = ?, mobile_font_size = ?, push_enabled = ?, language = ?
+      SET name = ?, font_size = ?, mobile_font_size = ?, push_enabled = ?, language = ?, completed_tours = ?
       WHERE id = ?
-    `).run(nextName, nextFontSize, nextMobileFontSize, nextPushEnabled, nextLanguage, userId);
+    `).run(nextName, nextFontSize, nextMobileFontSize, nextPushEnabled, nextLanguage, nextCompletedToursJson, userId);
 
     const updated = db
-      .prepare('SELECT id, email, name, role, font_size, mobile_font_size, push_enabled FROM users WHERE id = ?')
+      .prepare('SELECT id, email, name, role, font_size, mobile_font_size, push_enabled, completed_tours FROM users WHERE id = ?')
       .get(userId);
 
     res.json({ user: formatUser(updated) });

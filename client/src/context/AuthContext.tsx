@@ -99,11 +99,14 @@ export interface UpdatePreferencesPayload {
   fontSize?: string;
   mobileFontSize?: string;
   pushEnabled?: boolean;
+  completeTour?: string;
+  completedTours?: string[];
 }
 
 interface AuthContextValue {
   user: AuthUser | null;
   isLoading: boolean;
+  isSessionSynced: boolean;
   login: (email: string, password: string) => Promise<void>;
   register: (email: string, password: string, name: string) => Promise<void>;
   loginDemo: () => Promise<void>;
@@ -118,6 +121,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     getStoredToken() ? getCachedUser() : null
   );
   const [isLoading, setIsLoading] = useState<boolean>(() => !(getStoredToken() && getCachedUser()));
+  const [isSessionSynced, setIsSessionSynced] = useState<boolean>(() => !getStoredToken());
 
   const checkSession = useCallback(async () => {
     const token = getStoredToken();
@@ -147,6 +151,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     } finally {
       setIsLoading(false);
+      setIsSessionSynced(true);
     }
   }, []);
 
@@ -178,6 +183,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setStoredToken(res.token);
     setCachedUser(res.user);
     setUser(res.user);
+    setIsSessionSynced(true);
     syncAndApplyUserFontScale(res.user);
     if (res.user.pushEnabled !== false) {
       void ensurePushSubscriptionSynced(false);
@@ -189,6 +195,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setStoredToken(res.token);
     setCachedUser(res.user);
     setUser(res.user);
+    setIsSessionSynced(true);
     syncAndApplyUserFontScale(res.user);
     if (res.user.pushEnabled !== false) {
       void ensurePushSubscriptionSynced(false);
@@ -200,6 +207,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setStoredToken(res.token);
     setCachedUser(res.user);
     setUser(res.user);
+    setIsSessionSynced(true);
     syncAndApplyUserFontScale(res.user);
     if (res.user.pushEnabled !== false) {
       void ensurePushSubscriptionSynced(false);
@@ -216,12 +224,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const res = await api.patch<{ user: AuthUser }>('/auth/preferences', payload);
     setCachedUser(res.user);
     setUser(res.user);
+    setIsSessionSynced(true);
     syncAndApplyUserFontScale(res.user);
     return res.user;
   };
 
   return (
-    <AuthContext.Provider value={{ user, isLoading, login, register, loginDemo, logout, updatePreferences }}>
+    <AuthContext.Provider value={{ user, isLoading, isSessionSynced, login, register, loginDemo, logout, updatePreferences }}>
       {children}
     </AuthContext.Provider>
   );

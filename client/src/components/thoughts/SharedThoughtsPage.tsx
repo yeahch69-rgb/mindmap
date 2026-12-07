@@ -678,7 +678,10 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
       )}
 
       {/* Top Space Header Bar (Mindmap) */}
-      <div className="bg-white rounded-2xl border border-ivory-300 px-3 sm:px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 shadow-2xs">
+      <div
+        data-tour="thoughts-space-bar"
+        className="bg-white rounded-2xl border border-ivory-300 px-3 sm:px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 shadow-2xs"
+      >
         <div className="flex items-center gap-2 min-w-0">
           {isAllSpaces ? (
             <span className="w-3 h-3 rounded-full shrink-0 bg-gradient-to-tr from-forest-700 via-sky-600 to-rose-500" />
@@ -763,6 +766,7 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
 
       {/* 1-Second Quick Drop Composer */}
       <form
+        data-tour="thoughts-composer"
         onSubmit={handleQuickPost}
         className={`bg-white rounded-2xl border-2 shadow-xs p-3.5 space-y-2.5 transition ${
           quickImportant
@@ -772,7 +776,7 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
       >
         {/* Top Row: Type Selector + Optional Space Selector */}
         <div className="flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b border-ivory-200">
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div data-tour="thoughts-type-selector" className="flex flex-wrap items-center gap-1.5">
             {(
               [
                 { id: 'NOTE', label: L('📝 메모·자료', '📝 メモ・資料', '📝 Note') },
@@ -984,7 +988,7 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
       </form>
 
       {/* Main 1-Line Filter Bar & Search */}
-      <div className="space-y-2">
+      <div data-tour="thoughts-filter-bar" className="space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1.5">
             {(
@@ -1155,7 +1159,10 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
           {L('공유 메모를 불러오는 중...', '読み込み中...', 'Loading shared memos...')}
         </div>
       ) : filteredThoughts.length === 0 ? (
-        <div className="bg-white rounded-2xl border border-dashed border-ivory-300 py-14 px-6 text-center space-y-2">
+        <div
+          data-tour="thoughts-empty-state"
+          className="bg-white rounded-2xl border border-dashed border-ivory-300 py-14 px-6 text-center space-y-2"
+        >
           {mainFilter === 'IMPORTANT' ? (
             <AlertCircle className="w-8 h-8 text-rose-500 mx-auto" />
           ) : mainFilter === 'ARCHIVED' ? (
@@ -1193,8 +1200,11 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
           </p>
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 gap-3.5">
-          {filteredThoughts.map((t) => {
+        <div
+          data-tour="thoughts-card-grid"
+          className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 gap-3.5"
+        >
+          {filteredThoughts.map((t, cardIndex) => {
             const tType: ThoughtType = t.thought_type || 'NOTE';
             const tm = typeMeta(tType);
             const st = statusMeta(t.status);
@@ -1645,7 +1655,10 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
                   )}
 
                   {/* Bridge Actions */}
-                  <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1">
+                  <div
+                    data-tour={cardIndex === 0 ? 'thoughts-bridge-actions' : undefined}
+                    className="flex flex-wrap items-center justify-between gap-1.5 pt-1"
+                  >
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"

@@ -40,6 +40,8 @@ export interface DraggableFabProps {
   disabled?: boolean;
   /** Optional small counter/status badge on the FAB corner */
   badge?: string | number;
+  /** Optional data-tour attribute for interactive spotlight tours */
+  dataTour?: string;
 }
 
 interface SafeBounds {
@@ -120,6 +122,7 @@ export const DraggableFab: React.FC<DraggableFabProps> = ({
   tone = 'primary',
   disabled = false,
   badge,
+  dataTour,
 }) => {
   const { L } = useLanguage();
   const isSpeedDial = Array.isArray(actions) && actions.length > 0;
@@ -408,6 +411,7 @@ export const DraggableFab: React.FC<DraggableFabProps> = ({
       <button
         ref={fabRef}
         type="button"
+        data-tour={dataTour}
         aria-label={isSpeedDial && isOpen ? L('메뉴 닫기', 'メニューを閉じる', 'Close menu') : label}
         aria-expanded={isSpeedDial ? isOpen : undefined}
         aria-haspopup={isSpeedDial ? 'menu' : undefined}

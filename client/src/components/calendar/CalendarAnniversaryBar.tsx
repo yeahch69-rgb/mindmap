@@ -65,7 +65,10 @@ export const CalendarAnniversaryBar: React.FC<CalendarAnniversaryBarProps> = ({
   const topSummary = summaries[0] ?? null;
 
   return (
-    <div className="bg-gradient-to-r from-rose-50/85 via-white to-amber-50/60 rounded-2xl border border-rose-200/90 shadow-2xs overflow-hidden">
+    <div
+      data-tour="calendar-anniversary-bar"
+      className="bg-gradient-to-r from-rose-50/85 via-white to-amber-50/60 rounded-2xl border border-rose-200/90 shadow-2xs overflow-hidden"
+    >
       {/* Header Row (Always Visible — Collapsible Toggle) */}
       <div className="px-3 sm:px-4 py-2 flex items-center justify-between gap-2">
         <button

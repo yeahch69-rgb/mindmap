@@ -99,7 +99,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
       </div>
 
       {/* Main 3 navigation tabs */}
-      <nav className="p-2 space-y-1">
+      <nav data-tour="common-main-nav-desktop" className="p-2 space-y-1">
         {navItems.map((item) => {
           const Icon = item.icon;
           const isActive = activeTab === item.id;
@@ -147,7 +147,10 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
       </nav>
 
       {/* Shared Spaces Section */}
-      <div className="mt-2 pt-3 border-t border-ivory-200 flex-1 min-h-0 flex flex-col overflow-hidden">
+      <div
+        data-tour="common-spaces-sidebar"
+        className="mt-2 pt-3 border-t border-ivory-200 flex-1 min-h-0 flex flex-col overflow-hidden"
+      >
         <div className={`flex items-center ${collapsed ? 'justify-center' : 'justify-between'} px-3 pb-2`}>
           {!collapsed && (
             <span className="text-[11px] font-bold uppercase tracking-wider text-charcoal-400">
@@ -355,6 +358,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
   return (
     <nav
       data-mobile-nav="true"
+      data-tour="common-main-nav-mobile"
       className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur border-t border-ivory-300 shadow-[0_-4px_16px_rgba(0,0,0,0.06)]"
       style={{ paddingBottom: 'env(safe-area-inset-bottom, 0px)' }}
     >
