@@ -68,6 +68,12 @@ export const SpaceSettingsModal: React.FC<SpaceSettingsModalProps> = ({
   const [saving, setSaving] = useState(false);
   const [resolvingReqId, setResolvingReqId] = useState<number | null>(null);
   const [unlinkingProjId, setUnlinkingProjId] = useState<number | null>(null);
+  const [linkableProjects, setLinkableProjects] = useState<
+    Array<{ id: number; title: string; color: string; mode: string }>
+  >([]);
+  const [loadingLinkableProjects, setLoadingLinkableProjects] = useState(false);
+  const [selectedLinkProjectId, setSelectedLinkProjectId] = useState<string>('');
+  const [linkingProject, setLinkingProject] = useState(false);
 
   const managedLinkedProjects = useMemo(() => {
     if (!space) return [];
@@ -84,6 +90,23 @@ export const SpaceSettingsModal: React.FC<SpaceSettingsModalProps> = ({
   const isOwner = space?.my_role === 'OWNER';
   const pendingRequests = space?.pending_join_requests || [];
 
+  const fetchLinkableProjects = async (spaceId: number) => {
+    setLoadingLinkableProjects(true);
+    try {
+      const res = await api.get<{
+        projects: Array<{ id: number; title: string; color: string; mode: string }>;
+      }>(`/spaces/${spaceId}/linkable-projects`);
+      const list = res.projects || [];
+      setLinkableProjects(list);
+      setSelectedLinkProjectId(list.length > 0 ? String(list[0].id) : '');
+    } catch {
+      setLinkableProjects([]);
+      setSelectedLinkProjectId('');
+    } finally {
+      setLoadingLinkableProjects(false);
+    }
+  };
+
   useEffect(() => {
     if (!isOpen) return;
     setErrorMsg('');
@@ -97,6 +120,7 @@ export const SpaceSettingsModal: React.FC<SpaceSettingsModalProps> = ({
       setLabels(space.labels && space.labels.length > 0 ? space.labels : DEFAULT_LABELS);
       setInviteToken(space.invite_token || '');
       setMemberInviteToken(space.member_invite_token || '');
+      void fetchLinkableProjects(space.id);
     } else {
       setName('');
       setDescription('');
@@ -104,6 +128,8 @@ export const SpaceSettingsModal: React.FC<SpaceSettingsModalProps> = ({
       setLabels(DEFAULT_LABELS);
       setInviteToken('');
       setMemberInviteToken('');
+      setLinkableProjects([]);
+      setSelectedLinkProjectId('');
     }
   }, [isOpen, mode, space?.id]);
 
@@ -224,6 +250,56 @@ export const SpaceSettingsModal: React.FC<SpaceSettingsModalProps> = ({
     }
   };
 
+  const handleLinkProject = async () => {
+    if (!space || !selectedLinkProjectId || linkingProject) return;
+    const projectId = Number(selectedLinkProjectId);
+    if (!Number.isInteger(projectId) || projectId <= 0) return;
+    const targetProj = linkableProjects.find((p) => p.id === projectId);
+    setErrorMsg('');
+    setFeedbackMsg('');
+    try {
+      setLinkingProject(true);
+      const res = await api.post<{
+        ok: boolean;
+        added_to_space_users?: Array<{ id: number; name: string }>;
+        pending_space_approval_requests?: Array<{ id: number }>;
+      }>(`/spaces/${space.id}/linked-projects`, { projectId });
+      const addedCnt = res.added_to_space_users?.length || 0;
+      const pendingCnt = res.pending_space_approval_requests?.length || 0;
+      const titleStr = targetProj?.title || '';
+      const suffixKo = [
+        addedCnt > 0 ? `미가입 프로젝트 멤버 ${addedCnt}명이 스페이스에 함께 합류했습니다.` : '',
+        pendingCnt > 0 ? `스페이스 미가입 멤버 ${pendingCnt}명에 대해 스페이스 방장 승인 요청을 보냈습니다.` : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
+      const suffixJa = [
+        addedCnt > 0 ? `未参加メンバー${addedCnt}名がスペースに合流しました。` : '',
+        pendingCnt > 0 ? `未参加メンバー${pendingCnt}名についてスペースオーナーへ承認リクエストを送信しました。` : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
+      const suffixEn = [
+        addedCnt > 0 ? `${addedCnt} project member(s) joined this space.` : '',
+        pendingCnt > 0 ? `Sent space-owner approval request(s) for ${pendingCnt} non-member(s).` : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
+      setFeedbackMsg(
+        L(
+          `'${titleStr}' 프로젝트를 이 공유 스페이스와 연동했습니다!${suffixKo ? ` ${suffixKo}` : ''}`,
+          `「${titleStr}」をこの共有スペースと連携しました！${suffixJa ? ` ${suffixJa}` : ''}`,
+          `Linked '${titleStr}' to this Shared Space!${suffixEn ? ` ${suffixEn}` : ''}`
+        )
+      );
+      await Promise.all([onSaved(space.id), fetchLinkableProjects(space.id)]);
+    } catch (err: any) {
+      setErrorMsg(err.message || L('프로젝트 연동에 실패했습니다.', 'プロジェクトの連携に失敗しました。', 'Failed to link project.'));
+    } finally {
+      setLinkingProject(false);
+    }
+  };
+
   const handleUnlinkProject = async (projectId: number, projectTitle: string) => {
     if (!space || unlinkingProjId !== null) return;
     const ok = window.confirm(
@@ -246,7 +322,7 @@ export const SpaceSettingsModal: React.FC<SpaceSettingsModalProps> = ({
           `Unlinked '${projectTitle}'.`
         )
       );
-      await onSaved(space.id);
+      await Promise.all([onSaved(space.id), fetchLinkableProjects(space.id)]);
     } catch (err: any) {
       setErrorMsg(err.message || L('연동 해제에 실패했습니다.', '連携解除に失敗しました。', 'Failed to unlink project.'));
     } finally {
@@ -361,7 +437,7 @@ export const SpaceSettingsModal: React.FC<SpaceSettingsModalProps> = ({
       }
     >
       <div className="space-y-5">
-        {mode === 'edit' && managedLinkedProjects.length > 0 && (
+        {mode === 'edit' && (
           <div className="p-3 rounded-xl bg-indigo-50 border border-indigo-200 space-y-2.5 text-xs">
             <div className="flex items-start gap-2">
               <Link2 className="w-4 h-4 text-indigo-700 shrink-0 mt-0.5" />
@@ -382,72 +458,121 @@ export const SpaceSettingsModal: React.FC<SpaceSettingsModalProps> = ({
                 </div>
               </div>
             </div>
-            <div className="divide-y divide-indigo-200/70 rounded-lg border border-indigo-200 bg-white overflow-hidden">
-              {managedLinkedProjects.map((proj) => {
-                const isMember = proj.is_member !== false;
-                const canUnlink = isOwner || Number(proj.created_by) === Number(user?.id);
-                return (
-                  <div key={proj.id} className="px-3 py-2 flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span
-                        className="w-2.5 h-2.5 rounded-full shrink-0"
-                        style={{ backgroundColor: proj.color || '#1B4D3E' }}
-                      />
-                      <div className="min-w-0">
-                        <div className="font-bold text-charcoal-900 flex items-center gap-1.5 flex-wrap">
-                          <span className="truncate">{proj.title}</span>
-                          {!isMember && (
-                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-charcoal-100 text-charcoal-600 text-[10px] font-bold">
-                              <Lock className="w-2.5 h-2.5" />
-                              {L('비공개 · 미참여', '非公開・未参加', 'Private · Not joined')}
-                            </span>
+            {managedLinkedProjects.length > 0 && (
+              <div className="divide-y divide-indigo-200/70 rounded-lg border border-indigo-200 bg-white overflow-hidden">
+                {managedLinkedProjects.map((proj) => {
+                  const isMember = proj.is_member !== false;
+                  const canUnlink = isOwner || Number(proj.created_by) === Number(user?.id);
+                  return (
+                    <div key={proj.id} className="px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span
+                          className="w-2.5 h-2.5 rounded-full shrink-0"
+                          style={{ backgroundColor: proj.color || '#1B4D3E' }}
+                        />
+                        <div className="min-w-0">
+                          <div className="font-bold text-charcoal-900 flex items-center gap-1.5 flex-wrap">
+                            <span className="truncate">{proj.title}</span>
+                            {!isMember && (
+                              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-charcoal-100 text-charcoal-600 text-[10px] font-bold">
+                                <Lock className="w-2.5 h-2.5" />
+                                {L('비공개 · 미참여', '非公開・未参加', 'Private · Not joined')}
+                              </span>
+                            )}
+                          </div>
+                          {proj.owner_name && (
+                            <div className="text-[10px] text-charcoal-500">
+                              {L(`소유자: ${proj.owner_name}`, `オーナー: ${proj.owner_name}`, `Owner: ${proj.owner_name}`)}
+                            </div>
                           )}
                         </div>
-                        {proj.owner_name && (
-                          <div className="text-[10px] text-charcoal-500">
-                            {L(`소유자: ${proj.owner_name}`, `オーナー: ${proj.owner_name}`, `Owner: ${proj.owner_name}`)}
-                          </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {isMember && onJumpToLinkedProject ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onClose();
+                              onJumpToLinkedProject(proj.id);
+                            }}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-indigo-700 hover:bg-indigo-800 text-white text-[11px] font-bold transition"
+                          >
+                            <BookMarked className="w-3 h-3" />
+                            <span>{L('열기', '開く', 'Open')}</span>
+                            <ExternalLink className="w-2.5 h-2.5" />
+                          </button>
+                        ) : !isMember ? (
+                          <span
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-ivory-100 text-charcoal-400 text-[11px] font-bold cursor-not-allowed"
+                            title={L('미참여 프로젝트 본문은 열람할 수 없습니다.', '未参加プロジェクトの本文は閲覧できません。', 'Cannot view content of projects you are not a member of.')}
+                          >
+                            <Lock className="w-3 h-3" />
+                            <span>{L('열람 불가', '閲覧不可', 'No Access')}</span>
+                          </span>
+                        ) : null}
+                        {canUnlink && (
+                          <button
+                            type="button"
+                            disabled={unlinkingProjId === proj.id}
+                            onClick={() => void handleUnlinkProject(proj.id, proj.title)}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[11px] font-bold transition disabled:opacity-50"
+                          >
+                            <Unlink2 className="w-3 h-3" />
+                            <span>{L('연동 해제', '連携解除', 'Unlink')}</span>
+                          </button>
                         )}
                       </div>
                     </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      {isMember && onJumpToLinkedProject ? (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onClose();
-                            onJumpToLinkedProject(proj.id);
-                          }}
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-indigo-700 hover:bg-indigo-800 text-white text-[11px] font-bold transition"
-                        >
-                          <BookMarked className="w-3 h-3" />
-                          <span>{L('열기', '開く', 'Open')}</span>
-                          <ExternalLink className="w-2.5 h-2.5" />
-                        </button>
-                      ) : !isMember ? (
-                        <span
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-ivory-100 text-charcoal-400 text-[11px] font-bold cursor-not-allowed"
-                          title={L('미참여 프로젝트 본문은 열람할 수 없습니다.', '未参加プロジェクトの本文は閲覧できません。', 'Cannot view content of projects you are not a member of.')}
-                        >
-                          <Lock className="w-3 h-3" />
-                          <span>{L('열람 불가', '閲覧不可', 'No Access')}</span>
-                        </span>
-                      ) : null}
-                      {canUnlink && (
-                        <button
-                          type="button"
-                          disabled={unlinkingProjId === proj.id}
-                          onClick={() => void handleUnlinkProject(proj.id, proj.title)}
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[11px] font-bold transition disabled:opacity-50"
-                        >
-                          <Unlink2 className="w-3 h-3" />
-                          <span>{L('연동 해제', '連携解除', 'Unlink')}</span>
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Link an unlinked COLLAB project owned by current space member */}
+            <div className="pt-2 border-t border-indigo-200/80 space-y-1.5">
+              <div className="text-[11px] font-bold text-indigo-900">
+                {L(
+                  '내 미연동 협업 프로젝트 연결',
+                  '自分の未連携協業プロジェクトを連携',
+                  'Link my unlinked collaboration project'
+                )}
+              </div>
+              {loadingLinkableProjects ? (
+                <div className="text-[11px] text-indigo-600">
+                  {L('미연동 프로젝트 불러오는 중...', '未連携プロジェクトを読み込み中...', 'Loading unlinked projects...')}
+                </div>
+              ) : linkableProjects.length > 0 ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    value={selectedLinkProjectId}
+                    onChange={(e) => setSelectedLinkProjectId(e.target.value)}
+                    className="flex-1 min-w-[180px] px-2.5 py-1.5 rounded-lg border border-indigo-300 bg-white text-xs font-bold text-charcoal-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  >
+                    {linkableProjects.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.title}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={linkingProject || !selectedLinkProjectId}
+                    onClick={() => void handleLinkProject()}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-indigo-700 hover:bg-indigo-800 text-white text-xs font-bold transition disabled:opacity-50 shrink-0"
+                  >
+                    <Link2 className="w-3.5 h-3.5" />
+                    <span>{L('연동', '連携する', 'Link')}</span>
+                  </button>
+                </div>
+              ) : (
+                <div className="text-[11px] text-indigo-700/80">
+                  {L(
+                    '연결할 수 있는 내 미연동 협업 프로젝트가 없습니다.',
+                    '連携できる自分の未連携協業プロジェクトはありません。',
+                    'No unlinked collaboration projects owned by you.'
+                  )}
+                </div>
+              )}
             </div>
           </div>
         )}

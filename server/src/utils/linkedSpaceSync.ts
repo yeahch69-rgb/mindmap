@@ -20,6 +20,7 @@ export interface LinkedProjectSummary {
   id: number;
   title: string;
   color: string;
+  emoji: string;
   mode: string;
   created_by: number;
   owner_name: string;
@@ -238,7 +239,7 @@ export function getLinkedProjectsForSpace(
 } {
   const rows = db
     .prepare(`
-      SELECT p.id, p.title, p.color, p.mode, p.created_by,
+      SELECT p.id, p.title, p.color, p.emoji, p.mode, p.created_by,
              COALESCE(u.name, '') as owner_name,
              EXISTS (
                SELECT 1 FROM journal_project_members m
@@ -255,6 +256,7 @@ export function getLinkedProjectsForSpace(
     id: Number(p.id),
     title: p.title,
     color: p.color || '#1B4D3E',
+    emoji: String(p.emoji || '📌').trim() || '📌',
     mode: p.mode,
     created_by: Number(p.created_by),
     owner_name: p.owner_name || '',

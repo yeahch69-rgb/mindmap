@@ -26,6 +26,7 @@ import {
   getLinkedProjectsForSpace,
   getMyPendingJoinRequests,
   getPendingJoinRequestsForSpace,
+  linkExistingSpaceToProject,
   removeUserFromSpaceCascade,
   resolveJoinRequest,
   unlinkSpaceFromProject,
@@ -57,6 +58,11 @@ import {
   SpaceAnniversaryRecord,
 } from '../utils/anniversaryLunar.js';
 import { getSyncedShiftsForSpace } from '../services/nygcShiftSync.js';
+import {
+  buildAutoSyncedProjectEventsForSpaces,
+  getProjectCalendarSyncDetail,
+  sortMergedCalendarEvents,
+} from '../utils/projectCalendarSync.js';
 
 const router = Router();
 
@@ -397,6 +403,66 @@ function syncLinkedThoughtStatus(thoughtId: number) {
   }
 }
 
+function hydrateSubEventRows(rows: any[]) {
+  if (rows.length === 0) return [];
+  const subIds = rows.map((r) => Number(r.id));
+  const attachmentsBySub = getAttachmentsForEntities('EVENT_SUB_EVENT', subIds);
+  return rows.map((r) => {
+    const sid = Number(r.id);
+    return {
+      id: sid,
+      event_id: Number(r.event_id),
+      sub_date: String(r.sub_date || '').slice(0, 10),
+      start_time: r.start_time || null,
+      end_time: r.end_time || null,
+      title: String(r.title || ''),
+      location: String(r.location || ''),
+      memo: String(r.memo || ''),
+      url: String(r.url || ''),
+      is_done: Boolean(r.is_done),
+      done_by: r.done_by ? Number(r.done_by) : null,
+      done_by_name: String(r.done_by_name || ''),
+      done_at: r.done_at || null,
+      sort_order: Number(r.sort_order || 0),
+      reminders: resolveStoredEventReminders(r.reminders_json, null),
+      attachments: attachmentsBySub[sid] || [],
+      created_by: r.created_by ? Number(r.created_by) : null,
+      creator_name: String(r.creator_name || ''),
+      updated_by: r.updated_by ? Number(r.updated_by) : null,
+      created_at: r.created_at,
+      updated_at: r.updated_at,
+    };
+  });
+}
+
+function getHydratedSubEventsForEvents(eventIds: number[]): Map<number, ReturnType<typeof hydrateSubEventRows>> {
+  const result = new Map<number, ReturnType<typeof hydrateSubEventRows>>();
+  if (eventIds.length === 0) return result;
+  const placeholders = eventIds.map(() => '?').join(',');
+  const subRows = db
+    .prepare(`
+      SELECT se.*, u1.name as creator_name, u2.name as done_by_name
+      FROM calendar_sub_events se
+      LEFT JOIN users u1 ON u1.id = se.created_by
+      LEFT JOIN users u2 ON u2.id = se.done_by
+      WHERE se.event_id IN (${placeholders})
+      ORDER BY se.sub_date ASC,
+               CASE WHEN se.start_time IS NULL OR trim(se.start_time) = '' THEN 1 ELSE 0 END ASC,
+               COALESCE(se.start_time, '99:99') ASC,
+               se.sort_order ASC,
+               se.id ASC
+    `)
+    .all(...eventIds) as any[];
+
+  const hydrated = hydrateSubEventRows(subRows);
+  for (const item of hydrated) {
+    const arr = result.get(item.event_id) || [];
+    arr.push(item);
+    result.set(item.event_id, arr);
+  }
+  return result;
+}
+
 function hydrateEventRows(rows: any[]) {
   if (rows.length === 0) return [];
   const ids = rows.map((r) => Number(r.id));
@@ -448,11 +514,14 @@ function hydrateEventRows(rows: any[]) {
   }
 
   const attachmentsByEvent = getAttachmentsForEntities('EVENT', ids);
+  const subEventsByEvent = getHydratedSubEventsForEvents(ids);
 
   return rows.map((r) => {
     const eid = Number(r.id);
     const counts = commentCountMap.get(eid) || { total: 0, chat: 0 };
     const linkedThought = r.linked_thought_id ? thoughtMap.get(Number(r.linked_thought_id)) || null : null;
+    const subEvents = subEventsByEvent.get(eid) || [];
+    const subDoneCount = subEvents.filter((s) => s.is_done).length;
     return {
       id: eid,
       space_id: Number(r.space_id),
@@ -485,6 +554,9 @@ function hydrateEventRows(rows: any[]) {
       comment_count: counts.chat,
       total_log_count: counts.total,
       attachments: attachmentsByEvent[eid] || [],
+      sub_events: subEvents,
+      sub_event_count: subEvents.length,
+      sub_event_done_count: subDoneCount,
       mindmap_links: getHydratedCrossLinks('EVENT', eid, ['PROJECT', 'IDEA', 'ENTRY']),
     };
   });
@@ -985,6 +1057,78 @@ router.delete('/:spaceId', async (req: Request, res: Response) => {
   await cleanupAttachmentsForEntities(spaceAttTargets);
   broadcastSpaceUpdate(spaceId, 'SPACE_DELETED', { actorId: userId });
   res.json({ ok: true });
+});
+
+router.get('/:spaceId/linkable-projects', (req: Request, res: Response) => {
+  const userId = req.user!.id;
+  const spaceId = Number(req.params.spaceId);
+  const membership = getMembership(spaceId, userId);
+  if (!membership) {
+    res.status(403).json({ error: '이 스페이스에 접근 권한이 없습니다.' });
+    return;
+  }
+
+  const rows = db
+    .prepare(`
+      SELECT id, title, color, mode, turn_state, updated_at
+      FROM journal_projects
+      WHERE created_by = ?
+        AND mode = 'COLLAB'
+        AND linked_space_id IS NULL
+      ORDER BY updated_at DESC, id DESC
+    `)
+    .all(userId) as Array<{
+      id: number;
+      title: string;
+      color: string;
+      mode: string;
+      turn_state: string;
+      updated_at: string;
+    }>;
+
+  res.json({
+    projects: rows.map((p) => ({
+      id: Number(p.id),
+      title: String(p.title || ''),
+      color: String(p.color || '#1B4D3E'),
+      mode: String(p.mode || 'COLLAB'),
+      turn_state: String(p.turn_state || ''),
+      updated_at: String(p.updated_at || ''),
+    })),
+  });
+});
+
+router.post('/:spaceId/linked-projects', (req: Request, res: Response) => {
+  const userId = req.user!.id;
+  const spaceId = Number(req.params.spaceId);
+  const projectId = Number(req.body?.projectId ?? req.body?.project_id);
+  const membership = getMembership(spaceId, userId);
+  if (!membership) {
+    res.status(403).json({ error: '이 스페이스에 접근 권한이 없습니다.' });
+    return;
+  }
+
+  if (!Number.isInteger(projectId) || projectId <= 0) {
+    res.status(400).json({ error: '연결할 프로젝트를 선택해 주세요.' });
+    return;
+  }
+
+  try {
+    const linkRes = linkExistingSpaceToProject({
+      projectId,
+      spaceId,
+      actorUserId: userId,
+      actorName: req.user!.name || '멤버',
+    });
+    res.json({
+      ok: true,
+      project_id: projectId,
+      added_to_space_users: linkRes.addedToSpaceUsers,
+      pending_space_approval_requests: linkRes.pendingRequestsCreated,
+    });
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message || '프로젝트 연동에 실패했습니다.' });
+  }
 });
 
 router.delete('/:spaceId/linked-projects/:projectId', (req: Request, res: Response) => {
@@ -1523,8 +1667,11 @@ router.get('/all/events', (req: Request, res: Response) => {
     `)
     .all(...spaceIds) as any[];
 
+  const regularEvents = hydrateEventRows(rows);
+  const projectSyncEvents = buildAutoSyncedProjectEventsForSpaces(spaceIds, userId);
+
   res.json({
-    events: hydrateEventRows(rows),
+    events: sortMergedCalendarEvents([...regularEvents, ...projectSyncEvents]),
     recentEvents: hydrateEventRows(recentRows),
   });
 });
@@ -1558,10 +1705,37 @@ router.get('/:spaceId/events', (req: Request, res: Response) => {
     `)
     .all(spaceId) as any[];
 
+  const regularEvents = hydrateEventRows(rows);
+  const projectSyncEvents = buildAutoSyncedProjectEventsForSpaces([spaceId], userId);
+
   res.json({
-    events: hydrateEventRows(rows),
+    events: sortMergedCalendarEvents([...regularEvents, ...projectSyncEvents]),
     recentEvents: hydrateEventRows(recentRows),
   });
+});
+
+router.get('/:spaceId/project-deadlines/:sourceKind/:targetId', (req: Request, res: Response) => {
+  const userId = req.user!.id;
+  const spaceId = Number(req.params.spaceId);
+  if (!getMembership(spaceId, userId)) {
+    res.status(403).json({ error: '접근 권한이 없습니다.' });
+    return;
+  }
+
+  const rawKind = String(req.params.sourceKind || '').trim().toLowerCase();
+  const targetId = Number(req.params.targetId);
+  if ((rawKind !== 'next-action' && rawKind !== 'entry') || !Number.isInteger(targetId) || targetId <= 0) {
+    res.status(400).json({ error: '잘못된 연동 마감 항목 요청입니다.' });
+    return;
+  }
+
+  const result = getProjectCalendarSyncDetail(spaceId, rawKind, targetId, userId);
+  if (!result.ok) {
+    res.status(result.status).json({ error: result.error });
+    return;
+  }
+
+  res.json({ detail: result.detail });
 });
 
 router.post('/:spaceId/events', (req: Request, res: Response) => {
@@ -1983,13 +2157,34 @@ router.post('/:spaceId/events/:eventId/move', (req: Request, res: Response) => {
   }
 
   const spanDays = Math.max(0, diffDaysYmd(existing.start_date, existing.end_date));
+  const deltaDays = diffDaysYmd(existing.start_date, targetDate);
   const nextEndDate = addDaysYmd(targetDate, spanDays);
 
-  db.prepare(`
-    UPDATE calendar_events
-    SET start_date = ?, end_date = ?, updated_by = ?, updated_at = CURRENT_TIMESTAMP
-    WHERE id = ?
-  `).run(targetDate, nextEndDate, userId, eventId);
+  db.transaction(() => {
+    db.prepare(`
+      UPDATE calendar_events
+      SET start_date = ?, end_date = ?, updated_by = ?, updated_at = CURRENT_TIMESTAMP
+      WHERE id = ?
+    `).run(targetDate, nextEndDate, userId, eventId);
+
+    if (deltaDays !== 0) {
+      const subRows = db
+        .prepare('SELECT id, sub_date, reminders_json FROM calendar_sub_events WHERE event_id = ?')
+        .all(eventId) as Array<{ id: number; sub_date: string; reminders_json: string }>;
+      const updateSubStmt = db.prepare(`
+        UPDATE calendar_sub_events
+        SET sub_date = ?, reminders_json = ?, updated_by = ?, updated_at = CURRENT_TIMESTAMP
+        WHERE id = ?
+      `);
+      for (const sub of subRows) {
+        const nextSubDate = addDaysYmd(sub.sub_date, deltaDays);
+        const rems = resolveStoredEventReminders(sub.reminders_json, null).map((rem) =>
+          rem.type === 'ABSOLUTE' ? { ...rem, date: addDaysYmd(rem.date, deltaDays) } : rem
+        );
+        updateSubStmt.run(nextSubDate, JSON.stringify(rems), userId, Number(sub.id));
+      }
+    }
+  })();
 
   const logMsg = `${req.user!.name}님이 일정을 ${existing.start_date} → ${targetDate}로 이동했습니다.`;
   db.prepare(`
@@ -2092,6 +2287,41 @@ router.post('/:spaceId/events/:eventId/copy', (req: Request, res: Response) => {
 
   const newEventId = Number(result.lastInsertRowid);
   copyAttachmentRefs('EVENT', eventId, 'EVENT', newEventId, userId);
+
+  const deltaDays = diffDaysYmd(source.start_date, targetDate);
+  const srcSubEvents = db
+    .prepare('SELECT * FROM calendar_sub_events WHERE event_id = ? ORDER BY sub_date ASC, sort_order ASC, id ASC')
+    .all(eventId) as any[];
+  if (srcSubEvents.length > 0) {
+    const insertSubStmt = db.prepare(`
+      INSERT INTO calendar_sub_events (
+        event_id, sub_date, start_time, end_time, title, location, memo, url,
+        is_done, done_by, done_at, sort_order, reminders_json, created_by, updated_by
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL, ?, ?, ?, ?)
+    `);
+    for (const sub of srcSubEvents) {
+      const shiftedDate = addDaysYmd(sub.sub_date, deltaDays);
+      const copiedSubReminders = resolveStoredEventReminders(sub.reminders_json, null).filter(
+        (r) => r.type === 'RELATIVE'
+      );
+      const subRes = insertSubStmt.run(
+        newEventId,
+        shiftedDate,
+        sub.start_time || null,
+        sub.end_time || null,
+        sub.title,
+        sub.location || '',
+        sub.memo || '',
+        sub.url || '',
+        Number(sub.sort_order || 0),
+        JSON.stringify(copiedSubReminders),
+        userId,
+        userId
+      );
+      const newSubId = Number(subRes.lastInsertRowid);
+      copyAttachmentRefs('EVENT_SUB_EVENT', Number(sub.id), 'EVENT_SUB_EVENT', newSubId, userId);
+    }
+  }
   db.prepare(`
     INSERT INTO calendar_event_comments (event_id, author_id, is_system, content)
     VALUES (?, ?, 1, ?)
@@ -2257,12 +2487,16 @@ router.delete('/:spaceId/events/:eventId', async (req: Request, res: Response) =
   const eventCommentIds = (
     db.prepare('SELECT id FROM calendar_event_comments WHERE event_id = ?').all(eventId) as Array<{ id: number }>
   ).map((r) => Number(r.id));
+  const subEventIds = (
+    db.prepare('SELECT id FROM calendar_sub_events WHERE event_id = ?').all(eventId) as Array<{ id: number }>
+  ).map((r) => Number(r.id));
 
   removeLinksForEntity('EVENT', eventId);
   db.prepare('DELETE FROM calendar_events WHERE id = ?').run(eventId);
   await cleanupAttachmentsForEntities([
     { entityType: 'EVENT', entityIds: [eventId] },
     { entityType: 'EVENT_COMMENT', entityIds: eventCommentIds },
+    { entityType: 'EVENT_SUB_EVENT', entityIds: subEventIds },
   ]);
   if (ev.linked_thought_id) {
     syncLinkedThoughtStatus(Number(ev.linked_thought_id));
@@ -2384,6 +2618,305 @@ router.delete('/:spaceId/events/:eventId/comments/:commentId', async (req: Reque
   await cleanupAttachmentsForEntities([{ entityType: 'EVENT_COMMENT', entityIds: [commentId] }]);
   broadcastSpaceUpdate(spaceId, 'EVENT_COMMENT_DELETED', { eventId, actorId: userId });
   res.json({ ok: true });
+});
+
+// ==========================================
+// 4-B. SHARED CALENDAR SUB-EVENTS (TIMELINE)
+// ==========================================
+router.post('/:spaceId/events/:eventId/sub-events', (req: Request, res: Response) => {
+  const userId = req.user!.id;
+  const actorName = req.user!.name;
+  const spaceId = Number(req.params.spaceId);
+  const eventId = Number(req.params.eventId);
+  if (!getMembership(spaceId, userId)) {
+    res.status(403).json({ error: '접근 권한이 없습니다.' });
+    return;
+  }
+
+  const parent = db
+    .prepare('SELECT id, title, start_date, end_date FROM calendar_events WHERE id = ? AND space_id = ?')
+    .get(eventId, spaceId) as any;
+  if (!parent) {
+    res.status(404).json({ error: '일정을 찾을 수 없습니다.' });
+    return;
+  }
+
+  const title = String(req.body?.title || '').trim();
+  const subDate = isValidYmd(req.body?.sub_date) ? String(req.body.sub_date).trim() : String(parent.start_date);
+  const startTime = normalizeTime(req.body?.start_time);
+  const endTime = startTime ? normalizeTime(req.body?.end_time) : null;
+  const location = String(req.body?.location || '').trim();
+  const memo = String(req.body?.memo || '').trim();
+  const url = String(req.body?.url || '').trim();
+  const parsedReminders = parseIncomingEventReminders(req.body);
+  const attachmentIds = sanitizeAttachmentIds(req.body?.attachment_ids);
+
+  if (!title) {
+    res.status(400).json({ error: '소일정 제목을 입력해 주세요.' });
+    return;
+  }
+
+  const maxOrderRow = db
+    .prepare('SELECT COALESCE(MAX(sort_order), -1) as m FROM calendar_sub_events WHERE event_id = ? AND sub_date = ?')
+    .get(eventId, subDate) as { m: number };
+  const nextSortOrder = Number(maxOrderRow?.m ?? -1) + 1;
+
+  const insertRes = db
+    .prepare(`
+      INSERT INTO calendar_sub_events (
+        event_id, sub_date, start_time, end_time, title, location, memo, url,
+        is_done, sort_order, reminders_json, created_by, updated_by
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)
+    `)
+    .run(
+      eventId,
+      subDate,
+      startTime,
+      endTime,
+      title,
+      location,
+      memo,
+      url,
+      nextSortOrder,
+      parsedReminders.remindersJson,
+      userId,
+      userId
+    );
+
+  const subEventId = Number(insertRes.lastInsertRowid);
+  if (attachmentIds.length > 0) {
+    linkAttachmentsToEntity('EVENT_SUB_EVENT', subEventId, attachmentIds, userId);
+  }
+
+  const space = getSpaceById(spaceId);
+  const spaceName = space?.name || '공유 캘린더';
+  const timeSuffix = startTime ? ` ${startTime}` : '';
+  const summaryKo = `${actorName}님이 '${parent.title}'에 소일정 '${title}' (${subDate}${timeSuffix})을 추가했습니다.`;
+  const summaryJa = `${actorName}さんが「${parent.title}」に詳細予定「${title}」(${subDate}${timeSuffix})を追加しました。`;
+  const summaryEn = `${actorName} added sub-event '${title}' (${subDate}${timeSuffix}) to '${parent.title}'.`;
+
+  recordActivity(spaceId, userId, 'SUB_EVENT_CREATED', 'EVENT', eventId, summaryKo, {
+    actorName,
+    title: parent.title,
+    subTitle: title,
+    startDate: subDate,
+    startTime: startTime || '',
+  });
+
+  notifySpacePeers(spaceId, userId, {
+    titleKo: `📅 ${spaceName} · ${parent.title}`,
+    bodyKo: summaryKo,
+    titleJa: `📅 ${spaceName}・${parent.title}`,
+    bodyJa: summaryJa,
+    titleEn: `📅 ${spaceName} · ${parent.title}`,
+    bodyEn: summaryEn,
+    url: `/?tab=calendar&space=${spaceId}&event=${eventId}`,
+    tag: `space-sub-add-${eventId}-${subEventId}`,
+  });
+
+  const subEvents = getHydratedSubEventsForEvents([eventId]).get(eventId) || [];
+  const created = subEvents.find((s) => s.id === subEventId) || null;
+  res.status(201).json({ sub_event: created, sub_events: subEvents });
+});
+
+router.patch('/:spaceId/events/:eventId/sub-events/:subEventId', async (req: Request, res: Response) => {
+  const userId = req.user!.id;
+  const actorName = req.user!.name;
+  const spaceId = Number(req.params.spaceId);
+  const eventId = Number(req.params.eventId);
+  const subEventId = Number(req.params.subEventId);
+  if (!getMembership(spaceId, userId)) {
+    res.status(403).json({ error: '접근 권한이 없습니다.' });
+    return;
+  }
+
+  const parent = db
+    .prepare('SELECT id, title FROM calendar_events WHERE id = ? AND space_id = ?')
+    .get(eventId, spaceId) as any;
+  if (!parent) {
+    res.status(404).json({ error: '일정을 찾을 수 없습니다.' });
+    return;
+  }
+
+  const existing = db
+    .prepare('SELECT * FROM calendar_sub_events WHERE id = ? AND event_id = ?')
+    .get(subEventId, eventId) as any;
+  if (!existing) {
+    res.status(404).json({ error: '소일정을 찾을 수 없습니다.' });
+    return;
+  }
+
+  const nextTitle = req.body?.title !== undefined ? String(req.body.title).trim() : String(existing.title);
+  if (!nextTitle) {
+    res.status(400).json({ error: '소일정 제목은 비워둘 수 없습니다.' });
+    return;
+  }
+
+  const nextSubDate =
+    req.body?.sub_date !== undefined && isValidYmd(req.body.sub_date)
+      ? String(req.body.sub_date).trim()
+      : String(existing.sub_date);
+  const nextStartTime =
+    req.body?.start_time !== undefined ? normalizeTime(req.body.start_time) : existing.start_time || null;
+  const nextEndTime = nextStartTime
+    ? req.body?.end_time !== undefined
+      ? normalizeTime(req.body.end_time)
+      : existing.end_time || null
+    : null;
+  const nextLocation = req.body?.location !== undefined ? String(req.body.location).trim() : String(existing.location || '');
+  const nextMemo = req.body?.memo !== undefined ? String(req.body.memo).trim() : String(existing.memo || '');
+  const nextUrl = req.body?.url !== undefined ? String(req.body.url).trim() : String(existing.url || '');
+  const parsedReminders = parseIncomingEventReminders(req.body, { reminders_json: existing.reminders_json });
+
+  const prevDone = Boolean(existing.is_done);
+  const nextDone = req.body?.is_done !== undefined ? Boolean(req.body.is_done) : prevDone;
+  const nextDoneBy =
+    nextDone === prevDone ? existing.done_by : nextDone ? userId : null;
+  const nextDoneAt =
+    nextDone === prevDone ? existing.done_at : nextDone ? getJstDateTimeStr() : null;
+
+  const hasAttachmentsField = Array.isArray(req.body?.attachment_ids);
+  const contentEdited =
+    nextTitle !== String(existing.title) ||
+    nextSubDate !== String(existing.sub_date) ||
+    (nextStartTime || null) !== (existing.start_time || null) ||
+    (nextEndTime || null) !== (existing.end_time || null) ||
+    nextLocation !== String(existing.location || '') ||
+    nextMemo !== String(existing.memo || '') ||
+    nextUrl !== String(existing.url || '') ||
+    parsedReminders.remindersJson !== JSON.stringify(resolveStoredEventReminders(existing.reminders_json, null)) ||
+    hasAttachmentsField;
+
+  db.prepare(`
+    UPDATE calendar_sub_events
+    SET sub_date = ?, start_time = ?, end_time = ?, title = ?, location = ?, memo = ?, url = ?,
+        is_done = ?, done_by = ?, done_at = ?, reminders_json = ?, updated_by = ?, updated_at = CURRENT_TIMESTAMP
+    WHERE id = ?
+  `).run(
+    nextSubDate,
+    nextStartTime,
+    nextEndTime,
+    nextTitle,
+    nextLocation,
+    nextMemo,
+    nextUrl,
+    nextDone ? 1 : 0,
+    nextDoneBy,
+    nextDoneAt,
+    parsedReminders.remindersJson,
+    userId,
+    subEventId
+  );
+
+  if (hasAttachmentsField) {
+    await updateEntityAttachments('EVENT_SUB_EVENT', subEventId, req.body.attachment_ids, userId);
+  }
+
+  if (contentEdited) {
+    const space = getSpaceById(spaceId);
+    const spaceName = space?.name || '공유 캘린더';
+    const timeSuffix = nextStartTime ? ` ${nextStartTime}` : '';
+    const summaryKo = `${actorName}님이 '${parent.title}'의 소일정 '${nextTitle}' (${nextSubDate}${timeSuffix})을 수정했습니다.`;
+    const summaryJa = `${actorName}さんが「${parent.title}」の詳細予定「${nextTitle}」(${nextSubDate}${timeSuffix})を更新しました。`;
+    const summaryEn = `${actorName} updated sub-event '${nextTitle}' (${nextSubDate}${timeSuffix}) in '${parent.title}'.`;
+
+    recordActivity(spaceId, userId, 'SUB_EVENT_UPDATED', 'EVENT', eventId, summaryKo, {
+      actorName,
+      title: parent.title,
+      subTitle: nextTitle,
+      startDate: nextSubDate,
+      startTime: nextStartTime || '',
+    });
+
+    notifySpacePeers(spaceId, userId, {
+      titleKo: `📅 ${spaceName} · ${parent.title}`,
+      bodyKo: summaryKo,
+      titleJa: `📅 ${spaceName}・${parent.title}`,
+      bodyJa: summaryJa,
+      titleEn: `📅 ${spaceName} · ${parent.title}`,
+      bodyEn: summaryEn,
+      url: `/?tab=calendar&space=${spaceId}&event=${eventId}`,
+      tag: `space-sub-upd-${eventId}-${subEventId}`,
+    });
+  } else {
+    broadcastSpaceUpdate(spaceId, 'SUB_EVENT_TOGGLED', { eventId, subEventId, isDone: nextDone, actorId: userId });
+  }
+
+  const subEvents = getHydratedSubEventsForEvents([eventId]).get(eventId) || [];
+  const updated = subEvents.find((s) => s.id === subEventId) || null;
+  res.json({ sub_event: updated, sub_events: subEvents });
+});
+
+router.delete('/:spaceId/events/:eventId/sub-events/:subEventId', async (req: Request, res: Response) => {
+  const userId = req.user!.id;
+  const spaceId = Number(req.params.spaceId);
+  const eventId = Number(req.params.eventId);
+  const subEventId = Number(req.params.subEventId);
+  if (!getMembership(spaceId, userId)) {
+    res.status(403).json({ error: '접근 권한이 없습니다.' });
+    return;
+  }
+
+  const parent = db
+    .prepare('SELECT id FROM calendar_events WHERE id = ? AND space_id = ?')
+    .get(eventId, spaceId) as any;
+  if (!parent) {
+    res.status(404).json({ error: '일정을 찾을 수 없습니다.' });
+    return;
+  }
+
+  const existing = db
+    .prepare('SELECT id FROM calendar_sub_events WHERE id = ? AND event_id = ?')
+    .get(subEventId, eventId) as any;
+  if (!existing) {
+    res.status(404).json({ error: '소일정을 찾을 수 없습니다.' });
+    return;
+  }
+
+  db.prepare('DELETE FROM calendar_sub_events WHERE id = ?').run(subEventId);
+  await cleanupAttachmentsForEntities([{ entityType: 'EVENT_SUB_EVENT', entityIds: [subEventId] }]);
+  broadcastSpaceUpdate(spaceId, 'SUB_EVENT_DELETED', { eventId, subEventId, actorId: userId });
+
+  const subEvents = getHydratedSubEventsForEvents([eventId]).get(eventId) || [];
+  res.json({ ok: true, sub_events: subEvents });
+});
+
+router.post('/:spaceId/events/:eventId/sub-events/reorder', (req: Request, res: Response) => {
+  const userId = req.user!.id;
+  const spaceId = Number(req.params.spaceId);
+  const eventId = Number(req.params.eventId);
+  if (!getMembership(spaceId, userId)) {
+    res.status(403).json({ error: '접근 권한이 없습니다.' });
+    return;
+  }
+
+  const parent = db
+    .prepare('SELECT id FROM calendar_events WHERE id = ? AND space_id = ?')
+    .get(eventId, spaceId) as any;
+  if (!parent) {
+    res.status(404).json({ error: '일정을 찾을 수 없습니다.' });
+    return;
+  }
+
+  const rawIds = Array.isArray(req.body?.ordered_ids) ? req.body.ordered_ids : [];
+  const orderedIds = Array.from(new Set(rawIds.map(Number).filter((id: number) => Number.isInteger(id) && id > 0)));
+  if (orderedIds.length === 0) {
+    res.status(400).json({ error: '정렬할 소일정 ID가 필요합니다.' });
+    return;
+  }
+
+  const updateOrderStmt = db.prepare(
+    'UPDATE calendar_sub_events SET sort_order = ?, updated_by = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND event_id = ?'
+  );
+  db.transaction(() => {
+    orderedIds.forEach((id, idx) => {
+      updateOrderStmt.run(idx, userId, id, eventId);
+    });
+  })();
+
+  broadcastSpaceUpdate(spaceId, 'SUB_EVENT_REORDERED', { eventId, actorId: userId });
+  const subEvents = getHydratedSubEventsForEvents([eventId]).get(eventId) || [];
+  res.json({ ok: true, sub_events: subEvents });
 });
 
 // ==========================================

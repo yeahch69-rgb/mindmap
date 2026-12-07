@@ -4,15 +4,19 @@ import {
   BookMarked,
   Cake,
   CalendarPlus,
+  Check,
   ChevronLeft,
   ChevronRight,
   Clock,
   Copy,
   Edit2,
+  ExternalLink,
   Lightbulb,
+  ListChecks,
   MessageSquare,
   Moon,
   Move,
+  Paperclip,
   Plus,
   Repeat,
   Settings,
@@ -25,7 +29,7 @@ import {
 } from 'lucide-react';
 import { api } from '../../api/client';
 import { useLanguage } from '../../context/LanguageContext';
-import { CalendarEventItem, CollabSpace, SpaceAnniversary, SpaceSelection } from '../../types/spaces';
+import { CalendarEventItem, CalendarSubEventItem, CollabSpace, SpaceAnniversary, SpaceSelection } from '../../types/spaces';
 import {
   AnniversaryDDaySummary,
   AnniversaryOccurrence,
@@ -38,6 +42,7 @@ import {
   ExpandedEventInstance,
   expandEventsForRange,
   formatShortDate,
+  getSubEventsForInstanceDate,
   layoutWeekBars,
   MonthCell,
   parseYmd,
@@ -54,6 +59,7 @@ import { AnniversaryManagerModal } from './AnniversaryManagerModal';
 import { CalendarAnniversaryBar } from './CalendarAnniversaryBar';
 import { EventEditorModal } from './EventEditorModal';
 import { EventDetailChatModal } from './EventDetailChatModal';
+import { ProjectDeadlineDetailModal, ProjectSyncModalTarget } from './ProjectDeadlineDetailModal';
 import { MobileDayBottomSheet } from './MobileDayBottomSheet';
 import { QuickAddBottomSheet } from './QuickAddBottomSheet';
 import { LinkedProjectsHeaderControl } from '../spaces/LinkedProjectsHeaderControl';
@@ -228,15 +234,17 @@ const CalendarMonthPane = React.memo<CalendarMonthPaneProps>(
                         }
                         onDragLeave={isActive && isDraggingEvent ? () => onDateDragLeave?.(cell.ymd) : undefined}
                         onDrop={isActive && isDraggingEvent ? (e) => onDateDrop?.(e, cell.ymd) : undefined}
-                        className={`p-1 sm:p-1.5 transition cursor-pointer flex flex-col justify-between ${
-                          !cell.inCurrentMonth
-                            ? 'bg-ivory-50/70'
-                            : hasAnniversary
-                              ? 'bg-rose-50/35'
-                              : 'bg-white'
-                        } ${isSelected ? 'ring-2 ring-inset ring-forest-700 bg-forest-50/40' : 'hover:bg-ivory-50'} ${
-                          isDragOver ? 'ring-2 ring-inset ring-sky-600 bg-sky-50' : ''
-                        } ${hasPendingAction ? 'hover:bg-emerald-50 hover:ring-2 hover:ring-inset hover:ring-emerald-600' : ''}`}
+                        className={`p-1 sm:p-1.5 transition-colors cursor-pointer flex flex-col justify-between ${
+                          isDragOver
+                            ? 'bg-sky-100'
+                            : isSelected
+                              ? 'bg-forest-100'
+                              : !cell.inCurrentMonth
+                                ? 'bg-ivory-50/70 hover:bg-ivory-100/70'
+                                : hasAnniversary
+                                  ? 'bg-rose-50/35 hover:bg-rose-50/70'
+                                  : 'bg-white hover:bg-ivory-50'
+                        } ${hasPendingAction && !isDragOver ? 'hover:bg-emerald-100/80' : ''}`}
                       >
                         <div className="flex items-center justify-between gap-0.5 min-w-0">
                           <span
@@ -337,6 +345,7 @@ const CalendarMonthPane = React.memo<CalendarMonthPaneProps>(
                         <div key={laneIdx} className="col-span-7 grid grid-cols-7 h-[20px] sm:h-[22px] items-center">
                           {laneBars.map((bar) => {
                             const ev = bar.instance.event;
+                            const isProjectSync = Boolean(ev.is_project_sync && ev.project_sync);
                             const isProposed = ev.event_status === 'PROPOSED';
                             const evSpace = showSpaceBadge ? spacesById?.get(ev.space_id) : null;
 
@@ -362,23 +371,25 @@ const CalendarMonthPane = React.memo<CalendarMonthPaneProps>(
                                         color: ev.text_color || '#ffffff',
                                       }),
                                 }}
-                                draggable={isActive && !hasPendingAction && !isCoarsePointer}
-                                onDragStart={isActive ? (e) => onEventDragStart?.(e, ev) : undefined}
-                                onDragEnd={isActive ? onEventDragEnd : undefined}
+                                draggable={isActive && !isProjectSync && !hasPendingAction && !isCoarsePointer}
+                                onDragStart={isActive && !isProjectSync ? (e) => onEventDragStart?.(e, ev) : undefined}
+                                onDragEnd={isActive && !isProjectSync ? onEventDragEnd : undefined}
                                 onClick={
                                   isActive
                                     ? (e) => onEventClick?.(e, ev, bar.instance.startDate, week[bar.colStart]?.ymd)
                                     : undefined
                                 }
                                 onContextMenu={isActive ? (e) => onEventContextMenu?.(e, ev) : undefined}
-                                onPointerDown={isActive ? (e) => onEventPointerDown?.(e, ev) : undefined}
-                                onPointerMove={isActive ? onPointerMoveLongPress : undefined}
-                                onPointerUp={isActive ? onClearLongPress : undefined}
-                                onPointerCancel={isActive ? onClearLongPress : undefined}
-                                onPointerLeave={isActive ? onClearLongPress : undefined}
+                                onPointerDown={isActive && !isProjectSync ? (e) => onEventPointerDown?.(e, ev) : undefined}
+                                onPointerMove={isActive && !isProjectSync ? onPointerMoveLongPress : undefined}
+                                onPointerUp={isActive && !isProjectSync ? onClearLongPress : undefined}
+                                onPointerCancel={isActive && !isProjectSync ? onClearLongPress : undefined}
+                                onPointerLeave={isActive && !isProjectSync ? onClearLongPress : undefined}
                                 title={
                                   isActive
-                                    ? `${evSpace ? `[${evSpace.name}] ` : ''}${ev.title}${ev.is_all_day ? '' : ` (${ev.start_time})`}`
+                                    ? isProjectSync && ev.project_sync
+                                      ? `${evSpace ? `[${evSpace.name}] ` : ''}${ev.project_sync.project_emoji || '📌'} ${ev.project_sync.project_title} · ${ev.title}${ev.is_all_day ? '' : ` (${ev.start_time})`}`
+                                      : `${evSpace ? `[${evSpace.name}] ` : ''}${ev.title}${ev.is_all_day ? '' : ` (${ev.start_time})`}`
                                     : undefined
                                 }
                                 className={`${isActive ? 'pointer-events-auto cursor-pointer hover:brightness-95' : 'pointer-events-none'} mx-[1px] px-1 h-[19px] sm:h-[20px] flex items-center gap-0.5 text-[10px] sm:text-[11px] font-bold overflow-hidden whitespace-nowrap [text-overflow:clip] transition ${
@@ -393,6 +404,11 @@ const CalendarMonthPane = React.memo<CalendarMonthPaneProps>(
                                     style={{ backgroundColor: evSpace.color }}
                                   />
                                 )}
+                                {isProjectSync && !bar.continuesBefore && (
+                                  <span className="shrink-0 leading-none">
+                                    {ev.project_sync?.project_emoji || '📌'}
+                                  </span>
+                                )}
                                 {isProposed && <span className="shrink-0">?</span>}
                                 {!ev.is_all_day && ev.start_time && !bar.continuesBefore && (
                                   <span className="opacity-85 shrink-0 hidden sm:inline text-[9px]">
@@ -404,6 +420,19 @@ const CalendarMonthPane = React.memo<CalendarMonthPaneProps>(
                                 </span>
                                 {ev.recurrence_type !== 'NONE' && (
                                   <Repeat className="w-2.5 h-2.5 shrink-0 opacity-80 hidden sm:inline" />
+                                )}
+                                {(ev.sub_event_count || 0) > 0 && (
+                                  <span
+                                    className="shrink-0 inline-flex items-center gap-0.5 text-[9px] px-1 rounded bg-black/15 opacity-95"
+                                    title={`${ev.sub_event_done_count || 0}/${ev.sub_event_count}`}
+                                  >
+                                    <ListChecks className="w-2.5 h-2.5" />
+                                    <span>
+                                      {(ev.sub_event_done_count || 0) > 0
+                                        ? `${ev.sub_event_done_count}/${ev.sub_event_count}`
+                                        : ev.sub_event_count}
+                                    </span>
+                                  </span>
                                 )}
                                 {ev.comment_count > 0 && (
                                   <span className="ml-auto shrink-0 hidden sm:inline-flex items-center gap-0.5 text-[9px] opacity-90">
@@ -483,6 +512,8 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
   const [editingEvent, setEditingEvent] = useState<CalendarEventItem | null>(null);
   const [detailEventId, setDetailEventId] = useState<number | null>(null);
   const [detailEventSpaceId, setDetailEventSpaceId] = useState<number | null>(null);
+  const [projectSyncDetailTarget, setProjectSyncDetailTarget] = useState<ProjectSyncModalTarget | null>(null);
+  const [autoOpenSubEventAdd, setAutoOpenSubEventAdd] = useState(false);
 
   // Long-press / Right-click popups & Mobile slide-up bottom sheet
   const [quickAddDate, setQuickAddDate] = useState<string | null>(null);
@@ -1488,7 +1519,22 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
     setDraggingEvent(null);
   };
 
+  const openProjectSyncDetail = useCallback((ev: CalendarEventItem) => {
+    if (!ev.is_project_sync || !ev.project_sync) return;
+    setProjectSyncDetailTarget({
+      spaceId: ev.space_id,
+      sourceKind: ev.project_sync.source_kind,
+      projectId: ev.project_sync.project_id,
+      entryId: ev.project_sync.entry_id,
+      fallbackEvent: ev,
+    });
+  }, []);
+
   const handleEventDragStart = (e: React.DragEvent, ev: CalendarEventItem) => {
+    if (ev.is_project_sync) {
+      e.preventDefault();
+      return;
+    }
     clearLongPress();
     setDraggingEvent(ev);
     e.dataTransfer.effectAllowed = 'move';
@@ -1519,6 +1565,10 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
       return;
     }
     setSelectedDate(startDate);
+    if (ev.is_project_sync && ev.project_sync) {
+      openProjectSyncDetail(ev);
+      return;
+    }
     setDetailEventSpaceId(ev.space_id);
     setDetailEventId(ev.id);
   };
@@ -1526,12 +1576,14 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
   const handleEventContextMenu = (e: React.MouseEvent, ev: CalendarEventItem) => {
     e.preventDefault();
     e.stopPropagation();
+    if (ev.is_project_sync) return;
     if (isCardDragBlocking() || isSwipeBlocking()) return;
     setEventActionTarget(ev);
   };
 
   const handleEventPointerDown = (e: React.PointerEvent, ev: CalendarEventItem) => {
     e.stopPropagation();
+    if (ev.is_project_sync) return;
     startLongPress(e, () => setEventActionTarget(ev));
   };
 
@@ -1540,6 +1592,34 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
     setEditorInitialDate(ymd);
     setEditorOpen(true);
   };
+
+  const handleToggleSubEventDone = useCallback(
+    async (ev: CalendarEventItem, sub: CalendarSubEventItem) => {
+      const nextDone = !sub.is_done;
+      setEvents((prev) =>
+        prev.map((item) => {
+          if (item.id !== ev.id) return item;
+          const nextSubs = (item.sub_events || []).map((s) =>
+            s.id === sub.id ? { ...s, is_done: nextDone } : s
+          );
+          return {
+            ...item,
+            sub_events: nextSubs,
+            sub_event_count: nextSubs.length,
+            sub_event_done_count: nextSubs.filter((s) => s.is_done).length,
+          };
+        })
+      );
+      try {
+        await api.patch(`/spaces/${ev.space_id}/events/${ev.id}/sub-events/${sub.id}`, {
+          is_done: nextDone,
+        });
+      } catch {
+        void loadEvents();
+      }
+    },
+    [loadEvents]
+  );
 
   const handleSelectAnniversarySummary = useCallback(
     (summary: AnniversaryDDaySummary) => {
@@ -2089,23 +2169,39 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
             ) : (
               selectedDayEvents.map((inst) => {
                 const ev = inst.event;
+                const isProjectSync = Boolean(ev.is_project_sync && ev.project_sync);
+                const projMeta = ev.project_sync || null;
                 const isProposed = ev.event_status === 'PROPOSED';
                 const okVotes = ev.votes.filter((v) => v.vote === 'AVAILABLE').length;
                 const cardKey = `cal-ev-${ev.id}`;
                 const cardTranslated = translator.isTranslated(cardKey);
-                const showCardTrans = translator.shouldShowButton(ev.title, ev.location, ev.description);
+                const showCardTrans = translator.shouldShowButton(
+                  ev.title,
+                  ev.location,
+                  ev.description,
+                  projMeta?.project_title
+                );
                 const dispTitle = translator.getText(cardKey, 'title', ev.title);
                 const dispLocation = translator.getText(cardKey, 'location', ev.location);
                 const dispDesc = translator.getText(cardKey, 'description', ev.description);
+                const dispProjTitle = projMeta
+                  ? translator.getText(cardKey, 'project_title', projMeta.project_title)
+                  : '';
+                const daySubEvents = getSubEventsForInstanceDate(inst, selectedDate);
                 return (
                   <div
                     key={inst.instanceKey}
                     onClick={() => {
+                      if (isProjectSync) {
+                        openProjectSyncDetail(ev);
+                        return;
+                      }
                       setDetailEventSpaceId(ev.space_id);
                       setDetailEventId(ev.id);
                     }}
                     onContextMenu={(e) => {
                       e.preventDefault();
+                      if (isProjectSync) return;
                       setEventActionTarget(ev);
                     }}
                     className={`p-3 rounded-xl border transition cursor-pointer group ${
@@ -2123,6 +2219,9 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
                         <div className="flex items-start justify-between gap-2">
                           <div className="text-xs sm:text-[13px] font-bold text-charcoal-900 leading-snug break-words flex flex-wrap items-center gap-1.5 min-w-0">
                             {isAllSpaces && <SpaceOriginBadge space={spacesById.get(ev.space_id)} />}
+                            {isProjectSync && projMeta && (
+                              <span className="shrink-0 leading-none">{projMeta.project_emoji || '📌'}</span>
+                            )}
                             {isProposed && (
                               <span className="px-1.5 py-0.5 rounded bg-amber-200 text-amber-950 text-[10px] font-bold shrink-0 mt-0.5">
                                 {L('제안', '提案', 'Prop')}
@@ -2130,30 +2229,32 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
                             )}
                             <span className="break-words">{dispTitle}</span>
                           </div>
-                          <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition shrink-0">
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setPendingAction({ type: 'move', event: ev });
-                              }}
-                              className="p-1 rounded hover:bg-ivory-200 text-charcoal-500"
-                              title={L('이동', '移動', 'Move')}
-                            >
-                              <Move className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setPendingAction({ type: 'copy', event: ev });
-                              }}
-                              className="p-1 rounded hover:bg-ivory-200 text-charcoal-500"
-                              title={L('복사', 'コピー', 'Copy')}
-                            >
-                              <Copy className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
+                          {!isProjectSync && (
+                            <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition shrink-0">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setPendingAction({ type: 'move', event: ev });
+                                }}
+                                className="p-1 rounded hover:bg-ivory-200 text-charcoal-500"
+                                title={L('이동', '移動', 'Move')}
+                              >
+                                <Move className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setPendingAction({ type: 'copy', event: ev });
+                                }}
+                                className="p-1 rounded hover:bg-ivory-200 text-charcoal-500"
+                                title={L('복사', 'コピー', 'Copy')}
+                              >
+                                <Copy className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          )}
                         </div>
 
                         <div className="flex flex-wrap items-center gap-2 text-[11px] text-charcoal-500">
@@ -2179,7 +2280,7 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
                         {ev.description && (
                           <p
                             className={`text-[11px] text-charcoal-600 whitespace-pre-wrap leading-relaxed ${
-                              cardTranslated ? '' : 'line-clamp-2'
+                              cardTranslated ? 'break-words' : 'line-clamp-2'
                             }`}
                           >
                             {dispDesc}
@@ -2187,6 +2288,34 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
                         )}
 
                         <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                          {isProjectSync && projMeta && (
+                            <>
+                              <span
+                                className="inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded-full max-w-full"
+                                style={{
+                                  backgroundColor: `${ev.color}1A`,
+                                  color: ev.color,
+                                  border: `1px solid ${ev.color}38`,
+                                }}
+                              >
+                                <span className="shrink-0 leading-none">{projMeta.project_emoji || '📌'}</span>
+                                <span className={cardTranslated ? 'break-words' : 'truncate max-w-[140px]'}>
+                                  {dispProjTitle}
+                                </span>
+                              </span>
+                              <span className="inline-flex items-center text-[10px] font-bold text-charcoal-600 bg-ivory-100 px-1.5 py-0.5 rounded-full border border-ivory-200">
+                                {projMeta.source_kind === 'NEXT_ACTION'
+                                  ? L('다음 할 일', '次のアクション', 'Next Step')
+                                  : L('마감 기록', '期限記録', 'Deadline')}
+                              </span>
+                              {(ev.attachments?.length || 0) > 0 && (
+                                <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-charcoal-600 bg-ivory-100 px-1.5 py-0.5 rounded-full">
+                                  <Paperclip className="w-2.5 h-2.5" />
+                                  {ev.attachments!.length}
+                                </span>
+                              )}
+                            </>
+                          )}
                           <TranslateButton
                             visible={showCardTrans}
                             translated={cardTranslated}
@@ -2196,8 +2325,13 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
                               e.stopPropagation();
                               void translator.toggleTranslate(
                                 cardKey,
-                                { title: ev.title, location: ev.location, description: ev.description },
-                                'shared-calendar-event'
+                                {
+                                  title: ev.title,
+                                  location: ev.location,
+                                  description: ev.description,
+                                  ...(projMeta ? { project_title: projMeta.project_title } : {}),
+                                },
+                                isProjectSync ? 'project-deadline-card' : 'shared-calendar-event'
                               );
                             }}
                           />
@@ -2205,6 +2339,12 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
                             <span className="inline-flex items-center gap-1 text-[10px] font-bold text-sky-700 bg-sky-50 px-1.5 py-0.5 rounded-full">
                               <MessageSquare className="w-2.5 h-2.5" />
                               {ev.comment_count}
+                            </span>
+                          )}
+                          {(ev.sub_event_count || 0) > 0 && (
+                            <span className="inline-flex items-center gap-1 text-[10px] font-bold text-forest-800 bg-forest-50 px-1.5 py-0.5 rounded-full">
+                              <ListChecks className="w-2.5 h-2.5" />
+                              {ev.sub_event_done_count || 0}/{ev.sub_event_count}
                             </span>
                           )}
                           {isProposed && (
@@ -2226,6 +2366,122 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
                             </span>
                           )}
                         </div>
+
+                        {/* Same-day Sub-events Timeline Preview inside Parent Card */}
+                        {daySubEvents.length > 0 && (
+                          <div
+                            onClick={(e) => e.stopPropagation()}
+                            className="mt-2 pt-2 border-t border-ivory-200 space-y-1.5"
+                          >
+                            {daySubEvents.map((sub) => {
+                              const subKey = `agenda-sub-${sub.id}`;
+                              const subTranslated = translator.isTranslated(subKey);
+                              const showSubTrans = translator.shouldShowButton(sub.title, sub.location, sub.memo);
+                              const subTitle = translator.getText(subKey, 'title', sub.title);
+                              const subLocation = translator.getText(subKey, 'location', sub.location);
+                              const subMemo = translator.getText(subKey, 'memo', sub.memo);
+                              const attCount = sub.attachments?.length || 0;
+                              const remCount = sub.reminders?.length || 0;
+
+                              return (
+                                <div
+                                  key={sub.id}
+                                  className={`flex items-start gap-2 px-2 py-1.5 rounded-lg border text-[11px] transition ${
+                                    sub.is_done
+                                      ? 'bg-ivory-50/80 border-ivory-200 text-charcoal-400'
+                                      : 'bg-ivory-50/40 border-ivory-200/80 text-charcoal-800'
+                                  }`}
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      void handleToggleSubEventDone(ev, sub);
+                                    }}
+                                    aria-label={
+                                      sub.is_done
+                                        ? L('완료 해제', '完了を解除', 'Mark incomplete')
+                                        : L('완료 표시', '完了にする', 'Mark complete')
+                                    }
+                                    className={`mt-0.5 w-4 h-4 rounded border flex items-center justify-center shrink-0 transition ${
+                                      sub.is_done
+                                        ? 'bg-emerald-600 border-emerald-700 text-white'
+                                        : 'bg-white border-charcoal-300 hover:border-forest-600 text-transparent'
+                                    }`}
+                                  >
+                                    <Check className="w-2.5 h-2.5 stroke-[3]" />
+                                  </button>
+
+                                  <div
+                                    onClick={() => {
+                                      setDetailEventSpaceId(ev.space_id);
+                                      setDetailEventId(ev.id);
+                                    }}
+                                    className="min-w-0 flex-1 space-y-0.5 cursor-pointer"
+                                  >
+                                    <div className="flex items-start gap-1.5 flex-wrap">
+                                      <span className="text-[10px] font-bold tabular-nums text-forest-800 bg-white border border-ivory-300 px-1.5 py-0 rounded shrink-0">
+                                        {sub.start_time
+                                          ? `${sub.start_time}${sub.end_time ? `~${sub.end_time}` : ''}`
+                                          : L('미정', '未定', 'TBD')}
+                                      </span>
+                                      <span
+                                        className={`font-semibold leading-snug ${
+                                          sub.is_done ? 'line-through text-charcoal-400' : 'text-charcoal-900'
+                                        } ${subTranslated ? 'break-words' : 'truncate flex-1 min-w-0'}`}
+                                      >
+                                        {subTitle}
+                                      </span>
+                                    </div>
+
+                                    {(sub.location || attCount > 0 || remCount > 0 || sub.url || showSubTrans) && (
+                                      <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-charcoal-500">
+                                        {sub.location && (
+                                          <span className={subTranslated ? 'break-words' : 'truncate max-w-[160px]'}>
+                                            📍 {subLocation}
+                                          </span>
+                                        )}
+                                        {attCount > 0 && (
+                                          <span className="inline-flex items-center gap-0.5 text-charcoal-600">
+                                            <Paperclip className="w-2.5 h-2.5" />
+                                            {attCount}
+                                          </span>
+                                        )}
+                                        {remCount > 0 && (
+                                          <span className="inline-flex items-center gap-0.5 text-forest-700">
+                                            <Bell className="w-2.5 h-2.5" />
+                                            {remCount}
+                                          </span>
+                                        )}
+                                        {sub.url && <ExternalLink className="w-2.5 h-2.5 text-sky-700" />}
+                                        <TranslateButton
+                                          visible={showSubTrans}
+                                          translated={subTranslated}
+                                          loading={translator.isTranslating(subKey)}
+                                          error={translator.getError(subKey)}
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            void translator.toggleTranslate(
+                                              subKey,
+                                              { title: sub.title, location: sub.location, memo: sub.memo },
+                                              'shared-calendar-sub-event'
+                                            );
+                                          }}
+                                        />
+                                      </div>
+                                    )}
+
+                                    {sub.memo && subTranslated && (
+                                      <p className="text-[10px] text-charcoal-600 whitespace-pre-wrap break-words leading-relaxed pt-0.5">
+                                        {subMemo}
+                                      </p>
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -2360,10 +2616,15 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
         showSpaceBadge={isAllSpaces}
         initialDate={editorInitialDate}
         editingEvent={editingEvent}
-        onSaved={(saved) => {
+        onSaved={(saved, opts) => {
           setSelectedDate(saved.start_date);
           void loadEvents();
           onSpacesNeedRefresh();
+          if (opts?.openSubEvents) {
+            setAutoOpenSubEventAdd(true);
+            setDetailEventSpaceId(saved.space_id);
+            setDetailEventId(saved.id);
+          }
         }}
       />
 
@@ -2384,6 +2645,8 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
           setDetailEventSpaceId(found?.space_id ?? null);
           setDetailEventId(id);
         }}
+        onOpenProjectSyncDetail={openProjectSyncDetail}
+        onToggleSubEventDone={(ev, sub) => void handleToggleSubEventDone(ev, sub)}
         onOpenAnniversaryDetail={(occ) =>
           setDetailAnniversary({ anniversary: occ.anniversary, occurrence: occ })
         }
@@ -2505,17 +2768,31 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
         </>
       )}
 
+      {/* Dedicated Read-Only Detail Modal for Auto-Synced Project Deadlines */}
+      <ProjectDeadlineDetailModal
+        isOpen={Boolean(projectSyncDetailTarget)}
+        target={projectSyncDetailTarget}
+        spacesById={spacesById}
+        showSpaceBadge={isAllSpaces}
+        realtimeTick={realtimeTick}
+        onClose={() => setProjectSyncDetailTarget(null)}
+        onJumpToMindmapProject={onJumpToMindmapProject}
+      />
+
       {/* Event Detail + Chat Modal */}
       <EventDetailChatModal
         isOpen={Boolean(detailEventId && resolvedDetailEventSpace)}
         onClose={() => {
           setDetailEventId(null);
           setDetailEventSpaceId(null);
+          setAutoOpenSubEventAdd(false);
         }}
         space={resolvedDetailEventSpace}
         showSpaceBadge={isAllSpaces}
         eventId={detailEventId}
         realtimeTick={realtimeTick}
+        autoOpenSubEventAdd={autoOpenSubEventAdd}
+        onConsumedAutoOpenSubEventAdd={() => setAutoOpenSubEventAdd(false)}
         onEdit={(ev) => {
           setEditingEvent(ev);
           setEditorInitialDate(ev.start_date);

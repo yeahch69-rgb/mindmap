@@ -1,4 +1,4 @@
-import { CalendarEventItem } from '../types/spaces';
+import { CalendarEventItem, CalendarSubEventItem } from '../types/spaces';
 
 export function pad2(n: number): string {
   return String(n).padStart(2, '0');
@@ -269,4 +269,32 @@ export function layoutWeekBars(weekCells: MonthCell[], instances: ExpandedEventI
 export function formatShortDate(ymd: string): string {
   const { month, day } = parseYmd(ymd);
   return `${month}/${day}`;
+}
+
+/**
+ * Returns sub-events belonging to `targetYmd` for a given expanded event instance
+ * (accounting for day offset on recurring instances), sorted in canonical time order.
+ */
+export function getSubEventsForInstanceDate(
+  inst: ExpandedEventInstance,
+  targetYmd: string
+): CalendarSubEventItem[] {
+  const subs = inst.event.sub_events || [];
+  if (subs.length === 0) return [];
+  const offset = inst.isRecurringInstance ? diffDaysYmd(inst.event.start_date, inst.startDate) : 0;
+  return subs
+    .filter((s) => {
+      const effectiveDate = offset === 0 ? s.sub_date : addDaysYmd(s.sub_date, offset);
+      return effectiveDate === targetYmd;
+    })
+    .sort((a, b) => {
+      const aUntimed = !a.start_time || !a.start_time.trim();
+      const bUntimed = !b.start_time || !b.start_time.trim();
+      if (aUntimed !== bUntimed) return aUntimed ? 1 : -1;
+      if (!aUntimed && !bUntimed && a.start_time !== b.start_time) {
+        return (a.start_time || '').localeCompare(b.start_time || '');
+      }
+      if (a.sort_order !== b.sort_order) return a.sort_order - b.sort_order;
+      return a.id - b.id;
+    });
 }

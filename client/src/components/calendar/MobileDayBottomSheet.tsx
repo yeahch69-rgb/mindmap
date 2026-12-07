@@ -1,17 +1,22 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  Bell,
   BookMarked,
   Cake,
   CalendarPlus,
+  Check,
   ChevronDown,
   ChevronUp,
   Clock,
   Copy,
+  ExternalLink,
   Lightbulb,
+  ListChecks,
   MessageSquare,
   Moon,
   Move,
+  Paperclip,
   Plus,
   Repeat,
   Sun,
@@ -19,13 +24,17 @@ import {
   X,
 } from 'lucide-react';
 import { useLanguage } from '../../context/LanguageContext';
-import { CalendarEventItem, CollabSpace } from '../../types/spaces';
+import { CalendarEventItem, CalendarSubEventItem, CollabSpace } from '../../types/spaces';
 import {
   AnniversaryOccurrence,
   computeAnniversaryDDay,
   formatBaseCalendarBadge,
 } from '../../utils/anniversaryUtils';
-import { ExpandedEventInstance, formatShortDate } from '../../utils/calendarUtils';
+import {
+  ExpandedEventInstance,
+  formatShortDate,
+  getSubEventsForInstanceDate,
+} from '../../utils/calendarUtils';
 import { CompactShiftBadge } from '../../utils/shiftDisplay';
 import { TranslateButton } from '../common/TranslateButton';
 import { SpaceOriginBadge } from '../spaces/SpaceOriginBadge';
@@ -44,6 +53,8 @@ interface MobileDayBottomSheetProps {
   spacesById?: Map<number, CollabSpace>;
   showSpaceBadge?: boolean;
   onOpenEventDetail: (eventId: number) => void;
+  onOpenProjectSyncDetail?: (event: CalendarEventItem) => void;
+  onToggleSubEventDone?: (event: CalendarEventItem, sub: CalendarSubEventItem) => void;
   onOpenAnniversaryDetail: (occ: AnniversaryOccurrence) => void;
   onOpenNewEvent: (ymd: string) => void;
   onOpenRecentCopy: (ymd: string) => void;
@@ -72,6 +83,8 @@ export const MobileDayBottomSheet: React.FC<MobileDayBottomSheetProps> = ({
   spacesById,
   showSpaceBadge = false,
   onOpenEventDetail,
+  onOpenProjectSyncDetail,
+  onToggleSubEventDone,
   onOpenAnniversaryDetail,
   onOpenNewEvent,
   onOpenRecentCopy,
@@ -564,13 +577,24 @@ export const MobileDayBottomSheet: React.FC<MobileDayBottomSheetProps> = ({
           ) : (
             dayEvents.map((inst) => {
               const ev = inst.event;
+              const isProjectSync = Boolean(ev.is_project_sync && ev.project_sync);
+              const projMeta = ev.project_sync || null;
               const isProposed = ev.event_status === 'PROPOSED';
               const okVotes = ev.votes.filter((v) => v.vote === 'AVAILABLE').length;
               const hasMindmapLink = Boolean(ev.mindmap_links && ev.mindmap_links.length > 0);
               const cardKey = `cal-ev-${ev.id}`;
               const cardTranslated = translator.isTranslated(cardKey);
-              const showCardTrans = translator.shouldShowButton(ev.title, ev.location, ev.description);
+              const showCardTrans = translator.shouldShowButton(
+                ev.title,
+                ev.location,
+                ev.description,
+                projMeta?.project_title
+              );
               const dispTitle = translator.getText(cardKey, 'title', ev.title);
+              const dispDesc = translator.getText(cardKey, 'description', ev.description);
+              const dispProjTitle = projMeta
+                ? translator.getText(cardKey, 'project_title', projMeta.project_title)
+                : '';
 
               return (
                 <div
@@ -582,6 +606,7 @@ export const MobileDayBottomSheet: React.FC<MobileDayBottomSheetProps> = ({
                     WebkitTouchCallout: 'none',
                   }}
                   onTouchStart={(e) => {
+                    if (isProjectSync) return;
                     if (e.touches.length !== 1) return;
                     if ((e.target as HTMLElement).closest('button')) return;
                     clearCardHold();
@@ -610,6 +635,7 @@ export const MobileDayBottomSheet: React.FC<MobileDayBottomSheetProps> = ({
                     }, 360);
                   }}
                   onPointerDown={(e) => {
+                    if (isProjectSync) return;
                     if (e.pointerType === 'touch') return;
                     if (e.pointerType === 'mouse' && e.button !== 0) return;
                     if ((e.target as HTMLElement).closest('button')) return;
@@ -655,7 +681,11 @@ export const MobileDayBottomSheet: React.FC<MobileDayBottomSheetProps> = ({
                       return;
                     }
                     onClose();
-                    onOpenEventDetail(ev.id);
+                    if (isProjectSync) {
+                      onOpenProjectSyncDetail?.(ev);
+                    } else {
+                      onOpenEventDetail(ev.id);
+                    }
                   }}
                   className={`p-3.5 rounded-2xl border transition cursor-pointer active:scale-[0.99] select-none ${
                     isProposed
@@ -669,9 +699,16 @@ export const MobileDayBottomSheet: React.FC<MobileDayBottomSheetProps> = ({
                       style={{ backgroundColor: ev.color }}
                     />
                     <div className="min-w-0 flex-1 space-y-1.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="text-sm font-bold text-charcoal-900 truncate flex items-center gap-1.5 min-w-0">
+                      <div className="flex items-start justify-between gap-2">
+                        <div
+                          className={`text-sm font-bold text-charcoal-900 flex items-center gap-1.5 min-w-0 ${
+                            cardTranslated ? 'flex-wrap' : 'truncate'
+                          }`}
+                        >
                           {showSpaceBadge && <SpaceOriginBadge space={spacesById?.get(ev.space_id)} />}
+                          {isProjectSync && projMeta && (
+                            <span className="shrink-0 leading-none">{projMeta.project_emoji || '📌'}</span>
+                          )}
                           {isProposed && (
                             <span className="px-1.5 py-0.5 rounded bg-amber-200 text-amber-950 text-[10px] font-bold shrink-0">
                               {L('제안', '提案', 'Proposed')}
@@ -679,32 +716,34 @@ export const MobileDayBottomSheet: React.FC<MobileDayBottomSheetProps> = ({
                           )}
                           <span className={cardTranslated ? 'break-words' : 'truncate'}>{dispTitle}</span>
                         </div>
-                        <div className="flex items-center gap-1 shrink-0">
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onClose();
-                              onStartMove(ev);
-                            }}
-                            className="p-1.5 rounded-lg bg-ivory-100 text-charcoal-600"
-                            title={L('이동', '移動', 'Move')}
-                          >
-                            <Move className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onClose();
-                              onStartCopy(ev);
-                            }}
-                            className="p-1.5 rounded-lg bg-ivory-100 text-charcoal-600"
-                            title={L('복사', 'コピー', 'Copy')}
-                          >
-                            <Copy className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
+                        {!isProjectSync && (
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onClose();
+                                onStartMove(ev);
+                              }}
+                              className="p-1.5 rounded-lg bg-ivory-100 text-charcoal-600"
+                              title={L('이동', '移動', 'Move')}
+                            >
+                              <Move className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onClose();
+                                onStartCopy(ev);
+                              }}
+                              className="p-1.5 rounded-lg bg-ivory-100 text-charcoal-600"
+                              title={L('복사', 'コピー', 'Copy')}
+                            >
+                              <Copy className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        )}
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2 text-xs text-charcoal-500">
@@ -722,7 +761,45 @@ export const MobileDayBottomSheet: React.FC<MobileDayBottomSheetProps> = ({
                         {ev.recurrence_type !== 'NONE' && <Repeat className="w-3.5 h-3.5 text-forest-700" />}
                       </div>
 
+                      {ev.description && (
+                        <p
+                          className={`text-xs text-charcoal-600 whitespace-pre-wrap leading-relaxed ${
+                            cardTranslated ? 'break-words' : 'line-clamp-2'
+                          }`}
+                        >
+                          {dispDesc}
+                        </p>
+                      )}
+
                       <div className="flex flex-wrap items-center gap-1.5">
+                        {isProjectSync && projMeta && (
+                          <>
+                            <span
+                              className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-full max-w-full"
+                              style={{
+                                backgroundColor: `${ev.color}1A`,
+                                color: ev.color,
+                                border: `1px solid ${ev.color}38`,
+                              }}
+                            >
+                              <span className="shrink-0 leading-none">{projMeta.project_emoji || '📌'}</span>
+                              <span className={cardTranslated ? 'break-words' : 'truncate max-w-[160px]'}>
+                                {dispProjTitle}
+                              </span>
+                            </span>
+                            <span className="inline-flex items-center text-[10px] font-bold text-charcoal-600 bg-ivory-100 px-2 py-0.5 rounded-full border border-ivory-200">
+                              {projMeta.source_kind === 'NEXT_ACTION'
+                                ? L('다음 할 일', '次のアクション', 'Next Step')
+                                : L('마감 기록', '期限記録', 'Deadline')}
+                            </span>
+                            {(ev.attachments?.length || 0) > 0 && (
+                              <span className="inline-flex items-center gap-0.5 text-[11px] font-bold text-charcoal-600 bg-ivory-100 px-2 py-0.5 rounded-full">
+                                <Paperclip className="w-3 h-3" />
+                                {ev.attachments!.length}
+                              </span>
+                            )}
+                          </>
+                        )}
                         <TranslateButton
                           visible={showCardTrans}
                           translated={cardTranslated}
@@ -732,8 +809,13 @@ export const MobileDayBottomSheet: React.FC<MobileDayBottomSheetProps> = ({
                             e.stopPropagation();
                             void translator.toggleTranslate(
                               cardKey,
-                              { title: ev.title, location: ev.location, description: ev.description },
-                              'shared-calendar-event'
+                              {
+                                title: ev.title,
+                                location: ev.location,
+                                description: ev.description,
+                                ...(projMeta ? { project_title: projMeta.project_title } : {}),
+                              },
+                              isProjectSync ? 'project-deadline-card' : 'shared-calendar-event'
                             );
                           }}
                         />
@@ -741,6 +823,12 @@ export const MobileDayBottomSheet: React.FC<MobileDayBottomSheetProps> = ({
                           <span className="inline-flex items-center gap-1 text-[11px] font-bold text-sky-700 bg-sky-50 px-2 py-0.5 rounded-full">
                             <MessageSquare className="w-3 h-3" />
                             {ev.comment_count}
+                          </span>
+                        )}
+                        {(ev.sub_event_count || 0) > 0 && (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-bold text-forest-800 bg-forest-50 px-2 py-0.5 rounded-full">
+                            <ListChecks className="w-3 h-3" />
+                            {ev.sub_event_done_count || 0}/{ev.sub_event_count}
                           </span>
                         )}
                         {isProposed && (
@@ -762,13 +850,132 @@ export const MobileDayBottomSheet: React.FC<MobileDayBottomSheetProps> = ({
                           </span>
                         )}
                       </div>
+
+                      {(() => {
+                        const daySubEvents = getSubEventsForInstanceDate(inst, selectedDate);
+                        if (daySubEvents.length === 0) return null;
+                        return (
+                          <div
+                            onClick={(e) => e.stopPropagation()}
+                            className="mt-2 pt-2 border-t border-ivory-200 space-y-1.5"
+                          >
+                            {daySubEvents.map((sub) => {
+                              const subKey = `mobile-sub-${sub.id}`;
+                              const subTranslated = translator.isTranslated(subKey);
+                              const showSubTrans = translator.shouldShowButton(sub.title, sub.location, sub.memo);
+                              const subTitle = translator.getText(subKey, 'title', sub.title);
+                              const subLocation = translator.getText(subKey, 'location', sub.location);
+                              const subMemo = translator.getText(subKey, 'memo', sub.memo);
+                              const attCount = sub.attachments?.length || 0;
+                              const remCount = sub.reminders?.length || 0;
+
+                              return (
+                                <div
+                                  key={sub.id}
+                                  className={`flex items-start gap-2 px-2 py-1.5 rounded-xl border text-xs transition ${
+                                    sub.is_done
+                                      ? 'bg-ivory-50/80 border-ivory-200 text-charcoal-400'
+                                      : 'bg-ivory-50/40 border-ivory-200 text-charcoal-800'
+                                  }`}
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      onToggleSubEventDone?.(ev, sub);
+                                    }}
+                                    aria-label={
+                                      sub.is_done
+                                        ? L('완료 해제', '完了を解除', 'Mark incomplete')
+                                        : L('완료 표시', '完了にする', 'Mark complete')
+                                    }
+                                    className={`mt-0.5 w-4.5 h-4.5 rounded border flex items-center justify-center shrink-0 transition ${
+                                      sub.is_done
+                                        ? 'bg-emerald-600 border-emerald-700 text-white'
+                                        : 'bg-white border-charcoal-300 text-transparent'
+                                    }`}
+                                  >
+                                    <Check className="w-3 h-3 stroke-[3]" />
+                                  </button>
+
+                                  <div
+                                    onClick={() => {
+                                      onClose();
+                                      onOpenEventDetail(ev.id);
+                                    }}
+                                    className="min-w-0 flex-1 space-y-0.5"
+                                  >
+                                    <div className="flex items-start gap-1.5 flex-wrap">
+                                      <span className="text-[10px] font-bold tabular-nums text-forest-800 bg-white border border-ivory-300 px-1.5 py-0.5 rounded shrink-0">
+                                        {sub.start_time
+                                          ? `${sub.start_time}${sub.end_time ? `~${sub.end_time}` : ''}`
+                                          : L('미정', '未定', 'TBD')}
+                                      </span>
+                                      <span
+                                        className={`font-semibold leading-snug ${
+                                          sub.is_done ? 'line-through text-charcoal-400' : 'text-charcoal-900'
+                                        } ${subTranslated ? 'break-words' : 'truncate flex-1 min-w-0'}`}
+                                      >
+                                        {subTitle}
+                                      </span>
+                                    </div>
+
+                                    {(sub.location || attCount > 0 || remCount > 0 || sub.url || showSubTrans) && (
+                                      <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-charcoal-500">
+                                        {sub.location && (
+                                          <span className={subTranslated ? 'break-words' : 'truncate max-w-[160px]'}>
+                                            📍 {subLocation}
+                                          </span>
+                                        )}
+                                        {attCount > 0 && (
+                                          <span className="inline-flex items-center gap-0.5 text-charcoal-600">
+                                            <Paperclip className="w-2.5 h-2.5" />
+                                            {attCount}
+                                          </span>
+                                        )}
+                                        {remCount > 0 && (
+                                          <span className="inline-flex items-center gap-0.5 text-forest-700">
+                                            <Bell className="w-2.5 h-2.5" />
+                                            {remCount}
+                                          </span>
+                                        )}
+                                        {sub.url && <ExternalLink className="w-2.5 h-2.5 text-sky-700" />}
+                                        <TranslateButton
+                                          visible={showSubTrans}
+                                          translated={subTranslated}
+                                          loading={translator.isTranslating(subKey)}
+                                          error={translator.getError(subKey)}
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            void translator.toggleTranslate(
+                                              subKey,
+                                              { title: sub.title, location: sub.location, memo: sub.memo },
+                                              'shared-calendar-sub-event'
+                                            );
+                                          }}
+                                        />
+                                      </div>
+                                    )}
+
+                                    {sub.memo && subTranslated && (
+                                      <p className="text-[11px] text-charcoal-600 whitespace-pre-wrap break-words leading-relaxed pt-0.5">
+                                        {subMemo}
+                                      </p>
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        );
+                      })()}
                     </div>
                   </div>
                 </div>
               );
             })
           )}
-          {dayEvents.length > 0 && (
+          {dayEvents.some((inst) => !inst.event.is_project_sync) && (
             <div className="pt-1 text-center text-[11px] text-charcoal-400">
               💡 {L('일정 카드를 꾹 눌러 달력의 다른 날짜로 드래그해 이동·복사할 수 있습니다.', '予定カードを長押しして別の日へドラッグすると移動・コピーできます。', 'Long-press any card and drag onto another date to Move or Copy.')}
             </div>

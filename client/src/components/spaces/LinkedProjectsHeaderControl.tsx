@@ -53,7 +53,7 @@ export const LinkedProjectsHeaderControl: React.FC<LinkedProjectsHeaderControlPr
           `Open linked project: ${proj.title}`
         )}
       >
-        <BookMarked className="w-3.5 h-3.5 text-indigo-700 shrink-0" />
+        <span className="shrink-0 leading-none text-xs">{proj.emoji || '📌'}</span>
         <span className="truncate hidden sm:inline">{proj.title}</span>
         <ExternalLink className="w-3 h-3 text-indigo-500 shrink-0" />
       </button>
@@ -102,9 +102,11 @@ export const LinkedProjectsHeaderControl: React.FC<LinkedProjectsHeaderControlPr
               >
                 <div className="flex items-center gap-2 min-w-0">
                   <span
-                    className="w-2.5 h-2.5 rounded-full shrink-0"
-                    style={{ backgroundColor: proj.color || '#1B4D3E' }}
-                  />
+                    className="inline-flex items-center justify-center w-5 h-5 rounded-md text-[11px] shrink-0"
+                    style={{ backgroundColor: `${proj.color || '#1B4D3E'}1A`, border: `1px solid ${proj.color || '#1B4D3E'}40` }}
+                  >
+                    {proj.emoji || '📌'}
+                  </span>
                   <span className="font-bold text-charcoal-900 truncate">{proj.title}</span>
                 </div>
                 <ExternalLink className="w-3 h-3 text-indigo-500 shrink-0" />

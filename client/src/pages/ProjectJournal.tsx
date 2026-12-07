@@ -129,6 +129,29 @@ interface JournalInboxItem {
 }
 
 const COLOR_PRESETS = ['#1B4D3E', '#0369A1', '#7C3AED', '#C2410C', '#B45309', '#334155'];
+const DEFAULT_PROJECT_EMOJI = '📌';
+const PROJECT_EMOJI_PRESETS = [
+  '📌', '🎯', '🚀', '💼', '📋', '🛠️', '✨', '📊',
+  '🤝', '🗓️', '💡', '🔥', '🌿', '⛳', '🏠', '🎉',
+];
+
+function extractSingleProjectEmoji(raw: string): string {
+  const cleaned = String(raw || '').replace(/[\r\n\t\u0000-\u001F\u007F]/g, '').trim();
+  if (!cleaned) return DEFAULT_PROJECT_EMOJI;
+  try {
+    if (typeof Intl !== 'undefined' && typeof (Intl as any).Segmenter === 'function') {
+      const seg = new (Intl as any).Segmenter('en', { granularity: 'grapheme' });
+      for (const part of seg.segment(cleaned)) {
+        const g = String(part?.segment || '').trim();
+        if (g) return g.length <= 16 ? g : DEFAULT_PROJECT_EMOJI;
+      }
+    }
+  } catch {
+    // Fallback below
+  }
+  const firstChar = Array.from(cleaned).find((ch) => ch.trim().length > 0);
+  return firstChar && firstChar.length <= 16 ? firstChar : DEFAULT_PROJECT_EMOJI;
+}
 
 interface ProjectJournalProps {
   pendingInviteToken?: string | null;
@@ -269,6 +292,7 @@ export const ProjectJournal: React.FC<ProjectJournalProps> = ({
   const [formNextActionDate, setFormNextActionDate] = useState('');
   const [formThresholdDays, setFormThresholdDays] = useState(7);
   const [formColor, setFormColor] = useState('#1B4D3E');
+  const [formEmoji, setFormEmoji] = useState(DEFAULT_PROJECT_EMOJI);
   const [formAttachments, setFormAttachments] = useState<SharedAttachment[]>([]);
   const [formSpaceLinkMode, setFormSpaceLinkMode] = useState<'create' | 'link' | 'none'>('create');
   const [formLinkedSpaceId, setFormLinkedSpaceId] = useState('');
@@ -763,6 +787,7 @@ export const ProjectJournal: React.FC<ProjectJournalProps> = ({
     setFormNextActionDate('');
     setFormThresholdDays(7);
     setFormColor('#1B4D3E');
+    setFormEmoji(DEFAULT_PROJECT_EMOJI);
     setFormAttachments([]);
     setFormSpaceLinkMode('create');
     setFormLinkedSpaceId('');
@@ -791,6 +816,7 @@ export const ProjectJournal: React.FC<ProjectJournalProps> = ({
     setFormNextActionDate(proj.next_action_date || '');
     setFormThresholdDays(proj.stale_threshold_days || 7);
     setFormColor(proj.color || '#1B4D3E');
+    setFormEmoji(proj.emoji || DEFAULT_PROJECT_EMOJI);
     setFormAttachments(proj.attachments || []);
     setIsProjectModalOpen(true);
   };
@@ -811,6 +837,7 @@ export const ProjectJournal: React.FC<ProjectJournalProps> = ({
         next_action_date: formNextActionDate || null,
         stale_threshold_days: formThresholdDays,
         color: formColor,
+        emoji: extractSingleProjectEmoji(formEmoji),
         attachment_ids: formAttachments.map((a) => a.id),
         ...(!editingProject && formMode === 'COLLAB' && formPartnerType === 'SHARED'
           ? formSpaceLinkMode === 'create'
@@ -2058,9 +2085,11 @@ export const ProjectJournal: React.FC<ProjectJournalProps> = ({
         {/* Title & Intent */}
         <div className="flex items-start gap-2">
           <span
-            className="w-2.5 h-2.5 rounded-full shrink-0 mt-1.5"
-            style={{ backgroundColor: p.color || '#1B4D3E' }}
-          />
+            className="inline-flex items-center justify-center w-6 h-6 rounded-lg text-xs shrink-0 mt-0.5 shadow-2xs"
+            style={{ backgroundColor: `${p.color || '#1B4D3E'}1A`, border: `1px solid ${p.color || '#1B4D3E'}40` }}
+          >
+            {p.emoji || DEFAULT_PROJECT_EMOJI}
+          </span>
           <div className="min-w-0 flex-1">
             <h3 className="font-bold text-sm text-charcoal-900 leading-snug break-words">
               {tr.getText(`jproj-${p.id}`, 'title', p.title)}
@@ -2878,10 +2907,23 @@ export const ProjectJournal: React.FC<ProjectJournalProps> = ({
                 )}
               </div>
 
-              <h2 className="w-full text-lg sm:text-xl font-bold text-charcoal-900 break-words leading-snug">
-                {detailProject
-                  ? tr.getText(`jproj-${detailProject.id}`, 'title', detailProject.title)
-                  : '...'}
+              <h2 className="w-full text-lg sm:text-xl font-bold text-charcoal-900 break-words leading-snug flex items-center gap-2">
+                {detailProject && (
+                  <span
+                    className="inline-flex items-center justify-center w-7 h-7 rounded-lg text-base shrink-0"
+                    style={{
+                      backgroundColor: `${detailProject.color || '#1B4D3E'}1A`,
+                      border: `1px solid ${detailProject.color || '#1B4D3E'}40`,
+                    }}
+                  >
+                    {detailProject.emoji || DEFAULT_PROJECT_EMOJI}
+                  </span>
+                )}
+                <span className="min-w-0 break-words">
+                  {detailProject
+                    ? tr.getText(`jproj-${detailProject.id}`, 'title', detailProject.title)
+                    : '...'}
+                </span>
               </h2>
 
               {detailProject && (detailProject.pending_join_requests?.length || 0) > 0 && (
@@ -5075,6 +5117,58 @@ export const ProjectJournal: React.FC<ProjectJournalProps> = ({
                   ))}
                 </div>
               </div>
+            </div>
+
+            <div className="p-3 rounded-xl bg-ivory-50 border border-ivory-200 space-y-2">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <label className="font-bold text-charcoal-800">
+                  {L('대표 이모지 (달력 표시용 1개)', '代表絵文字（カレンダー表示用1つ）', 'Project Emoji (1 icon for calendar)')}
+                </label>
+                <span
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold text-white max-w-[180px] truncate"
+                  style={{ backgroundColor: formColor }}
+                >
+                  <span className="shrink-0 leading-none">{extractSingleProjectEmoji(formEmoji)}</span>
+                  <span className="truncate">
+                    {formTitle.trim() || L('캘린더 일정바 미리보기', 'カレンダー表示プレビュー', 'Calendar bar preview')}
+                  </span>
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {PROJECT_EMOJI_PRESETS.map((em) => {
+                  const selected = extractSingleProjectEmoji(formEmoji) === em;
+                  return (
+                    <button
+                      key={em}
+                      type="button"
+                      onClick={() => setFormEmoji(em)}
+                      className={`w-8 h-8 rounded-lg flex items-center justify-center text-base border transition ${
+                        selected
+                          ? 'bg-forest-50 border-forest-700 ring-1 ring-forest-700 scale-105'
+                          : 'bg-white border-ivory-300 hover:bg-ivory-100'
+                      }`}
+                    >
+                      {em}
+                    </button>
+                  );
+                })}
+                <input
+                  type="text"
+                  value={formEmoji}
+                  onChange={(e) => setFormEmoji(e.target.value)}
+                  onBlur={() => setFormEmoji(extractSingleProjectEmoji(formEmoji))}
+                  placeholder={DEFAULT_PROJECT_EMOJI}
+                  aria-label={L('이모지 직접 입력', '絵文字を直接入力', 'Custom emoji')}
+                  className="w-20 px-2 py-1.5 text-center text-sm bg-white border border-ivory-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-forest-700/30"
+                />
+              </div>
+              <p className="text-[11px] text-charcoal-500">
+                {L(
+                  '원하는 이모지를 선택하거나 직접 입력할 수 있습니다. 미지정 시 기본 📌 이모지가 사용됩니다.',
+                  'お好みの絵文字を選択または直接入力できます。未指定時は既定の📌が使われます。',
+                  'Pick a preset or type any emoji. Defaults to 📌 if left blank.'
+                )}
+              </p>
             </div>
 
             <div>

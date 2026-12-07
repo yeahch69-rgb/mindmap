@@ -4,6 +4,7 @@ import { prepareUploadFiles } from './imageResize';
 export type AttachmentEntityType =
   | 'EVENT'
   | 'EVENT_COMMENT'
+  | 'EVENT_SUB_EVENT'
   | 'THOUGHT'
   | 'THOUGHT_COMMENT'
   | 'PROJECT'

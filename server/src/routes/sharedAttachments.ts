@@ -21,6 +21,7 @@ import {
   getAttachmentsForEntity,
 } from '../services/sharedAttachments.js';
 import { broadcastSpaceUpdate } from '../utils/spaceRealtime.js';
+import { broadcastLinkedSpaceForProjectId } from '../utils/projectCalendarSync.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -67,6 +68,21 @@ function checkEntityPermission(
     const ev = db.prepare('SELECT id, space_id FROM calendar_events WHERE id = ?').get(entityId) as any;
     if (!ev) return { allowed: false, status: 404, error: '일정을 찾을 수 없습니다.' };
     const sid = Number(ev.space_id);
+    if (!checkSpaceMember(sid)) return { allowed: false, status: 403, error: '접근 권한이 없습니다.' };
+    return { allowed: true, spaceId: sid };
+  }
+
+  if (entityType === 'EVENT_SUB_EVENT') {
+    const se = db
+      .prepare(`
+        SELECT se.id, e.space_id
+        FROM calendar_sub_events se
+        INNER JOIN calendar_events e ON e.id = se.event_id
+        WHERE se.id = ?
+      `)
+      .get(entityId) as any;
+    if (!se) return { allowed: false, status: 404, error: '소일정을 찾을 수 없습니다.' };
+    const sid = Number(se.space_id);
     if (!checkSpaceMember(sid)) return { allowed: false, status: 403, error: '접근 권한이 없습니다.' };
     return { allowed: true, spaceId: sid };
   }
@@ -318,6 +334,9 @@ router.post('/entity/:entityType/:entityId', authenticateToken, (req: Request, r
     if (perm.spaceId) {
       broadcastSpaceUpdate(perm.spaceId, 'ATTACHMENT_UPDATED', { entityType, entityId, actorId: req.user!.id });
     }
+    if (perm.projectId && (entityType === 'PROJECT' || entityType === 'ENTRY')) {
+      broadcastLinkedSpaceForProjectId(perm.projectId, { entityType, entityId, actorId: req.user!.id });
+    }
 
     return res.json({ attachments });
   } catch (err) {
@@ -355,6 +374,9 @@ router.delete(
 
       if (perm.spaceId) {
         broadcastSpaceUpdate(perm.spaceId, 'ATTACHMENT_UPDATED', { entityType, entityId, actorId: req.user!.id });
+      }
+      if (perm.projectId && (entityType === 'PROJECT' || entityType === 'ENTRY')) {
+        broadcastLinkedSpaceForProjectId(perm.projectId, { entityType, entityId, actorId: req.user!.id });
       }
 
       return res.json({

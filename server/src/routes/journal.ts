@@ -17,6 +17,11 @@ import {
 } from '../services/sharedAttachments.js';
 import { broadcastSpaceUpdate } from '../utils/spaceRealtime.js';
 import {
+  broadcastLinkedSpaceForProjectId,
+  broadcastLinkedSpaceProjectUpdate,
+  normalizeProjectEmoji,
+} from '../utils/projectCalendarSync.js';
+import {
   addUserToProject,
   createJoinRequest,
   createLinkedSpaceForProjectInTx,
@@ -1006,6 +1011,7 @@ router.get('/overview', authenticateToken, (req: Request, res: Response) => {
 
       return {
         ...p,
+        emoji: normalizeProjectEmoji(p.emoji),
         invite_token: isOwner ? p.invite_token : null,
         member_invite_token: p.member_invite_token || null,
         turn_state,
@@ -1065,6 +1071,7 @@ router.post('/projects', authenticateToken, (req: Request, res: Response) => {
     next_action_date,
     stale_threshold_days = 7,
     color = '#1B4D3E',
+    emoji,
     linked_space_id,
   } = req.body || {};
 
@@ -1110,9 +1117,9 @@ router.post('/projects', authenticateToken, (req: Request, res: Response) => {
         INSERT INTO journal_projects (
           title, mode, is_private, partner_type, partner_name, invite_token, member_invite_token, active_turn_user_id,
           participants_json, intent_summary, initial_intent_summary, intent_modified, turn_state, next_action, next_action_date,
-          stale_threshold_days, last_activity_at, color, linked_space_id, created_by
+          stale_threshold_days, last_activity_at, color, emoji, linked_space_id, created_by
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         String(title).trim(),
         finalMode,
@@ -1131,6 +1138,7 @@ router.post('/projects', authenticateToken, (req: Request, res: Response) => {
         finalThreshold,
         nowJst,
         sanitizeColor(color),
+        normalizeProjectEmoji(emoji),
         requestedLinkSpaceId,
         userId
       );
@@ -1350,6 +1358,7 @@ router.get('/projects/:id', authenticateToken, (req: Request, res: Response) => 
     res.json({
       project: {
         ...project,
+        emoji: normalizeProjectEmoji(project.emoji),
         invite_token: isOwner ? project.invite_token : null,
         member_invite_token: project.member_invite_token || null,
         turn_state,
@@ -1444,6 +1453,8 @@ router.patch('/projects/:id', authenticateToken, async (req: Request, res: Respo
     const nextActionDate = body.next_action_date !== undefined ? (body.next_action_date ? String(body.next_action_date).trim() : null) : existing.next_action_date;
     const nextThreshold = body.stale_threshold_days !== undefined ? Math.min(90, Math.max(1, Number(body.stale_threshold_days) || 7)) : existing.stale_threshold_days;
     const nextColor = body.color !== undefined ? sanitizeColor(body.color) : existing.color;
+    const nextEmoji = body.emoji !== undefined ? normalizeProjectEmoji(body.emoji) : normalizeProjectEmoji(existing.emoji);
+    const existingLinkedSpaceId = existing.linked_space_id ? Number(existing.linked_space_id) : null;
     const nextParticipants =
       body.participants !== undefined
         ? parseParticipants(body.participants)
@@ -1469,6 +1480,7 @@ router.patch('/projects/:id', authenticateToken, async (req: Request, res: Respo
           next_action_date = ?,
           stale_threshold_days = ?,
           color = ?,
+          emoji = ?,
           last_activity_at = ?,
           updated_at = CURRENT_TIMESTAMP
       WHERE id = ?
@@ -1490,12 +1502,28 @@ router.patch('/projects/:id', authenticateToken, async (req: Request, res: Respo
       nextActionDate,
       nextThreshold,
       nextColor,
+      nextEmoji,
       nowJst,
       projectId
     );
 
     if (nextAction && nextAction !== existing.next_action) {
       ensureAndChainNextActionTopic(projectId, existing.next_action, nextAction, nextActionDate, userId);
+    } else if (nextAction && nextActionDate !== existing.next_action_date) {
+      const latestTopic = db
+        .prepare(
+          `SELECT id, content FROM journal_entries
+           WHERE project_id = ? AND (speaker_name = ? OR content LIKE '💡 → Next Step:%')
+           ORDER BY id DESC LIMIT 1`
+        )
+        .get(projectId, NEXT_STEP_TOPIC_MARKER) as { id: number; content: string } | undefined;
+      if (latestTopic && cleanTopicTitle(latestTopic.content) === cleanTopicTitle(nextAction)) {
+        const syncedDue =
+          nextActionDate && /^\d{4}-\d{2}-\d{2}$/.test(String(nextActionDate).trim())
+            ? String(nextActionDate).trim()
+            : null;
+        db.prepare('UPDATE journal_entries SET due_date = ? WHERE id = ?').run(syncedDue, latestTopic.id);
+      }
     }
     if (body.intent_summary !== undefined && nextIntent && nextIntent !== existing.intent_summary) {
       ensureAndChainIntentFocus(projectId, nextInitialIntent, nextIntent, nextIntentModified, userId);
@@ -1603,12 +1631,21 @@ router.patch('/projects/:id', authenticateToken, async (req: Request, res: Respo
         ? await updateEntityAttachments('PROJECT', projectId, body.attachment_ids, userId)
         : getAttachmentsForEntity('PROJECT', projectId);
 
+      const linkedSpaceLatest = getLinkedSpaceForProject(projectId, userId);
+      const spaceIdsToNotify = new Set<number>();
+      if (existingLinkedSpaceId) spaceIdsToNotify.add(existingLinkedSpaceId);
+      if (linkedSpaceLatest?.id) spaceIdsToNotify.add(Number(linkedSpaceLatest.id));
+      for (const sid of spaceIdsToNotify) {
+        broadcastLinkedSpaceProjectUpdate(sid, { projectId, actorId: userId });
+      }
+
       res.json({
         ...updated,
+        emoji: normalizeProjectEmoji(updated?.emoji),
         attachments: projectAttachments,
         invite_token: isCreator ? updated?.invite_token : null,
         member_invite_token: updated?.member_invite_token || null,
-        linked_space: getLinkedSpaceForProject(projectId, userId),
+        linked_space: linkedSpaceLatest,
         pending_join_requests: getPendingJoinRequestsForProject(projectId, userId),
         participants: parseParticipants(updated?.participants_json),
         members,
@@ -1959,6 +1996,7 @@ router.post('/projects/:id/members', authenticateToken, (req: Request, res: Resp
           addToSpaceToo: false,
           fromSpaceMember: true,
         });
+        broadcastLinkedSpaceForProjectId(projectId, { actorId: userId });
         res.status(201).json({
           pendingApproval: false,
           fromSpaceMember: true,
@@ -1998,6 +2036,7 @@ router.post('/projects/:id/members', authenticateToken, (req: Request, res: Resp
         source: 'PROJECT',
         addToSpaceToo: true,
       });
+      broadcastLinkedSpaceForProjectId(projectId, { actorId: userId });
       res.status(201).json({
         pendingApproval: false,
         members: getProjectMembers(projectId),
@@ -2055,6 +2094,7 @@ router.delete('/projects/:id/members/:memberUserId', authenticateToken, (req: Re
       actorId: userId,
       actorName: req.user!.name,
     });
+    broadcastLinkedSpaceForProjectId(projectId, { actorId: userId });
 
     res.json({ members: getProjectMembers(projectId), linked_space: getLinkedSpaceForProject(projectId, userId) });
   } catch (err: any) {
@@ -2089,6 +2129,7 @@ router.post('/projects/:id/join-requests/:requestId/approve', authenticateToken,
       actorName: req.user!.name,
       decision: 'APPROVED',
     });
+    broadcastLinkedSpaceForProjectId(projectId, { actorId: userId });
     res.json({
       ok: true,
       request: result.request,
@@ -2250,6 +2291,7 @@ router.post('/invites/accept', authenticateToken, (req: Request, res: Response) 
         fromSpaceMember: true,
         viaLink: true,
       });
+      broadcastLinkedSpaceProjectUpdate(linkedSpaceId, { projectId: Number(project.id), actorId: userId });
       res.json({
         project_id: project.id,
         title: project.title,
@@ -2270,6 +2312,7 @@ router.post('/invites/accept', authenticateToken, (req: Request, res: Response) 
         addToSpaceToo: true,
         viaLink: true,
       });
+      broadcastLinkedSpaceProjectUpdate(linkedSpaceId, { projectId: Number(project.id), actorId: userId });
       res.json({
         project_id: project.id,
         title: project.title,
@@ -2494,6 +2537,12 @@ router.post('/projects/:id/entries', authenticateToken, (req: Request, res: Resp
       `entry-${entryId}`
     );
 
+    broadcastLinkedSpaceProjectUpdate(existing.linked_space_id, {
+      projectId,
+      entryId,
+      actorId: userId,
+    });
+
     res.status(201).json({ ...created, attachments: linkedEntryAttachments });
   } catch (err: any) {
     res.status(500).json({ error: '기록 등록 실패: ' + err.message });
@@ -2689,6 +2738,8 @@ router.patch('/entries/:entryId', authenticateToken, async (req: Request, res: R
     const entryAttachments = hasIncomingAttachmentIds
       ? await updateEntityAttachments('ENTRY', entryId, incomingAttachmentIds!, userId)
       : getAttachmentsForEntity('ENTRY', entryId);
+
+    broadcastLinkedSpaceForProjectId(projectId, { entryId, actorId: userId });
 
     res.json({ ...mapEntryForViewer(updated, userId), revision_requests: [], attachments: entryAttachments });
   } catch (err: any) {
@@ -2894,6 +2945,7 @@ router.delete('/entries/:entryId', authenticateToken, async (req: Request, res: 
       );
     }
     await cleanupAttachmentsForEntities([{ entityType: 'ENTRY', entityIds: [entryId] }]);
+    broadcastLinkedSpaceForProjectId(Number(entry.project_id), { entryId, actorId: userId });
     notifyProjectPeers(
       {
         id: Number(entry.project_id),

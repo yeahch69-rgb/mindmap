@@ -145,6 +145,7 @@ export function initDatabase() {
       last_activity_at TEXT NOT NULL,
       stale_push_last_sent_at TEXT,
       color TEXT NOT NULL DEFAULT '#1B4D3E',
+      emoji TEXT NOT NULL DEFAULT '📌',
       linked_space_id INTEGER REFERENCES collab_spaces(id) ON DELETE SET NULL,
       created_by INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
@@ -430,6 +431,31 @@ export function initDatabase() {
     CREATE INDEX IF NOT EXISTS idx_calendar_event_comments_event
       ON calendar_event_comments(event_id, created_at ASC);
 
+    CREATE TABLE IF NOT EXISTS calendar_sub_events (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      event_id INTEGER NOT NULL REFERENCES calendar_events(id) ON DELETE CASCADE,
+      sub_date TEXT NOT NULL,
+      start_time TEXT,
+      end_time TEXT,
+      title TEXT NOT NULL,
+      location TEXT DEFAULT '',
+      memo TEXT DEFAULT '',
+      url TEXT DEFAULT '',
+      is_done INTEGER NOT NULL DEFAULT 0,
+      done_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      done_at TEXT,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      reminders_json TEXT NOT NULL DEFAULT '[]',
+      created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS idx_calendar_sub_events_event
+      ON calendar_sub_events(event_id, sub_date ASC, sort_order ASC, id ASC);
+    CREATE INDEX IF NOT EXISTS idx_calendar_sub_events_date
+      ON calendar_sub_events(sub_date);
+
     CREATE TABLE IF NOT EXISTS space_activities (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       space_id INTEGER NOT NULL REFERENCES collab_spaces(id) ON DELETE CASCADE,
@@ -582,6 +608,9 @@ export function initDatabase() {
   }
   if (!projColNames.has('linked_space_id')) {
     db.exec('ALTER TABLE journal_projects ADD COLUMN linked_space_id INTEGER REFERENCES collab_spaces(id) ON DELETE SET NULL;');
+  }
+  if (!projColNames.has('emoji')) {
+    db.exec("ALTER TABLE journal_projects ADD COLUMN emoji TEXT NOT NULL DEFAULT '📌';");
   }
   db.exec(`
     CREATE UNIQUE INDEX IF NOT EXISTS idx_journal_projects_member_invite_token

@@ -34,6 +34,7 @@ if (!fs.existsSync(SHARED_ATTACHMENTS_DIR)) {
 export type AttachmentEntityType =
   | 'EVENT'
   | 'EVENT_COMMENT'
+  | 'EVENT_SUB_EVENT'
   | 'THOUGHT'
   | 'THOUGHT_COMMENT'
   | 'PROJECT'
@@ -43,6 +44,7 @@ export type AttachmentEntityType =
 export const VALID_ATTACHMENT_ENTITY_TYPES = new Set<AttachmentEntityType>([
   'EVENT',
   'EVENT_COMMENT',
+  'EVENT_SUB_EVENT',
   'THOUGHT',
   'THOUGHT_COMMENT',
   'PROJECT',
@@ -646,11 +648,17 @@ export function collectSpaceAttachmentTargets(
   ).map((r) => Number(r.id));
 
   let eventCommentIds: number[] = [];
+  let subEventIds: number[] = [];
   if (eventIds.length > 0) {
     const ph = eventIds.map(() => '?').join(',');
     eventCommentIds = (
       db
         .prepare(`SELECT id FROM calendar_event_comments WHERE event_id IN (${ph})`)
+        .all(...eventIds) as Array<{ id: number }>
+    ).map((r) => Number(r.id));
+    subEventIds = (
+      db
+        .prepare(`SELECT id FROM calendar_sub_events WHERE event_id IN (${ph})`)
         .all(...eventIds) as Array<{ id: number }>
     ).map((r) => Number(r.id));
   }
@@ -672,6 +680,7 @@ export function collectSpaceAttachmentTargets(
   return [
     { entityType: 'EVENT', entityIds: eventIds },
     { entityType: 'EVENT_COMMENT', entityIds: eventCommentIds },
+    { entityType: 'EVENT_SUB_EVENT', entityIds: subEventIds },
     { entityType: 'THOUGHT', entityIds: thoughtIds },
     { entityType: 'THOUGHT_COMMENT', entityIds: thoughtCommentIds },
   ];

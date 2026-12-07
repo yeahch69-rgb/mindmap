@@ -133,6 +133,7 @@ export interface JournalProject {
   stale_threshold_days: number;
   last_activity_at: string;
   color: string;
+  emoji?: string;
   created_by: number;
   entry_count?: number;
   dialogue_count?: number;

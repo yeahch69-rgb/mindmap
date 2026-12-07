@@ -42,6 +42,7 @@ import {
   detachSharedAttachmentFromEntity,
   type SharedAttachment,
 } from '../../utils/sharedAttachments';
+import { EventSubEventsSection } from './EventSubEventsSection';
 
 interface EventDetailChatModalProps {
   isOpen: boolean;
@@ -50,6 +51,8 @@ interface EventDetailChatModalProps {
   showSpaceBadge?: boolean;
   eventId: number | null;
   realtimeTick: number;
+  autoOpenSubEventAdd?: boolean;
+  onConsumedAutoOpenSubEventAdd?: () => void;
   onEdit: (event: CalendarEventItem) => void;
   onStartMove: (event: CalendarEventItem) => void;
   onStartCopy: (event: CalendarEventItem) => void;
@@ -65,6 +68,8 @@ export const EventDetailChatModal: React.FC<EventDetailChatModalProps> = ({
   showSpaceBadge = false,
   eventId,
   realtimeTick,
+  autoOpenSubEventAdd = false,
+  onConsumedAutoOpenSubEventAdd,
   onEdit,
   onStartMove,
   onStartCopy,
@@ -596,6 +601,29 @@ export const EventDetailChatModal: React.FC<EventDetailChatModalProps> = ({
                 </button>
               ))}
             </div>
+          )}
+
+          {/* Sub-events Timeline Hub */}
+          {space && (
+            <EventSubEventsSection
+              spaceId={space.id}
+              event={event}
+              autoOpenAdd={autoOpenSubEventAdd}
+              onConsumedAutoOpenAdd={onConsumedAutoOpenSubEventAdd}
+              onSubEventsChanged={(nextSubEvents) => {
+                setEvent((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        sub_events: nextSubEvents,
+                        sub_event_count: nextSubEvents.length,
+                        sub_event_done_count: nextSubEvents.filter((s) => s.is_done).length,
+                      }
+                    : prev
+                );
+                onMutated();
+              }}
+            />
           )}
 
           {/* Per-Event Chat & Activity Stream */}

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Calendar, Clock, Link2, MapPin, Repeat, Sparkles } from 'lucide-react';
+import { Calendar, Clock, Link2, ListChecks, MapPin, Repeat, Sparkles } from 'lucide-react';
 import { api } from '../../api/client';
 import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
@@ -30,7 +30,7 @@ interface EventEditorModalProps {
   showSpaceBadge?: boolean;
   initialDate: string;
   editingEvent?: CalendarEventItem | null;
-  onSaved: (event: CalendarEventItem) => void;
+  onSaved: (event: CalendarEventItem, options?: { openSubEvents?: boolean }) => void;
 }
 
 export const EventEditorModal: React.FC<EventEditorModalProps> = ({
@@ -141,8 +141,7 @@ export const EventEditorModal: React.FC<EventEditorModalProps> = ({
     setAttendeeIds(nextSp.members.map((m) => m.user_id));
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const saveEvent = async (openSubEventsAfter = false) => {
     if (!effectiveSpace) return;
     if (!title.trim()) {
       setError(L('일정 제목을 입력해 주세요.', '予定タイトルを入力してください。', 'Please enter a title.'));
@@ -179,10 +178,10 @@ export const EventEditorModal: React.FC<EventEditorModalProps> = ({
           `/spaces/${effectiveSpace.id}/events/${editingEvent.id}`,
           payload
         );
-        onSaved(res.event);
+        onSaved(res.event, { openSubEvents: openSubEventsAfter });
       } else {
         const res = await api.post<{ event: CalendarEventItem }>(`/spaces/${effectiveSpace.id}/events`, payload);
-        onSaved(res.event);
+        onSaved(res.event, { openSubEvents: openSubEventsAfter });
       }
       onClose();
     } catch (err: any) {
@@ -190,6 +189,11 @@ export const EventEditorModal: React.FC<EventEditorModalProps> = ({
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await saveEvent(false);
   };
 
   if (!effectiveSpace) return null;
@@ -542,10 +546,21 @@ export const EventEditorModal: React.FC<EventEditorModalProps> = ({
           />
         </div>
 
-        <div className="flex justify-end gap-2 pt-2 border-t border-ivory-200">
+        <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-ivory-200">
           <Button type="button" variant="secondary" onClick={onClose}>
             {L('취소', 'キャンセル', 'Cancel')}
           </Button>
+          {!editingEvent && (
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={saving}
+              onClick={() => void saveEvent(true)}
+            >
+              <ListChecks className="w-3.5 h-3.5 mr-1 text-forest-700" />
+              {L('저장 후 소일정 추가', '保存して詳細予定を追加', 'Save & Add Sub-events')}
+            </Button>
+          )}
           <Button type="submit" disabled={saving}>
             {editingEvent ? L('수정 저장', '変更を保存', 'Save') : L('일정 등록', '予定を追加', 'Create')}
           </Button>

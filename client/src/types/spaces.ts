@@ -25,6 +25,7 @@ export interface LinkedProjectSummary {
   id: number;
   title: string;
   color: string;
+  emoji?: string;
   mode: string;
   created_by: number;
   owner_name?: string;
@@ -162,6 +163,30 @@ export type SharedEventReminder =
   | { type: 'RELATIVE'; minutes: number }
   | { type: 'ABSOLUTE'; date: string; time: string };
 
+export interface CalendarSubEventItem {
+  id: number;
+  event_id: number;
+  sub_date: string;
+  start_time: string | null;
+  end_time: string | null;
+  title: string;
+  location: string;
+  memo: string;
+  url: string;
+  is_done: boolean;
+  done_by: number | null;
+  done_by_name: string;
+  done_at: string | null;
+  sort_order: number;
+  reminders?: SharedEventReminder[];
+  attachments?: SharedAttachment[];
+  created_by: number | null;
+  creator_name: string;
+  updated_by: number | null;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface CalendarEventItem {
   id: number;
   space_id: number;
@@ -194,7 +219,41 @@ export interface CalendarEventItem {
   comment_count: number;
   total_log_count: number;
   attachments?: SharedAttachment[];
+  sub_events?: CalendarSubEventItem[];
+  sub_event_count?: number;
+  sub_event_done_count?: number;
   mindmap_links?: CrossLinkBadge[];
+  is_project_sync?: boolean;
+  project_sync?: ProjectCalendarSyncMeta | null;
+}
+
+export interface ProjectCalendarSyncMeta {
+  source_kind: 'NEXT_ACTION' | 'ENTRY';
+  project_id: number;
+  project_title: string;
+  project_emoji: string;
+  project_color: string;
+  entry_id: number | null;
+  entry_type: 'DIALOGUE_ME' | 'DIALOGUE_THEM' | 'INTENT' | 'PROGRESS' | null;
+  speaker_name: string | null;
+  author_id: number | null;
+  author_name: string;
+  due_date: string;
+  due_time: string | null;
+  entry_date: string | null;
+  entry_time: string | null;
+  turn_state: string;
+  intent_summary: string;
+}
+
+export interface ProjectCalendarSyncDetail extends ProjectCalendarSyncMeta {
+  space_id: number;
+  space_name: string;
+  space_color: string;
+  content: string;
+  creator_name: string;
+  created_at: string | null;
+  attachments: SharedAttachment[];
 }
 
 export interface CalendarEventComment {
