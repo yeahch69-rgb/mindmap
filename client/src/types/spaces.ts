@@ -254,6 +254,13 @@ export interface ProjectCalendarSyncDetail extends ProjectCalendarSyncMeta {
   creator_name: string;
   created_at: string | null;
   attachments: SharedAttachment[];
+  can_edit?: boolean;
+  can_complete?: boolean;
+}
+
+export interface ProjectJumpFocusTarget {
+  sourceKind: 'NEXT_ACTION' | 'ENTRY';
+  entryId?: number | null;
 }
 
 export interface CalendarEventComment {

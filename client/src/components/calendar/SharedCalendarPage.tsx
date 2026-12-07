@@ -29,7 +29,7 @@ import {
 } from 'lucide-react';
 import { api } from '../../api/client';
 import { useLanguage } from '../../context/LanguageContext';
-import { CalendarEventItem, CalendarSubEventItem, CollabSpace, SpaceAnniversary, SpaceSelection } from '../../types/spaces';
+import { CalendarEventItem, CalendarSubEventItem, CollabSpace, ProjectJumpFocusTarget, SpaceAnniversary, SpaceSelection } from '../../types/spaces';
 import {
   AnniversaryDDaySummary,
   AnniversaryOccurrence,
@@ -75,7 +75,7 @@ interface SharedCalendarPageProps {
   onOpenSpaceSettings: (space: CollabSpace) => void;
   onOpenActivityFeed: () => void;
   onJumpToThought: (thoughtId: number, spaceId?: number) => void;
-  onJumpToMindmapProject: (projectId: number) => void;
+  onJumpToMindmapProject: (projectId: number, focusTarget?: ProjectJumpFocusTarget) => void;
   onSpacesNeedRefresh: () => void;
   realtimeTick: number;
   initialFocusEventId?: number | null;
@@ -2777,6 +2777,10 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
         realtimeTick={realtimeTick}
         onClose={() => setProjectSyncDetailTarget(null)}
         onJumpToMindmapProject={onJumpToMindmapProject}
+        onMutated={() => {
+          void loadEvents();
+          onSpacesNeedRefresh();
+        }}
       />
 
       {/* Event Detail + Chat Modal */}

@@ -96,6 +96,7 @@ import {
   LinkableSpaceMemberItem,
   LinkableSpaceOption,
   MyPendingJoinRequest,
+  ProjectJumpFocusTarget,
 } from '../types/spaces';
 import { MindmapSendSource, SendFromMindmapModal } from '../components/spaces/SendFromMindmapModal';
 
@@ -157,6 +158,7 @@ interface ProjectJournalProps {
   pendingInviteToken?: string | null;
   onConsumePendingInvite?: () => void;
   initialProjectId?: number | null;
+  initialProjectFocus?: ProjectJumpFocusTarget | null;
   onConsumeInitialProjectId?: () => void;
   spaces?: CollabSpace[];
   activeSpaceId?: number | null;
@@ -171,6 +173,7 @@ export const ProjectJournal: React.FC<ProjectJournalProps> = ({
   pendingInviteToken,
   onConsumePendingInvite,
   initialProjectId,
+  initialProjectFocus = null,
   onConsumeInitialProjectId,
   spaces = [],
   activeSpaceId = null,
@@ -226,6 +229,9 @@ export const ProjectJournal: React.FC<ProjectJournalProps> = ({
   const [lastMindMapTab, setLastMindMapTab] = useState<'MINDMAP' | 'FREEMAP'>('MINDMAP');
   const [focusMindMapNodeKey, setFocusMindMapNodeKey] = useState<string | null>(null);
   const [highlightTimelineKey, setHighlightTimelineKey] = useState<string | null>(null);
+  const [pendingCalendarFocus, setPendingCalendarFocus] = useState<
+    ({ projectId: number } & ProjectJumpFocusTarget) | null
+  >(null);
   const [entryFilter, setEntryFilter] = useState<'ALL' | 'DIALOGUE' | 'INTENT' | 'IDEA' | 'PROGRESS'>('ALL');
   const [entrySortDesc, setEntrySortDesc] = useState(true);
 
@@ -596,9 +602,39 @@ export const ProjectJournal: React.FC<ProjectJournalProps> = ({
 
   useEffect(() => {
     if (!initialProjectId || !user) return;
+    if (initialProjectFocus) {
+      setPendingCalendarFocus({
+        projectId: initialProjectId,
+        ...initialProjectFocus,
+      });
+    }
     navigateProjectSelection(initialProjectId);
     onConsumeInitialProjectId?.();
-  }, [initialProjectId, user?.id, onConsumeInitialProjectId, navigateProjectSelection]);
+  }, [initialProjectId, initialProjectFocus, user?.id, onConsumeInitialProjectId, navigateProjectSelection]);
+
+  // Auto-focus & highlight the target Next Step or Timeline Entry when jumped from Shared Calendar
+  useEffect(() => {
+    if (!pendingCalendarFocus || isDetailLoading || !detailProject) return;
+    if (Number(detailProject.id) !== Number(pendingCalendarFocus.projectId)) return;
+
+    const nodeKey =
+      pendingCalendarFocus.sourceKind === 'ENTRY' && pendingCalendarFocus.entryId
+        ? `entry-${pendingCalendarFocus.entryId}`
+        : 'next-action';
+
+    setPendingCalendarFocus(null);
+    setDetailSubTab('TIMELINE');
+    setEntryFilter('ALL');
+    setHighlightTimelineKey(nodeKey);
+
+    window.setTimeout(() => {
+      const el = document.getElementById(`tl-node-${nodeKey}`);
+      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 120);
+    window.setTimeout(() => {
+      setHighlightTimelineKey((prev) => (prev === nodeKey ? null : prev));
+    }, 3500);
+  }, [pendingCalendarFocus, isDetailLoading, detailProject?.id, detailEntries.length]);
 
   useEffect(() => {
     if (!pendingInviteToken || !user) return;
@@ -3375,11 +3411,18 @@ export const ProjectJournal: React.FC<ProjectJournalProps> = ({
                     })()}
 
                     {/* Next Step Card */}
-                    <div className={`p-3 rounded-xl border space-y-2 ${
-                      !detailProject.next_action && detailProject.turn_state !== 'DONE' && detailProject.turn_state !== 'HOLD'
-                        ? 'bg-rose-50/70 border-rose-300'
-                        : 'bg-forest-50/60 border-forest-200'
-                    }`}>
+                    <div
+                      id="tl-node-next-action"
+                      className={`p-3 rounded-xl border space-y-2 transition ${
+                        !detailProject.next_action && detailProject.turn_state !== 'DONE' && detailProject.turn_state !== 'HOLD'
+                          ? 'bg-rose-50/70 border-rose-300'
+                          : 'bg-forest-50/60 border-forest-200'
+                      } ${
+                        highlightTimelineKey === 'next-action'
+                          ? 'ring-2 ring-inset ring-amber-500 border-amber-500 shadow-md'
+                          : ''
+                      }`}
+                    >
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-xs font-black text-charcoal-900 flex items-center gap-1.5">
                           <ArrowRight className="w-4 h-4 text-forest-700" />

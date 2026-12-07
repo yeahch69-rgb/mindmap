@@ -15,7 +15,7 @@ import { ActivityFeedModal } from './components/spaces/ActivityFeedModal';
 import { SharedCalendarPage } from './components/calendar/SharedCalendarPage';
 import { SharedThoughtsPage } from './components/thoughts/SharedThoughtsPage';
 import { ProjectJournal } from './pages/ProjectJournal';
-import { CollabSpace, MainNavTab, MyPendingJoinRequest, SpaceSelection } from './types/spaces';
+import { CollabSpace, MainNavTab, MyPendingJoinRequest, ProjectJumpFocusTarget, SpaceSelection } from './types/spaces';
 
 const ACTIVE_TAB_KEY = 'pj_active_tab';
 const ACTIVE_SPACE_KEY = 'pj_active_space_id';
@@ -51,6 +51,7 @@ const AppShell: React.FC = () => {
       return null;
     }
   });
+  const [initialProjectFocus, setInitialProjectFocus] = useState<ProjectJumpFocusTarget | null>(null);
 
   const [activeTab, setActiveTabState] = useState<MainNavTab>(() => {
     try {
@@ -441,7 +442,10 @@ const AppShell: React.FC = () => {
   }, [deferredInstallPrompt]);
 
   const handleConsumePendingInvite = useCallback(() => setPendingInviteToken(null), []);
-  const handleConsumeInitialProjectId = useCallback(() => setInitialProjectId(null), []);
+  const handleConsumeInitialProjectId = useCallback(() => {
+    setInitialProjectId(null);
+    setInitialProjectFocus(null);
+  }, []);
   const handleConsumeCalendarFocus = useCallback(() => {
     setCalendarFocusEventId(null);
     setCalendarFocusDate(null);
@@ -493,8 +497,9 @@ const AppShell: React.FC = () => {
   );
 
   const handleJumpToMindmapProject = useCallback(
-    (projectId: number) => {
+    (projectId: number, focusTarget?: ProjectJumpFocusTarget) => {
       setInitialProjectId(projectId);
+      setInitialProjectFocus(focusTarget ?? null);
       setActiveTab('mindmap');
     },
     [setActiveTab]
@@ -678,6 +683,7 @@ const AppShell: React.FC = () => {
               pendingInviteToken={pendingInviteToken}
               onConsumePendingInvite={handleConsumePendingInvite}
               initialProjectId={initialProjectId}
+              initialProjectFocus={initialProjectFocus}
               onConsumeInitialProjectId={handleConsumeInitialProjectId}
               spaces={spaces}
               activeSpaceId={activeSpace?.id ?? defaultWriteSpace?.id ?? null}

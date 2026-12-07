@@ -1,7 +1,10 @@
 import { db } from '../db/database.js';
 import { getAttachmentsForEntities, getAttachmentsForEntity, SharedAttachmentDto } from '../services/sharedAttachments.js';
+import { syncContentAcrossLinkedEntities } from './crossLinkSync.js';
+import { getJstDateStr, getJstDateTimeStr, getJstTimeStr } from './jstTime.js';
 import { isProjectMemberOrOwner } from './linkedSpaceSync.js';
 import { broadcastSpaceUpdate } from './spaceRealtime.js';
+import { sendPushToUsers } from './webPush.js';
 
 export const DEFAULT_PROJECT_EMOJI = '📌';
 const NEXT_STEP_TOPIC_MARKER = '__NEXT_STEP_TOPIC__';
@@ -33,6 +36,8 @@ export interface ProjectCalendarSyncDetail extends ProjectCalendarSyncMeta {
   creator_name: string;
   created_at: string | null;
   attachments: SharedAttachmentDto[];
+  can_edit: boolean;
+  can_complete: boolean;
 }
 
 export function normalizeProjectEmoji(raw: unknown): string {
@@ -597,6 +602,8 @@ export function getProjectCalendarSyncDetail(
         turn_state: project.turn_state || 'MY_TURN',
         intent_summary: String(project.intent_summary || '').trim(),
         attachments: mergedAttachments,
+        can_edit: true,
+        can_complete: true,
       },
     };
   }
@@ -689,6 +696,400 @@ export function getProjectCalendarSyncDetail(
       turn_state: project.turn_state || 'MY_TURN',
       intent_summary: String(project.intent_summary || '').trim(),
       attachments,
+      can_edit: Number(entry.author_id) === Number(userId),
+      can_complete: true,
     },
   };
+}
+
+function notifyMindmapProjectPeers(
+  project: { id: number; title: string; mode: string; created_by: number },
+  actorUserId: number,
+  msgs: { ko: string; ja: string; en: string },
+  tagSuffix: string
+) {
+  if (project.mode !== 'COLLAB') return;
+  const members = db
+    .prepare('SELECT user_id FROM journal_project_members WHERE project_id = ?')
+    .all(Number(project.id)) as Array<{ user_id: number }>;
+  const peerIds = Array.from(
+    new Set([Number(project.created_by), ...members.map((m) => Number(m.user_id))])
+  ).filter((id) => id > 0 && id !== Number(actorUserId));
+  if (peerIds.length === 0) return;
+
+  const title = `📌 ${project.title}`;
+  void sendPushToUsers(peerIds, {
+    titleKo: title,
+    bodyKo: msgs.ko,
+    titleJa: title,
+    bodyJa: msgs.ja,
+    titleEn: title,
+    bodyEn: msgs.en,
+    projectId: Number(project.id),
+    tag: `mindmap-${project.id}-${tagSuffix}`,
+  });
+}
+
+/**
+ * In-place edit for an auto-synced project deadline item directly from Shared Calendar.
+ */
+export function updateProjectCalendarSyncItem(params: {
+  spaceId: number;
+  sourceKind: 'next-action' | 'entry';
+  targetId: number;
+  userId: number;
+  actorName: string;
+  content: string;
+  dueDate: string | null;
+  dueTime?: string | null;
+}):
+  | { ok: true; removedFromCalendar: boolean; detail: ProjectCalendarSyncDetail | null }
+  | { ok: false; status: number; error: string } {
+  const { spaceId, sourceKind, targetId, userId, actorName } = params;
+  const cleanContent = String(params.content || '').trim();
+  const nextDueDate =
+    params.dueDate === null || params.dueDate === ''
+      ? null
+      : isValidYmd(params.dueDate)
+        ? params.dueDate.trim()
+        : null;
+  if (params.dueDate !== null && params.dueDate !== '' && !nextDueDate) {
+    return { ok: false, status: 400, error: '올바른 날짜(YYYY-MM-DD)를 입력해 주세요.' };
+  }
+  const nowJst = getJstDateTimeStr();
+
+  if (sourceKind === 'next-action') {
+    if (!cleanContent) {
+      return { ok: false, status: 400, error: '내용을 입력해 주세요.' };
+    }
+    const project = db.prepare('SELECT * FROM journal_projects WHERE id = ?').get(targetId) as any;
+    if (!project) {
+      return { ok: false, status: 404, error: '연동된 프로젝트를 찾을 수 없습니다.' };
+    }
+    if (!isProjectMemberOrOwner(Number(project.id), Number(project.created_by), userId)) {
+      return { ok: false, status: 403, error: '프로젝트 접근 권한이 없습니다.' };
+    }
+    if (
+      Number(project.linked_space_id) !== spaceId ||
+      project.mode !== 'COLLAB' ||
+      project.turn_state === 'DONE' ||
+      project.turn_state === 'HOLD'
+    ) {
+      return { ok: false, status: 404, error: '더 이상 공유 캘린더에 연동되지 않는 항목입니다.' };
+    }
+
+    const prevNextActionClean = cleanTopicTitle(project.next_action);
+
+    db.transaction(() => {
+      db.prepare(`
+        UPDATE journal_projects
+        SET next_action = ?,
+            next_action_date = ?,
+            last_activity_at = ?,
+            updated_at = CURRENT_TIMESTAMP
+        WHERE id = ?
+      `).run(cleanContent, nextDueDate, nowJst, targetId);
+
+      const latestTopic = db
+        .prepare(
+          `SELECT id, content FROM journal_entries
+           WHERE project_id = ? AND (speaker_name = ? OR content LIKE '💡 → Next Step:%')
+           ORDER BY id DESC LIMIT 1`
+        )
+        .get(targetId, NEXT_STEP_TOPIC_MARKER) as { id: number; content: string } | undefined;
+
+      if (latestTopic && (!prevNextActionClean || cleanTopicTitle(latestTopic.content) === prevNextActionClean)) {
+        db.prepare('UPDATE journal_entries SET content = ?, due_date = ? WHERE id = ?').run(
+          cleanContent,
+          nextDueDate,
+          latestTopic.id
+        );
+      }
+    })();
+
+    notifyMindmapProjectPeers(
+      { id: targetId, title: project.title, mode: project.mode, created_by: Number(project.created_by) },
+      userId,
+      {
+        ko: `✏️ ${actorName}님이 다음 할 일을 수정했습니다: ${cleanContent.slice(0, 60)}${nextDueDate ? ` (${nextDueDate})` : ''}`,
+        ja: `✏️ ${actorName}さんが次のアクションを更新しました: ${cleanContent.slice(0, 60)}${nextDueDate ? ` (${nextDueDate})` : ''}`,
+        en: `✏️ ${actorName} updated Next Step: ${cleanContent.slice(0, 60)}${nextDueDate ? ` (${nextDueDate})` : ''}`,
+      },
+      `next-action-edit-${targetId}`
+    );
+
+    broadcastLinkedSpaceProjectUpdate(spaceId, { projectId: targetId, actorId: userId });
+
+    if (!nextDueDate) {
+      return { ok: true, removedFromCalendar: true, detail: null };
+    }
+    const refreshed = getProjectCalendarSyncDetail(spaceId, 'next-action', targetId, userId);
+    if (!refreshed.ok) {
+      return { ok: true, removedFromCalendar: true, detail: null };
+    }
+    return { ok: true, removedFromCalendar: false, detail: refreshed.detail };
+  }
+
+  // sourceKind === 'entry'
+  const entry = db.prepare('SELECT * FROM journal_entries WHERE id = ?').get(targetId) as any;
+  if (!entry) {
+    return { ok: false, status: 404, error: '연동된 마감 기록을 찾을 수 없습니다.' };
+  }
+  const projectId = Number(entry.project_id);
+  const project = db.prepare('SELECT * FROM journal_projects WHERE id = ?').get(projectId) as any;
+  if (!project) {
+    return { ok: false, status: 404, error: '연동된 프로젝트를 찾을 수 없습니다.' };
+  }
+  if (!isProjectMemberOrOwner(Number(project.id), Number(project.created_by), userId)) {
+    return { ok: false, status: 403, error: '프로젝트 접근 권한이 없습니다.' };
+  }
+  if (Number(entry.author_id) !== Number(userId)) {
+    return { ok: false, status: 403, error: '본인이 작성한 기록만 직접 수정할 수 있습니다.' };
+  }
+  if (
+    Number(project.linked_space_id) !== spaceId ||
+    project.mode !== 'COLLAB' ||
+    project.turn_state === 'DONE' ||
+    project.turn_state === 'HOLD'
+  ) {
+    return { ok: false, status: 404, error: '더 이상 공유 캘린더에 연동되지 않는 항목입니다.' };
+  }
+  if (entry.entry_type === 'PROGRESS') {
+    return { ok: false, status: 404, error: '마감일이 지정된 미완료 기록이 아닙니다.' };
+  }
+  const existingAttCount = getAttachmentsForEntity('ENTRY', targetId).length;
+  if (!cleanContent && existingAttCount === 0) {
+    return { ok: false, status: 400, error: '내용을 입력해 주세요.' };
+  }
+
+  const nextDueTime = nextDueDate ? normalizeTime(params.dueTime) : null;
+
+  db.transaction(() => {
+    db.prepare(`
+      UPDATE journal_entries
+      SET content = ?, due_date = ?, due_time = ?
+      WHERE id = ?
+    `).run(cleanContent, nextDueDate, nextDueTime, targetId);
+
+    db.prepare(`
+      UPDATE journal_entry_revision_requests
+      SET status = 'RESOLVED', resolved_at = CURRENT_TIMESTAMP
+      WHERE entry_id = ? AND status = 'OPEN'
+    `).run(targetId);
+
+    db.prepare('UPDATE journal_projects SET last_activity_at = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?').run(
+      nowJst,
+      projectId
+    );
+  })();
+
+  if (cleanContent !== String(entry.content || '').trim()) {
+    syncContentAcrossLinkedEntities('ENTRY', targetId, { content: cleanContent }, userId);
+  }
+
+  notifyMindmapProjectPeers(
+    { id: projectId, title: project.title, mode: project.mode, created_by: Number(project.created_by) },
+    userId,
+    {
+      ko: `✏️ ${actorName}님이 타임라인 기록을 수정했습니다: ${cleanContent.slice(0, 60)}`,
+      ja: `✏️ ${actorName}さんがタイムライン記録を更新しました: ${cleanContent.slice(0, 60)}`,
+      en: `✏️ ${actorName} edited a timeline entry: ${cleanContent.slice(0, 60)}`,
+    },
+    `entry-edit-${targetId}`
+  );
+
+  broadcastLinkedSpaceProjectUpdate(spaceId, { projectId, entryId: targetId, actorId: userId });
+
+  if (!nextDueDate) {
+    return { ok: true, removedFromCalendar: true, detail: null };
+  }
+  const refreshed = getProjectCalendarSyncDetail(spaceId, 'entry', targetId, userId);
+  if (!refreshed.ok) {
+    return { ok: true, removedFromCalendar: true, detail: null };
+  }
+  return { ok: true, removedFromCalendar: false, detail: refreshed.detail };
+}
+
+/**
+ * In-place completion for an auto-synced project deadline item directly from Shared Calendar.
+ */
+export function completeProjectCalendarSyncItem(params: {
+  spaceId: number;
+  sourceKind: 'next-action' | 'entry';
+  targetId: number;
+  userId: number;
+  actorName: string;
+  note?: string;
+}):
+  | { ok: true; completedEntryId: number }
+  | { ok: false; status: number; error: string } {
+  const { spaceId, sourceKind, targetId, userId, actorName } = params;
+  const customNote = String(params.note || '').trim();
+  const todayJst = getJstDateStr();
+  const timeJst = getJstTimeStr();
+  const nowJst = getJstDateTimeStr();
+
+  if (sourceKind === 'next-action') {
+    const project = db.prepare('SELECT * FROM journal_projects WHERE id = ?').get(targetId) as any;
+    if (!project) {
+      return { ok: false, status: 404, error: '연동된 프로젝트를 찾을 수 없습니다.' };
+    }
+    if (!isProjectMemberOrOwner(Number(project.id), Number(project.created_by), userId)) {
+      return { ok: false, status: 403, error: '프로젝트 접근 권한이 없습니다.' };
+    }
+    if (
+      Number(project.linked_space_id) !== spaceId ||
+      project.mode !== 'COLLAB' ||
+      project.turn_state === 'DONE' ||
+      project.turn_state === 'HOLD'
+    ) {
+      return { ok: false, status: 404, error: '더 이상 공유 캘린더에 연동되지 않는 항목입니다.' };
+    }
+    const nextActionClean = cleanTopicTitle(project.next_action);
+    if (!nextActionClean) {
+      return { ok: false, status: 404, error: '마감일이 지정된 다음 할 일이 없습니다.' };
+    }
+
+    const progressContent = customNote || nextActionClean;
+
+    const completedEntryId = db.transaction(() => {
+      const topicRows = db
+        .prepare(
+          `SELECT id, content FROM journal_entries
+           WHERE project_id = ? AND (speaker_name = ? OR content LIKE '💡 → Next Step:%')
+           ORDER BY id DESC`
+        )
+        .all(targetId, NEXT_STEP_TOPIC_MARKER) as Array<{ id: number; content: string }>;
+      let topicEntryId = topicRows.find((t) => cleanTopicTitle(t.content) === nextActionClean)?.id ?? null;
+
+      if (!topicEntryId) {
+        const insTopic = db
+          .prepare(
+            `INSERT INTO journal_entries (project_id, entry_type, speaker_name, content, entry_date, entry_time, due_date, author_id)
+             VALUES (?, 'INTENT', ?, ?, ?, ?, ?, ?)`
+          )
+          .run(
+            targetId,
+            NEXT_STEP_TOPIC_MARKER,
+            nextActionClean,
+            todayJst,
+            timeJst,
+            isValidYmd(project.next_action_date) ? project.next_action_date.trim() : null,
+            Number(project.created_by) || userId
+          );
+        topicEntryId = Number(insTopic.lastInsertRowid);
+      }
+
+      const insProg = db
+        .prepare(
+          `INSERT INTO journal_entries (
+            project_id, entry_type, speaker_name, content, entry_date, entry_time,
+            due_date, due_time, completed_target_type, completed_target_id, author_id
+          ) VALUES (?, 'PROGRESS', NULL, ?, ?, ?, NULL, NULL, 'ENTRY', ?, ?)`
+        )
+        .run(targetId, progressContent, todayJst, timeJst, topicEntryId, userId);
+
+      db.prepare(`
+        UPDATE journal_projects
+        SET next_action = NULL,
+            next_action_date = NULL,
+            last_activity_at = ?,
+            updated_at = CURRENT_TIMESTAMP
+        WHERE id = ?
+      `).run(nowJst, targetId);
+
+      return Number(insProg.lastInsertRowid);
+    })();
+
+    const snippet = progressContent.slice(0, 70);
+    notifyMindmapProjectPeers(
+      { id: targetId, title: project.title, mode: project.mode, created_by: Number(project.created_by) },
+      userId,
+      {
+        ko: `✅ ${actorName}님이 완료 기록을 남겼습니다: ${snippet}`,
+        ja: `✅ ${actorName}さんが完了記録を追加しました: ${snippet}`,
+        en: `✅ ${actorName} logged completion: ${snippet}`,
+      },
+      `entry-${completedEntryId}`
+    );
+
+    broadcastLinkedSpaceProjectUpdate(spaceId, { projectId: targetId, entryId: completedEntryId, actorId: userId });
+
+    return { ok: true, completedEntryId };
+  }
+
+  // sourceKind === 'entry'
+  const entry = db.prepare('SELECT * FROM journal_entries WHERE id = ?').get(targetId) as any;
+  if (!entry) {
+    return { ok: false, status: 404, error: '연동된 마감 기록을 찾을 수 없습니다.' };
+  }
+  const projectId = Number(entry.project_id);
+  const project = db.prepare('SELECT * FROM journal_projects WHERE id = ?').get(projectId) as any;
+  if (!project) {
+    return { ok: false, status: 404, error: '연동된 프로젝트를 찾을 수 없습니다.' };
+  }
+  if (!isProjectMemberOrOwner(Number(project.id), Number(project.created_by), userId)) {
+    return { ok: false, status: 403, error: '프로젝트 접근 권한이 없습니다.' };
+  }
+  if (
+    Number(project.linked_space_id) !== spaceId ||
+    project.mode !== 'COLLAB' ||
+    project.turn_state === 'DONE' ||
+    project.turn_state === 'HOLD'
+  ) {
+    return { ok: false, status: 404, error: '더 이상 공유 캘린더에 연동되지 않는 항목입니다.' };
+  }
+  if (entry.entry_type === 'PROGRESS') {
+    return { ok: false, status: 404, error: '마감일이 지정된 미완료 기록이 아닙니다.' };
+  }
+
+  const alreadyCompleted = Boolean(
+    db
+      .prepare(
+        `SELECT 1 FROM journal_entries
+         WHERE project_id = ? AND entry_type = 'PROGRESS'
+           AND completed_target_type = 'ENTRY' AND completed_target_id = ?
+         LIMIT 1`
+      )
+      .get(projectId, targetId)
+  );
+  if (alreadyCompleted) {
+    return { ok: false, status: 404, error: '이미 완료된 마감 기록입니다.' };
+  }
+
+  const entrySummary = cleanTopicTitle(entry.content);
+  const progressContent = customNote || entrySummary || '완료';
+
+  const completedEntryId = db.transaction(() => {
+    const insProg = db
+      .prepare(
+        `INSERT INTO journal_entries (
+          project_id, entry_type, speaker_name, content, entry_date, entry_time,
+          due_date, due_time, completed_target_type, completed_target_id, author_id
+        ) VALUES (?, 'PROGRESS', NULL, ?, ?, ?, NULL, NULL, 'ENTRY', ?, ?)`
+      )
+      .run(projectId, progressContent, todayJst, timeJst, targetId, userId);
+
+    db.prepare('UPDATE journal_projects SET last_activity_at = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?').run(
+      nowJst,
+      projectId
+    );
+    return Number(insProg.lastInsertRowid);
+  })();
+
+  const snippet = progressContent.slice(0, 70);
+  notifyMindmapProjectPeers(
+    { id: projectId, title: project.title, mode: project.mode, created_by: Number(project.created_by) },
+    userId,
+    {
+      ko: `✅ ${actorName}님이 완료 기록을 남겼습니다: ${snippet}`,
+      ja: `✅ ${actorName}さんが完了記録を追加しました: ${snippet}`,
+      en: `✅ ${actorName} logged completion: ${snippet}`,
+    },
+    `entry-${completedEntryId}`
+  );
+
+  broadcastLinkedSpaceProjectUpdate(spaceId, { projectId, entryId: completedEntryId, actorId: userId });
+
+  return { ok: true, completedEntryId };
 }

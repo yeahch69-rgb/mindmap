@@ -60,8 +60,10 @@ import {
 import { getSyncedShiftsForSpace } from '../services/nygcShiftSync.js';
 import {
   buildAutoSyncedProjectEventsForSpaces,
+  completeProjectCalendarSyncItem,
   getProjectCalendarSyncDetail,
   sortMergedCalendarEvents,
+  updateProjectCalendarSyncItem,
 } from '../utils/projectCalendarSync.js';
 
 const router = Router();
@@ -1736,6 +1738,78 @@ router.get('/:spaceId/project-deadlines/:sourceKind/:targetId', (req: Request, r
   }
 
   res.json({ detail: result.detail });
+});
+
+router.patch('/:spaceId/project-deadlines/:sourceKind/:targetId', (req: Request, res: Response) => {
+  const userId = req.user!.id;
+  const actorName = req.user!.name || '멤버';
+  const spaceId = Number(req.params.spaceId);
+  if (!getMembership(spaceId, userId)) {
+    res.status(403).json({ error: '접근 권한이 없습니다.' });
+    return;
+  }
+
+  const rawKind = String(req.params.sourceKind || '').trim().toLowerCase();
+  const targetId = Number(req.params.targetId);
+  if ((rawKind !== 'next-action' && rawKind !== 'entry') || !Number.isInteger(targetId) || targetId <= 0) {
+    res.status(400).json({ error: '잘못된 연동 마감 항목 요청입니다.' });
+    return;
+  }
+
+  const result = updateProjectCalendarSyncItem({
+    spaceId,
+    sourceKind: rawKind,
+    targetId,
+    userId,
+    actorName,
+    content: typeof req.body?.content === 'string' ? req.body.content : '',
+    dueDate: req.body?.due_date === undefined ? null : req.body.due_date,
+    dueTime: req.body?.due_time === undefined ? null : req.body.due_time,
+  });
+
+  if (!result.ok) {
+    res.status(result.status).json({ error: result.error });
+    return;
+  }
+
+  res.json({
+    ok: true,
+    removedFromCalendar: result.removedFromCalendar,
+    detail: result.detail,
+  });
+});
+
+router.post('/:spaceId/project-deadlines/:sourceKind/:targetId/complete', (req: Request, res: Response) => {
+  const userId = req.user!.id;
+  const actorName = req.user!.name || '멤버';
+  const spaceId = Number(req.params.spaceId);
+  if (!getMembership(spaceId, userId)) {
+    res.status(403).json({ error: '접근 권한이 없습니다.' });
+    return;
+  }
+
+  const rawKind = String(req.params.sourceKind || '').trim().toLowerCase();
+  const targetId = Number(req.params.targetId);
+  if ((rawKind !== 'next-action' && rawKind !== 'entry') || !Number.isInteger(targetId) || targetId <= 0) {
+    res.status(400).json({ error: '잘못된 연동 마감 항목 요청입니다.' });
+    return;
+  }
+
+  const result = completeProjectCalendarSyncItem({
+    spaceId,
+    sourceKind: rawKind,
+    targetId,
+    userId,
+    actorName,
+    note: typeof req.body?.note === 'string' ? req.body.note : undefined,
+  });
+
+  if (!result.ok) {
+    res.status(result.status).json({ error: result.error });
+    return;
+  }
+
+  res.json({ ok: true, completedEntryId: result.completedEntryId });
 });
 
 router.post('/:spaceId/events', (req: Request, res: Response) => {
