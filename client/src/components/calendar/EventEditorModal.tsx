@@ -470,6 +470,7 @@ export const EventEditorModal: React.FC<EventEditorModalProps> = ({
           startDate={startDate}
           startTime={startTime}
           isAllDay={isAllDay}
+          recurrenceType={recurrenceType}
         />
 
         {/* Attendees */}

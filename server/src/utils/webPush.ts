@@ -16,8 +16,12 @@ import {
   SpaceAnniversaryRecord,
 } from './anniversaryLunar.js';
 import {
+  findDueEventReminders,
+  findDueSubEventReminders,
+  formatOffsetTimeReminderLocalized,
   formatRelativeReminderLocalized,
   resolveStoredEventReminders,
+  ymdToEpochMinutes,
 } from './sharedEventReminders.js';
 
 const pushHttpsAgent = new https.Agent({
@@ -474,49 +478,6 @@ async function runJournalReminderChecks() {
   }
 }
 
-function eventOccursOnDate(ev: any, targetYmd: string): boolean {
-  const start = String(ev.start_date || '').slice(0, 10);
-  if (!start || targetYmd < start) return false;
-  const rec = String(ev.recurrence_type || 'NONE');
-  const until = ev.recurrence_until ? String(ev.recurrence_until).slice(0, 10) : '';
-  if (rec === 'NONE') {
-    return targetYmd === start;
-  }
-  if (until && targetYmd > until) return false;
-  const [sy, sm, sd] = start.split('-').map(Number);
-  const [ty, tm, td] = targetYmd.split('-').map(Number);
-  if (!sy || !sm || !sd || !ty || !tm || !td) return false;
-  if (rec === 'DAILY') return true;
-  if (rec === 'WEEKLY') {
-    const sDow = new Date(Date.UTC(sy, sm - 1, sd)).getUTCDay();
-    const tDow = new Date(Date.UTC(ty, tm - 1, td)).getUTCDay();
-    return sDow === tDow;
-  }
-  if (rec === 'MONTHLY') {
-    const lastDay = new Date(Date.UTC(ty, tm, 0)).getUTCDate();
-    return td === Math.min(sd, lastDay);
-  }
-  if (rec === 'YEARLY') {
-    const lastDay = new Date(Date.UTC(ty, sm, 0)).getUTCDate();
-    return tm === sm && td === Math.min(sd, lastDay);
-  }
-  return false;
-}
-
-function ymdToEpochMinutes(ymd: string): number | null {
-  const m = String(ymd || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  if (!m) return null;
-  return Math.floor(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])) / 60000);
-}
-
-function epochMinutesToYmd(epochMin: number): string {
-  const d = new Date(epochMin * 60000);
-  const y = d.getUTCFullYear();
-  const m = String(d.getUTCMonth() + 1).padStart(2, '0');
-  const day = String(d.getUTCDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
-}
-
 async function sendCalendarEventReminders(
   todayJst: string,
   _tomorrowJst: string,
@@ -549,6 +510,14 @@ async function sendCalendarEventReminders(
     if (reminders.length === 0) continue;
 
     const eventTimeMin = ev.is_all_day ? 9 * 60 : (parseMinutes(ev.start_time) ?? 9 * 60);
+    const dueReminders = findDueEventReminders({
+      event: ev,
+      reminders,
+      eventTimeMin,
+      nowEpochMin,
+    });
+    if (dueReminders.length === 0) continue;
+
     const timeKo = ev.is_all_day ? '종일' : (ev.start_time || '09:00');
     const timeJa = ev.is_all_day ? '終日' : (ev.start_time || '09:00');
     const timeEn = ev.is_all_day ? 'All Day' : (ev.start_time || '09:00');
@@ -581,78 +550,32 @@ async function sendCalendarEventReminders(
       return cachedTargetIds;
     };
 
-    for (const rem of reminders) {
-      if (rem.type === 'ABSOLUTE') {
-        const absDateMin = ymdToEpochMinutes(rem.date);
-        const absTimeMin = parseMinutes(rem.time);
-        if (absDateMin === null || absTimeMin === null) continue;
-        const triggerEpochMin = absDateMin + absTimeMin;
-        const elapsedSinceTrigger = nowEpochMin - triggerEpochMin;
+    for (const due of dueReminders) {
+      const dedupKey = `cal-rem:${ev.id}:${due.dedupSuffix}`;
+      if (hasPushLog(dedupKey)) continue;
 
-        if (elapsedSinceTrigger >= 0 && elapsedSinceTrigger <= 5) {
-          const dedupKey = `cal-rem:${ev.id}:abs:${rem.date}T${rem.time}`;
-          if (hasPushLog(dedupKey)) continue;
+      const targetUserIds = resolveTargets();
+      if (targetUserIds.length === 0) continue;
 
-          const targetUserIds = resolveTargets();
-          if (targetUserIds.length === 0) continue;
+      const label =
+        due.kind === 'ABSOLUTE'
+          ? { ko: '지정 알림', ja: '指定通知', en: 'Reminder' }
+          : due.kind === 'OFFSET_TIME'
+            ? formatOffsetTimeReminderLocalized(due.reminder.daysBefore, due.reminder.time)
+            : formatRelativeReminderLocalized(due.reminder.minutes);
 
-          const eventDateDisplay = String(ev.start_date || '').slice(0, 10);
-          const sent = await sendPushToUsers(targetUserIds, {
-            titleKo: `📅 ${spaceName}`,
-            bodyKo: `⏰ [지정 알림] ${shortTitle} (${eventDateDisplay} ${timeKo})`,
-            titleJa: `📅 ${spaceName}`,
-            bodyJa: `⏰ [指定通知] ${shortTitle} (${eventDateDisplay} ${timeJa})`,
-            titleEn: `📅 ${spaceName}`,
-            bodyEn: `⏰ [Reminder] ${shortTitle} (${eventDateDisplay} ${timeEn})`,
-            url: `/?tab=calendar&space=${ev.space_id}&event=${ev.id}`,
-            tag: `space-cal-rem-${ev.id}-abs-${rem.date}-${rem.time.replace(':', '')}`,
-          });
-          if (sent > 0) {
-            recordPushLog(dedupKey, nowJst);
-          }
-        }
-        continue;
-      }
-
-      // RELATIVE reminder: O(1) candidate occurrence dates for any offset (0m ~ 365d)
-      const remMin = rem.minutes;
-      const candidateDates = Array.from(
-        new Set([
-          epochMinutesToYmd(nowEpochMin + remMin - 5),
-          epochMinutesToYmd(nowEpochMin + remMin),
-        ])
-      );
-
-      for (const occDate of candidateDates) {
-        if (!eventOccursOnDate(ev, occDate)) continue;
-        const occDateBaseMin = ymdToEpochMinutes(occDate);
-        if (occDateBaseMin === null) continue;
-
-        const triggerEpochMin = occDateBaseMin + eventTimeMin - remMin;
-        const elapsedSinceTrigger = nowEpochMin - triggerEpochMin;
-
-        if (elapsedSinceTrigger >= 0 && elapsedSinceTrigger <= 5) {
-          const dedupKey = `cal-rem:${ev.id}:${occDate}:${remMin}`;
-          if (hasPushLog(dedupKey)) continue;
-
-          const targetUserIds = resolveTargets();
-          if (targetUserIds.length === 0) continue;
-
-          const label = formatRelativeReminderLocalized(remMin);
-          const sent = await sendPushToUsers(targetUserIds, {
-            titleKo: `📅 ${spaceName}`,
-            bodyKo: `⏰ [${label.ko}] ${shortTitle} (${occDate} ${timeKo})`,
-            titleJa: `📅 ${spaceName}`,
-            bodyJa: `⏰ [${label.ja}] ${shortTitle} (${occDate} ${timeJa})`,
-            titleEn: `📅 ${spaceName}`,
-            bodyEn: `⏰ [${label.en}] ${shortTitle} (${occDate} ${timeEn})`,
-            url: `/?tab=calendar&space=${ev.space_id}&event=${ev.id}`,
-            tag: `space-cal-rem-${ev.id}-${occDate}-${remMin}`,
-          });
-          if (sent > 0) {
-            recordPushLog(dedupKey, nowJst);
-          }
-        }
+      const sent = await sendPushToUsers(targetUserIds, {
+        titleKo: `📅 ${spaceName}`,
+        bodyKo: `⏰ [${label.ko}] ${shortTitle} (${due.occurrenceDate} ${timeKo})`,
+        titleJa: `📅 ${spaceName}`,
+        bodyJa: `⏰ [${label.ja}] ${shortTitle} (${due.occurrenceDate} ${timeJa})`,
+        titleEn: `📅 ${spaceName}`,
+        bodyEn: `⏰ [${label.en}] ${shortTitle} (${due.occurrenceDate} ${timeEn})`,
+        url: `/?tab=calendar&space=${ev.space_id}&event=${ev.id}`,
+        tag: `space-cal-rem-${ev.id}-${due.tagSuffix}`,
+      });
+      if (sent > 0) {
+        recordPushLog(dedupKey, nowJst);
       }
     }
   }
@@ -671,7 +594,8 @@ async function sendCalendarSubEventReminders(
   const subEvents = db
     .prepare(`
       SELECT se.id, se.event_id, se.sub_date, se.start_time, se.title, se.location, se.reminders_json,
-             e.space_id, e.title as event_title, e.attendee_ids_json,
+             e.space_id, e.title as event_title, e.start_date as event_start_date,
+             e.recurrence_type, e.recurrence_until, e.attendee_ids_json,
              s.name as space_name
       FROM calendar_sub_events se
       INNER JOIN calendar_events e ON e.id = se.event_id
@@ -690,13 +614,27 @@ async function sendCalendarSubEventReminders(
     const parsedStartMin = parseMinutes(se.start_time);
     const hasTime = parsedStartMin !== null;
     const subTimeMin = hasTime ? parsedStartMin! : 9 * 60;
+    const subDate = String(se.sub_date || '').slice(0, 10);
+
+    const dueReminders = findDueSubEventReminders({
+      parentEvent: {
+        start_date: se.event_start_date,
+        recurrence_type: se.recurrence_type,
+        recurrence_until: se.recurrence_until,
+      },
+      subDate,
+      reminders,
+      subTimeMin,
+      nowEpochMin,
+    });
+    if (dueReminders.length === 0) continue;
+
     const timeKo = hasTime ? String(se.start_time) : '시간 미정';
     const timeJa = hasTime ? String(se.start_time) : '時間未定';
     const timeEn = hasTime ? String(se.start_time) : 'Time TBD';
     const shortParent = truncateText(se.event_title, 24);
     const shortSub = truncateText(se.title, 30);
     const spaceName = se.space_name || 'Shared Space';
-    const subDate = String(se.sub_date || '').slice(0, 10);
 
     let cachedTargetIds: number[] | null = null;
     const resolveTargets = () => {
@@ -721,64 +659,32 @@ async function sendCalendarSubEventReminders(
       return cachedTargetIds;
     };
 
-    for (const rem of reminders) {
-      if (rem.type === 'ABSOLUTE') {
-        const absDateMin = ymdToEpochMinutes(rem.date);
-        const absTimeMin = parseMinutes(rem.time);
-        if (absDateMin === null || absTimeMin === null) continue;
-        const triggerEpochMin = absDateMin + absTimeMin;
-        const elapsedSinceTrigger = nowEpochMin - triggerEpochMin;
+    for (const due of dueReminders) {
+      const dedupKey = `cal-sub-rem:${se.id}:${due.dedupSuffix}`;
+      if (hasPushLog(dedupKey)) continue;
 
-        if (elapsedSinceTrigger >= 0 && elapsedSinceTrigger <= 5) {
-          const dedupKey = `cal-sub-rem:${se.id}:abs:${rem.date}T${rem.time}`;
-          if (hasPushLog(dedupKey)) continue;
+      const targetUserIds = resolveTargets();
+      if (targetUserIds.length === 0) continue;
 
-          const targetUserIds = resolveTargets();
-          if (targetUserIds.length === 0) continue;
+      const label =
+        due.kind === 'ABSOLUTE'
+          ? { ko: '지정 알림', ja: '指定通知', en: 'Reminder' }
+          : due.kind === 'OFFSET_TIME'
+            ? formatOffsetTimeReminderLocalized(due.reminder.daysBefore, due.reminder.time)
+            : formatRelativeReminderLocalized(due.reminder.minutes);
 
-          const sent = await sendPushToUsers(targetUserIds, {
-            titleKo: `📅 ${spaceName} · ${shortParent}`,
-            bodyKo: `⏰ [지정 알림] ${shortSub} (${subDate} ${timeKo})`,
-            titleJa: `📅 ${spaceName}・${shortParent}`,
-            bodyJa: `⏰ [指定通知] ${shortSub} (${subDate} ${timeJa})`,
-            titleEn: `📅 ${spaceName} · ${shortParent}`,
-            bodyEn: `⏰ [Reminder] ${shortSub} (${subDate} ${timeEn})`,
-            url: `/?tab=calendar&space=${se.space_id}&event=${se.event_id}`,
-            tag: `space-sub-rem-${se.id}-abs-${rem.date}-${rem.time.replace(':', '')}`,
-          });
-          if (sent > 0) {
-            recordPushLog(dedupKey, nowJst);
-          }
-        }
-        continue;
-      }
-
-      const subDateBaseMin = ymdToEpochMinutes(subDate);
-      if (subDateBaseMin === null) continue;
-      const triggerEpochMin = subDateBaseMin + subTimeMin - rem.minutes;
-      const elapsedSinceTrigger = nowEpochMin - triggerEpochMin;
-
-      if (elapsedSinceTrigger >= 0 && elapsedSinceTrigger <= 5) {
-        const dedupKey = `cal-sub-rem:${se.id}:${subDate}:${rem.minutes}`;
-        if (hasPushLog(dedupKey)) continue;
-
-        const targetUserIds = resolveTargets();
-        if (targetUserIds.length === 0) continue;
-
-        const label = formatRelativeReminderLocalized(rem.minutes);
-        const sent = await sendPushToUsers(targetUserIds, {
-          titleKo: `📅 ${spaceName} · ${shortParent}`,
-          bodyKo: `⏰ [${label.ko}] ${shortSub} (${subDate} ${timeKo})`,
-          titleJa: `📅 ${spaceName}・${shortParent}`,
-          bodyJa: `⏰ [${label.ja}] ${shortSub} (${subDate} ${timeJa})`,
-          titleEn: `📅 ${spaceName} · ${shortParent}`,
-          bodyEn: `⏰ [${label.en}] ${shortSub} (${subDate} ${timeEn})`,
-          url: `/?tab=calendar&space=${se.space_id}&event=${se.event_id}`,
-          tag: `space-sub-rem-${se.id}-${subDate}-${rem.minutes}`,
-        });
-        if (sent > 0) {
-          recordPushLog(dedupKey, nowJst);
-        }
+      const sent = await sendPushToUsers(targetUserIds, {
+        titleKo: `📅 ${spaceName} · ${shortParent}`,
+        bodyKo: `⏰ [${label.ko}] ${shortSub} (${due.occurrenceDate} ${timeKo})`,
+        titleJa: `📅 ${spaceName}・${shortParent}`,
+        bodyJa: `⏰ [${label.ja}] ${shortSub} (${due.occurrenceDate} ${timeJa})`,
+        titleEn: `📅 ${spaceName} · ${shortParent}`,
+        bodyEn: `⏰ [${label.en}] ${shortSub} (${due.occurrenceDate} ${timeEn})`,
+        url: `/?tab=calendar&space=${se.space_id}&event=${se.event_id}`,
+        tag: `space-sub-rem-${se.id}-${due.tagSuffix}`,
+      });
+      if (sent > 0) {
+        recordPushLog(dedupKey, nowJst);
       }
     }
   }

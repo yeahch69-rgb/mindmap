@@ -161,6 +161,7 @@ export interface SpaceAnniversary {
 
 export type SharedEventReminder =
   | { type: 'RELATIVE'; minutes: number }
+  | { type: 'OFFSET_TIME'; daysBefore: number; time: string }
   | { type: 'ABSOLUTE'; date: string; time: string };
 
 export interface CalendarSubEventItem {

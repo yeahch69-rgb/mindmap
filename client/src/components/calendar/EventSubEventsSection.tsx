@@ -35,7 +35,12 @@ import { Button } from '../common/Button';
 import { Modal } from '../common/Modal';
 import { TranslateButton } from '../common/TranslateButton';
 import { AttachmentGallery, AttachmentPicker } from '../common/SharedAttachmentUI';
-import { EventReminderPicker, formatSharedReminderLabel } from './EventReminderPicker';
+import {
+  EventReminderPicker,
+  formatSharedReminderLabel,
+  getRecurrenceShortLabel,
+  getSharedReminderKey,
+} from './EventReminderPicker';
 
 interface EventSubEventsSectionProps {
   spaceId: number;
@@ -705,6 +710,8 @@ export const EventSubEventsSection: React.FC<EventSubEventsSectionProps> = ({
             startDate={subDate}
             startTime={isUntimed ? '09:00' : startTime || '09:00'}
             isAllDay={isUntimed}
+            recurrenceType={event.recurrence_type}
+            isSubEvent
           />
 
           <div className="flex justify-end gap-2 pt-1">
@@ -938,19 +945,38 @@ export const EventSubEventsSection: React.FC<EventSubEventsSectionProps> = ({
                             <div className="flex flex-wrap items-center gap-1.5">
                               {sub.reminders && sub.reminders.length > 0 && (
                                 <div className="flex flex-wrap items-center gap-1">
-                                  {sub.reminders.map((rem, rIdx) => (
-                                    <span
-                                      key={
-                                        rem.type === 'RELATIVE'
-                                          ? `sr-${rem.minutes}`
-                                          : `sa-${rem.date}-${rem.time}-${rIdx}`
-                                      }
-                                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-forest-50 border border-forest-200 text-[10px] font-semibold text-forest-900"
-                                    >
-                                      <Bell className="w-2.5 h-2.5 text-forest-700 shrink-0" />
-                                      <span>{formatSharedReminderLabel(rem, L)}</span>
-                                    </span>
-                                  ))}
+                                  {sub.reminders.map((rem, rIdx) => {
+                                    const isRecurringParent = event.recurrence_type !== 'NONE';
+                                    const isOneTimeOnRecurring = isRecurringParent && rem.type === 'ABSOLUTE';
+                                    const recLabel = getRecurrenceShortLabel(event.recurrence_type, L);
+                                    return (
+                                      <span
+                                        key={`s-${getSharedReminderKey(rem)}-${rIdx}`}
+                                        className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border text-[10px] font-semibold ${
+                                          isOneTimeOnRecurring
+                                            ? 'bg-amber-50 border-amber-300 text-amber-900'
+                                            : 'bg-forest-50 border-forest-200 text-forest-900'
+                                        }`}
+                                      >
+                                        <Bell
+                                          className={`w-2.5 h-2.5 shrink-0 ${
+                                            isOneTimeOnRecurring ? 'text-amber-700' : 'text-forest-700'
+                                          }`}
+                                        />
+                                        <span>{formatSharedReminderLabel(rem, L)}</span>
+                                        {isRecurringParent && rem.type !== 'ABSOLUTE' && (
+                                          <span className="text-[9px] font-bold text-emerald-700">
+                                            · {recLabel}
+                                          </span>
+                                        )}
+                                        {isOneTimeOnRecurring && (
+                                          <span className="text-[9px] font-bold text-amber-800">
+                                            · {L('1회만', '1回のみ', '1x')}
+                                          </span>
+                                        )}
+                                      </span>
+                                    );
+                                  })}
                                 </div>
                               )}
 

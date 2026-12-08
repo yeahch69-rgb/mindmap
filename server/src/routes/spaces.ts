@@ -2323,9 +2323,11 @@ router.post('/:spaceId/events/:eventId/copy', (req: Request, res: Response) => {
   const nextEndDate = addDaysYmd(targetDate, spanDays);
 
   const copiedReminders = resolveStoredEventReminders(source.reminders_json, source.reminder_minutes).filter(
-    (r) => r.type === 'RELATIVE'
+    (r) => r.type === 'RELATIVE' || r.type === 'OFFSET_TIME'
   );
-  const copiedFirstRel = copiedReminders[0];
+  const copiedFirstRel = copiedReminders.find(
+    (r): r is { type: 'RELATIVE'; minutes: number } => r.type === 'RELATIVE'
+  );
 
   const result = db
     .prepare(`
@@ -2376,7 +2378,7 @@ router.post('/:spaceId/events/:eventId/copy', (req: Request, res: Response) => {
     for (const sub of srcSubEvents) {
       const shiftedDate = addDaysYmd(sub.sub_date, deltaDays);
       const copiedSubReminders = resolveStoredEventReminders(sub.reminders_json, null).filter(
-        (r) => r.type === 'RELATIVE'
+        (r) => r.type === 'RELATIVE' || r.type === 'OFFSET_TIME'
       );
       const subRes = insertSubStmt.run(
         newEventId,

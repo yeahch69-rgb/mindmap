@@ -33,7 +33,12 @@ import { Modal } from '../common/Modal';
 import { Button } from '../common/Button';
 import { TranslateButton } from '../common/TranslateButton';
 import { SpaceOriginBadge } from '../spaces/SpaceOriginBadge';
-import { formatSharedReminderLabel, resolveEventRemindersList } from './EventReminderPicker';
+import {
+  formatSharedReminderLabel,
+  getRecurrenceShortLabel,
+  getSharedReminderKey,
+  resolveEventRemindersList,
+} from './EventReminderPicker';
 import { useContentTranslation } from '../../hooks/useContentTranslation';
 import { AttachmentGallery, AttachmentPicker } from '../common/SharedAttachmentUI';
 import {
@@ -458,15 +463,34 @@ export const EventDetailChatModal: React.FC<EventDetailChatModalProps> = ({
             {eventReminders.length > 0 && (
               <div className="flex items-start gap-2 text-charcoal-600">
                 <Bell className="w-3.5 h-3.5 text-forest-700 shrink-0 mt-0.5" />
-                <div className="flex flex-wrap gap-1">
-                  {eventReminders.map((rem, idx) => (
-                    <span
-                      key={rem.type === 'RELATIVE' ? `r-${rem.minutes}` : `a-${rem.date}-${rem.time}-${idx}`}
-                      className="px-2 py-0.5 rounded-full bg-white border border-ivory-300 text-[11px] font-semibold text-charcoal-700"
-                    >
-                      {formatSharedReminderLabel(rem, L)}
-                    </span>
-                  ))}
+                <div className="flex flex-wrap items-center gap-1">
+                  {eventReminders.map((rem, idx) => {
+                    const isRecurringEvent = event.recurrence_type !== 'NONE';
+                    const isOneTimeOnRecurring = isRecurringEvent && rem.type === 'ABSOLUTE';
+                    const recLabel = getRecurrenceShortLabel(event.recurrence_type, L);
+                    return (
+                      <span
+                        key={`${getSharedReminderKey(rem)}-${idx}`}
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[11px] font-semibold ${
+                          isOneTimeOnRecurring
+                            ? 'bg-amber-50 border-amber-300 text-amber-900'
+                            : 'bg-white border-ivory-300 text-charcoal-700'
+                        }`}
+                      >
+                        <span>{formatSharedReminderLabel(rem, L)}</span>
+                        {isRecurringEvent && rem.type !== 'ABSOLUTE' && (
+                          <span className="text-[10px] font-bold text-emerald-700">
+                            · {L(`${recLabel} 반복`, `${recLabel}`, recLabel)}
+                          </span>
+                        )}
+                        {isOneTimeOnRecurring && (
+                          <span className="text-[10px] font-bold text-amber-800">
+                            · {L('1회만', '1回のみ', '1x only')}
+                          </span>
+                        )}
+                      </span>
+                    );
+                  })}
                 </div>
               </div>
             )}
