@@ -28,6 +28,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../../api/client';
+import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
 import { CalendarEventItem, CalendarSubEventItem, CollabSpace, ProjectJumpFocusTarget, SpaceAnniversary, SpaceSelection } from '../../types/spaces';
 import {
@@ -49,8 +50,16 @@ import {
 } from '../../utils/calendarUtils';
 import { getJstTodayStr } from '../../utils/dateTime';
 import { CompactShiftBadge, getCompactShiftBadge, SyncedShiftRow } from '../../utils/shiftDisplay';
+import {
+  CalendarHolidayPrefs,
+  getHolidaysForRange,
+  loadCalendarHolidayPrefs,
+  LocalizedStatutoryHoliday,
+  saveCalendarHolidayPrefs,
+} from '../../utils/statutoryHolidays';
 import { useModalBackHandler } from '../../utils/modalHistory';
 import { Button } from '../common/Button';
+import { CountryFlag } from '../common/CountryFlag';
 import { Modal } from '../common/Modal';
 import { TranslateButton } from '../common/TranslateButton';
 import { useContentTranslation } from '../../hooks/useContentTranslation';
@@ -104,6 +113,7 @@ interface CalendarMonthPaneProps {
   weeks: MonthCell[][];
   expandedInstances: ExpandedEventInstance[];
   anniversariesByDate: Record<string, AnniversaryOccurrence[]>;
+  holidaysByDate: Record<string, LocalizedStatutoryHoliday[]>;
   shiftBadgesByDate?: Record<string, CompactShiftBadge>;
   spacesById?: Map<number, CollabSpace>;
   showSpaceBadge?: boolean;
@@ -138,6 +148,7 @@ const CalendarMonthPane = React.memo<CalendarMonthPaneProps>(
     weeks,
     expandedInstances,
     anniversariesByDate,
+    holidaysByDate,
     shiftBadgesByDate,
     spacesById,
     showSpaceBadge = false,
@@ -206,6 +217,9 @@ const CalendarMonthPane = React.memo<CalendarMonthPaneProps>(
                     const isSelected = cell.ymd === selectedDate;
                     const dayAnnivs = anniversariesByDate[cell.ymd] || [];
                     const hasAnniversary = dayAnnivs.length > 0;
+                    const dayHolidays = holidaysByDate[cell.ymd] || [];
+                    const isRedHoliday = dayHolidays.some((h) => h.isRedDay);
+                    const holidayLabel = dayHolidays.map((h) => h.labelWithFlag).join(' · ');
                     const shiftBadge = shiftBadgesByDate?.[cell.ymd];
                     const isDragOver =
                       isActive &&
@@ -246,25 +260,68 @@ const CalendarMonthPane = React.memo<CalendarMonthPaneProps>(
                                   : 'bg-white hover:bg-ivory-50'
                         } ${hasPendingAction && !isDragOver ? 'hover:bg-emerald-100/80' : ''}`}
                       >
-                        <div className="flex items-center justify-between gap-0.5 min-w-0">
-                          <span
-                            className={`inline-flex items-center justify-center w-5 h-5 sm:w-6 sm:h-6 rounded-full text-[10px] sm:text-[11px] font-bold shrink-0 ${
-                              isToday
-                                ? 'bg-forest-800 text-white'
-                                : !cell.inCurrentMonth
-                                  ? 'text-charcoal-300'
-                                  : cIdx === 0
-                                    ? 'text-rose-600'
-                                    : cIdx === 6
-                                      ? 'text-sky-700'
-                                      : 'text-charcoal-800'
-                            }`}
-                          >
-                            {cell.day}
-                          </span>
+                        <div className="flex items-center justify-between gap-1 min-w-0">
+                          <div className="flex items-center gap-1 min-w-0 flex-1">
+                            <span
+                              className={`inline-flex items-center justify-center w-5 h-5 sm:w-6 sm:h-6 rounded-full text-[10px] sm:text-[11px] font-bold shrink-0 ${
+                                isToday
+                                  ? isRedHoliday
+                                    ? 'bg-rose-600 text-white'
+                                    : 'bg-forest-800 text-white'
+                                  : !cell.inCurrentMonth
+                                    ? isRedHoliday || cIdx === 0
+                                      ? 'text-rose-300'
+                                      : 'text-charcoal-300'
+                                    : isRedHoliday || cIdx === 0
+                                      ? 'text-rose-600'
+                                      : cIdx === 6
+                                        ? 'text-sky-700'
+                                        : 'text-charcoal-800'
+                              }`}
+                            >
+                              {cell.day}
+                            </span>
+                            {dayHolidays.length > 0 && (
+                              <span
+                                title={holidayLabel}
+                                className={`hidden sm:inline-flex items-center gap-1 min-w-0 overflow-hidden text-[10px] font-bold leading-tight ${
+                                  !cell.inCurrentMonth
+                                    ? isRedHoliday
+                                      ? 'text-rose-300'
+                                      : 'text-charcoal-300'
+                                    : isRedHoliday
+                                      ? 'text-rose-600'
+                                      : 'text-charcoal-500'
+                                }`}
+                              >
+                                {dayHolidays.map((h, hIdx) => (
+                                  <span
+                                    key={h.key}
+                                    className="inline-flex items-center gap-0.5 min-w-0 truncate"
+                                  >
+                                    {hIdx > 0 && <span className="shrink-0 opacity-60">·</span>}
+                                    <span className="inline-flex items-center gap-0.5 shrink-0">
+                                      {h.countries.map((country) => (
+                                        <CountryFlag
+                                          key={country}
+                                          country={country}
+                                          className={`w-3 h-2 ${!cell.inCurrentMonth ? 'opacity-50' : ''}`}
+                                        />
+                                      ))}
+                                    </span>
+                                    <span className="truncate">{h.name}</span>
+                                  </span>
+                                ))}
+                              </span>
+                            )}
+                          </div>
 
                           {(hasAnniversary || shiftBadge) && (
-                            <div className="flex items-center justify-end gap-0.5 min-w-0">
+                            <div
+                              className={`flex items-center justify-end gap-0.5 min-w-0 shrink-0 ${
+                                dayHolidays.length > 0 ? 'max-w-[48%]' : ''
+                              }`}
+                            >
                               {hasAnniversary && (
                                 <button
                                   type="button"
@@ -476,6 +533,7 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
   initialFocusSpaceId,
   onConsumeInitialFocus,
 }) => {
+  const { user } = useAuth();
   const { L, language } = useLanguage();
   const translator = useContentTranslation();
   const todayStr = useMemo(() => getJstTodayStr(), []);
@@ -499,6 +557,19 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
   const [syncedShiftsByDate, setSyncedShiftsByDate] = useState<Record<string, SyncedShiftRow>>({});
   const [anniversaryManagerOpen, setAnniversaryManagerOpen] = useState(false);
   const [anniversaryManageSpaceId, setAnniversaryManageSpaceId] = useState<number | null>(null);
+  const [holidayPrefs, setHolidayPrefs] = useState<CalendarHolidayPrefs>(() =>
+    loadCalendarHolidayPrefs(user?.id)
+  );
+  useEffect(() => {
+    setHolidayPrefs(loadCalendarHolidayPrefs(user?.id));
+  }, [user?.id]);
+  const handleChangeHolidayPrefs = useCallback(
+    (next: CalendarHolidayPrefs) => {
+      setHolidayPrefs(next);
+      saveCalendarHolidayPrefs(next, user?.id);
+    },
+    [user?.id]
+  );
   const [detailAnniversary, setDetailAnniversary] = useState<{
     anniversary: SpaceAnniversary;
     occurrence: AnniversaryOccurrence | null;
@@ -800,6 +871,23 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
   const selectedDayAnniversaries = useMemo(
     () => anniversariesByDate[selectedDate] || [],
     [anniversariesByDate, selectedDate]
+  );
+
+  const prevHolidaysByDate = useMemo(
+    () => getHolidaysForRange(prevWeeks[0][0].ymd, prevWeeks[prevWeeks.length - 1][6].ymd, language, holidayPrefs),
+    [prevWeeks, language, holidayPrefs]
+  );
+  const holidaysByDate = useMemo(
+    () => getHolidaysForRange(weeks[0][0].ymd, weeks[weeks.length - 1][6].ymd, language, holidayPrefs),
+    [weeks, language, holidayPrefs]
+  );
+  const nextHolidaysByDate = useMemo(
+    () => getHolidaysForRange(nextWeeks[0][0].ymd, nextWeeks[nextWeeks.length - 1][6].ymd, language, holidayPrefs),
+    [nextWeeks, language, holidayPrefs]
+  );
+  const selectedDayHolidays = useMemo(
+    () => getHolidaysForRange(selectedDate, selectedDate, language, holidayPrefs)[selectedDate] || [],
+    [selectedDate, language, holidayPrefs]
   );
 
   const selectedDayEvents = useMemo(() => {
@@ -1901,6 +1989,7 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
                 weeks={prevWeeks}
                 expandedInstances={prevExpandedInstances}
                 anniversariesByDate={prevAnniversariesByDate}
+                holidaysByDate={prevHolidaysByDate}
                 shiftBadgesByDate={shiftBadgesByDate}
                 spacesById={spacesById}
                 showSpaceBadge={isAllSpaces}
@@ -1923,6 +2012,7 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
                 weeks={weeks}
                 expandedInstances={expandedInstances}
                 anniversariesByDate={anniversariesByDate}
+                holidaysByDate={holidaysByDate}
                 shiftBadgesByDate={shiftBadgesByDate}
                 spacesById={spacesById}
                 showSpaceBadge={isAllSpaces}
@@ -1968,6 +2058,7 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
                 weeks={nextWeeks}
                 expandedInstances={nextExpandedInstances}
                 anniversariesByDate={nextAnniversariesByDate}
+                holidaysByDate={nextHolidaysByDate}
                 shiftBadgesByDate={shiftBadgesByDate}
                 spacesById={spacesById}
                 showSpaceBadge={isAllSpaces}
@@ -2007,7 +2098,30 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
           <div className="px-4 py-3 bg-ivory-50 border-b border-ivory-200 flex items-center justify-between gap-2">
             <div>
               <div className="flex items-center gap-1.5 flex-wrap">
-                <div className="text-xs font-bold text-forest-800">{selectedDate}</div>
+                <div
+                  className={`text-xs font-bold ${
+                    selectedDayHolidays.some((h) => h.isRedDay) ? 'text-rose-600' : 'text-forest-800'
+                  }`}
+                >
+                  {selectedDate}
+                </div>
+                {selectedDayHolidays.map((h) => (
+                  <span
+                    key={h.key}
+                    className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border text-[10px] font-bold leading-none ${
+                      h.isRedDay
+                        ? 'bg-rose-50 border-rose-200 text-rose-700'
+                        : 'bg-ivory-100 border-ivory-300 text-charcoal-700'
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-0.5 shrink-0">
+                      {h.countries.map((country) => (
+                        <CountryFlag key={country} country={country} className="w-3.5 h-2.5" />
+                      ))}
+                    </span>
+                    <span>{h.name}</span>
+                  </span>
+                ))}
                 {selectedDayShiftBadge && (
                   <span className="inline-flex items-center gap-1">
                     <span
@@ -2646,6 +2760,7 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
         todayStr={todayStr}
         dayEvents={selectedDayEvents}
         dayAnniversaries={selectedDayAnniversaries}
+        dayHolidays={selectedDayHolidays}
         dayShiftBadge={selectedDayShiftBadge}
         spacesById={spacesById}
         showSpaceBadge={isAllSpaces}
@@ -2703,6 +2818,8 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
         }
         spaces={spaces}
         isAllSpaces={isAllSpaces}
+        holidayPrefs={holidayPrefs}
+        onChangeHolidayPrefs={handleChangeHolidayPrefs}
         onChanged={async () => {
           await loadEvents();
           onSpacesNeedRefresh();

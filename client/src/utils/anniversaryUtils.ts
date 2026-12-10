@@ -42,6 +42,9 @@ export interface AnniversaryDDaySummary {
 export const KARI_MIN_LUNAR_YEAR = 1391;
 export const KARI_MAX_LUNAR_YEAR = 2050;
 export const ANNIVERSARY_REMINDER_OPTIONS = [0, 1, 3, 7, 14] as const;
+export const MIN_ANNIVERSARY_REMINDER_DAYS = 0;
+export const MAX_ANNIVERSARY_REMINDER_DAYS = 365;
+export const MAX_ANNIVERSARY_REMINDER_COUNT = 20;
 
 function pad2(n: number): string {
   return String(n).padStart(2, '0');

@@ -53,6 +53,9 @@ import {
   AnniversaryCalendarType,
   isValidGregorianYmd,
   isValidKoreanLunarYmd,
+  MAX_ANNIVERSARY_REMINDER_COUNT,
+  MAX_ANNIVERSARY_REMINDER_DAYS,
+  MIN_ANNIVERSARY_REMINDER_DAYS,
   normalizeReminderDays,
   resolveBaseSolarDate,
   SpaceAnniversaryRecord,
@@ -4997,6 +5000,27 @@ function validateAnniversaryPayload(raw: {
   const baseDate = String(raw.base_date || '').trim();
   const isLeapMonth = calendarType === 'LUNAR' ? Boolean(raw.is_leap_month) : false;
   const isRecurring = raw.is_recurring === undefined ? true : Boolean(raw.is_recurring);
+  if (Array.isArray(raw.reminder_days)) {
+    for (const item of raw.reminder_days) {
+      const n = Number(item);
+      if (
+        !Number.isInteger(n) ||
+        n < MIN_ANNIVERSARY_REMINDER_DAYS ||
+        n > MAX_ANNIVERSARY_REMINDER_DAYS
+      ) {
+        return {
+          ok: false,
+          error: `알림 시점은 ${MIN_ANNIVERSARY_REMINDER_DAYS}~${MAX_ANNIVERSARY_REMINDER_DAYS}일 범위의 정수로 입력해 주세요.`,
+        };
+      }
+    }
+    if (new Set(raw.reminder_days.map((v) => Number(v))).size > MAX_ANNIVERSARY_REMINDER_COUNT) {
+      return {
+        ok: false,
+        error: `웹 푸시 알림 시점은 최대 ${MAX_ANNIVERSARY_REMINDER_COUNT}개까지 설정할 수 있습니다.`,
+      };
+    }
+  }
   const reminderDays = normalizeReminderDays(raw.reminder_days);
 
   if (calendarType === 'SOLAR') {

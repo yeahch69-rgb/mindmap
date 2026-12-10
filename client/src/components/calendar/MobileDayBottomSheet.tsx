@@ -36,7 +36,9 @@ import {
   getSubEventsForInstanceDate,
 } from '../../utils/calendarUtils';
 import { CompactShiftBadge } from '../../utils/shiftDisplay';
+import { LocalizedStatutoryHoliday } from '../../utils/statutoryHolidays';
 import { TranslateButton } from '../common/TranslateButton';
+import { CountryFlag } from '../common/CountryFlag';
 import { SpaceOriginBadge } from '../spaces/SpaceOriginBadge';
 import { useContentTranslation } from '../../hooks/useContentTranslation';
 import { useModalBackHandler } from '../../utils/modalHistory';
@@ -49,6 +51,7 @@ interface MobileDayBottomSheetProps {
   todayStr: string;
   dayEvents: ExpandedEventInstance[];
   dayAnniversaries: AnniversaryOccurrence[];
+  dayHolidays?: LocalizedStatutoryHoliday[];
   dayShiftBadge?: CompactShiftBadge | null;
   spacesById?: Map<number, CollabSpace>;
   showSpaceBadge?: boolean;
@@ -79,6 +82,7 @@ export const MobileDayBottomSheet: React.FC<MobileDayBottomSheetProps> = ({
   todayStr,
   dayEvents,
   dayAnniversaries,
+  dayHolidays = [],
   dayShiftBadge,
   spacesById,
   showSpaceBadge = false,
@@ -366,7 +370,30 @@ export const MobileDayBottomSheet: React.FC<MobileDayBottomSheetProps> = ({
         <div className="px-4 py-2.5 bg-ivory-50 border-b border-ivory-200 space-y-2 shrink-0">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center flex-wrap gap-1.5 min-w-0">
-              <div className="text-sm font-bold text-forest-900 whitespace-nowrap">{selectedDate}</div>
+              <div
+                className={`text-sm font-bold whitespace-nowrap ${
+                  dayHolidays.some((h) => h.isRedDay) ? 'text-rose-600' : 'text-forest-900'
+                }`}
+              >
+                {selectedDate}
+              </div>
+              {dayHolidays.map((h) => (
+                <span
+                  key={h.key}
+                  className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border text-[10px] font-bold leading-none whitespace-nowrap ${
+                    h.isRedDay
+                      ? 'bg-rose-50 border-rose-200 text-rose-700'
+                      : 'bg-ivory-100 border-ivory-300 text-charcoal-700'
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-0.5 shrink-0">
+                    {h.countries.map((country) => (
+                      <CountryFlag key={country} country={country} className="w-3.5 h-2.5" />
+                    ))}
+                  </span>
+                  <span>{h.name}</span>
+                </span>
+              ))}
               {dayShiftBadge && (
                 <span
                   title={dayShiftBadge.title}

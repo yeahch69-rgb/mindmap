@@ -25,6 +25,9 @@ import {
   hasKoreanLunarLeapMonth,
   KARI_MAX_LUNAR_YEAR,
   KARI_MIN_LUNAR_YEAR,
+  MAX_ANNIVERSARY_REMINDER_COUNT,
+  MAX_ANNIVERSARY_REMINDER_DAYS,
+  MIN_ANNIVERSARY_REMINDER_DAYS,
   parseYmdStrict,
   resolveKoreanLunarToSolar,
   sortAnniversaryDDays,
@@ -68,6 +71,8 @@ export const SpaceAnniversariesSection: React.FC<SpaceAnniversariesSectionProps>
   const [isLeapMonth, setIsLeapMonth] = useState(false);
   const [isRecurring, setIsRecurring] = useState(true);
   const [reminderDays, setReminderDays] = useState<number[]>([0]);
+  const [customReminderInput, setCustomReminderInput] = useState('');
+  const [customReminderError, setCustomReminderError] = useState('');
 
   // Inline delete confirmation (no native window.confirm!)
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
@@ -117,6 +122,8 @@ export const SpaceAnniversariesSection: React.FC<SpaceAnniversariesSectionProps>
     setIsLeapMonth(false);
     setIsRecurring(true);
     setReminderDays([0]);
+    setCustomReminderInput('');
+    setCustomReminderError('');
     setFormOpen(true);
   };
 
@@ -135,6 +142,8 @@ export const SpaceAnniversariesSection: React.FC<SpaceAnniversariesSectionProps>
     setIsLeapMonth(ann.calendar_type === 'LUNAR' ? ann.is_leap_month : false);
     setIsRecurring(ann.is_recurring);
     setReminderDays([...ann.reminder_days]);
+    setCustomReminderInput('');
+    setCustomReminderError('');
     setFormOpen(true);
   };
 
@@ -158,13 +167,81 @@ export const SpaceAnniversariesSection: React.FC<SpaceAnniversariesSectionProps>
   };
 
   const toggleReminderDay = (day: number) => {
+    setCustomReminderError('');
     setReminderDays((prev) => {
       if (prev.includes(day)) {
         return prev.filter((d) => d !== day);
       }
+      if (prev.length >= MAX_ANNIVERSARY_REMINDER_COUNT) {
+        setCustomReminderError(
+          L(
+            `알림 시점은 최대 ${MAX_ANNIVERSARY_REMINDER_COUNT}개까지 설정할 수 있습니다.`,
+            `通知タイミングは最大${MAX_ANNIVERSARY_REMINDER_COUNT}件まで設定できます。`,
+            `Up to ${MAX_ANNIVERSARY_REMINDER_COUNT} reminders can be set.`
+          )
+        );
+        return prev;
+      }
       return [...prev, day].sort((a, b) => a - b);
     });
   };
+
+  const parseCustomReminderValue = (raw: string): { ok: true; value: number } | { ok: false; error: string } => {
+    const trimmed = raw.trim();
+    if (!/^\d+$/.test(trimmed)) {
+      return {
+        ok: false,
+        error: L(
+          `${MIN_ANNIVERSARY_REMINDER_DAYS}~${MAX_ANNIVERSARY_REMINDER_DAYS} 사이의 정수를 입력해 주세요.`,
+          `${MIN_ANNIVERSARY_REMINDER_DAYS}〜${MAX_ANNIVERSARY_REMINDER_DAYS}の整数を入力してください。`,
+          `Enter an integer between ${MIN_ANNIVERSARY_REMINDER_DAYS} and ${MAX_ANNIVERSARY_REMINDER_DAYS}.`
+        ),
+      };
+    }
+    const n = Number(trimmed);
+    if (!Number.isInteger(n) || n < MIN_ANNIVERSARY_REMINDER_DAYS || n > MAX_ANNIVERSARY_REMINDER_DAYS) {
+      return {
+        ok: false,
+        error: L(
+          `${MIN_ANNIVERSARY_REMINDER_DAYS}~${MAX_ANNIVERSARY_REMINDER_DAYS}일 범위로 입력해 주세요.`,
+          `${MIN_ANNIVERSARY_REMINDER_DAYS}〜${MAX_ANNIVERSARY_REMINDER_DAYS}日の範囲で入力してください。`,
+          `Enter a value between ${MIN_ANNIVERSARY_REMINDER_DAYS} and ${MAX_ANNIVERSARY_REMINDER_DAYS} days.`
+        ),
+      };
+    }
+    return { ok: true, value: n };
+  };
+
+  const handleAddCustomReminderDay = () => {
+    const parsed = parseCustomReminderValue(customReminderInput);
+    if (!parsed.ok) {
+      setCustomReminderError(parsed.error);
+      return;
+    }
+    if (!reminderDays.includes(parsed.value) && reminderDays.length >= MAX_ANNIVERSARY_REMINDER_COUNT) {
+      setCustomReminderError(
+        L(
+          `알림 시점은 최대 ${MAX_ANNIVERSARY_REMINDER_COUNT}개까지 설정할 수 있습니다.`,
+          `通知タイミングは最大${MAX_ANNIVERSARY_REMINDER_COUNT}件まで設定できます。`,
+          `Up to ${MAX_ANNIVERSARY_REMINDER_COUNT} reminders can be set.`
+        )
+      );
+      return;
+    }
+    setCustomReminderError('');
+    setReminderDays((prev) =>
+      prev.includes(parsed.value) ? prev : [...prev, parsed.value].sort((a, b) => a - b)
+    );
+    setCustomReminderInput('');
+  };
+
+  const customReminderDays = useMemo(
+    () =>
+      reminderDays.filter(
+        (d) => !(ANNIVERSARY_REMINDER_OPTIONS as readonly number[]).includes(d)
+      ),
+    [reminderDays]
+  );
 
   const effectiveBaseDate = useMemo(() => {
     if (calendarType === 'SOLAR') return baseDate;
@@ -226,6 +303,31 @@ export const SpaceAnniversariesSection: React.FC<SpaceAnniversariesSectionProps>
       }
     }
 
+    let finalReminderDays = reminderDays;
+    if (customReminderInput.trim()) {
+      const parsed = parseCustomReminderValue(customReminderInput);
+      if (!parsed.ok) {
+        setCustomReminderError(parsed.error);
+        return;
+      }
+      if (!finalReminderDays.includes(parsed.value)) {
+        if (finalReminderDays.length >= MAX_ANNIVERSARY_REMINDER_COUNT) {
+          setCustomReminderError(
+            L(
+              `알림 시점은 최대 ${MAX_ANNIVERSARY_REMINDER_COUNT}개까지 설정할 수 있습니다.`,
+              `通知タイミングは最大${MAX_ANNIVERSARY_REMINDER_COUNT}件まで設定できます。`,
+              `Up to ${MAX_ANNIVERSARY_REMINDER_COUNT} reminders can be set.`
+            )
+          );
+          return;
+        }
+        finalReminderDays = [...finalReminderDays, parsed.value].sort((a, b) => a - b);
+        setReminderDays(finalReminderDays);
+      }
+      setCustomReminderInput('');
+      setCustomReminderError('');
+    }
+
     const payload = {
       title: trimmedTitle,
       memo: memo.trim(),
@@ -233,7 +335,7 @@ export const SpaceAnniversariesSection: React.FC<SpaceAnniversariesSectionProps>
       base_date: effectiveBaseDate,
       is_leap_month: calendarType === 'LUNAR' ? isLeapMonth : false,
       is_recurring: isRecurring,
-      reminder_days: reminderDays,
+      reminder_days: finalReminderDays,
     };
 
     try {
@@ -637,7 +739,10 @@ export const SpaceAnniversariesSection: React.FC<SpaceAnniversariesSectionProps>
             <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
-                onClick={() => setReminderDays([])}
+                onClick={() => {
+                  setReminderDays([]);
+                  setCustomReminderError('');
+                }}
                 className={`px-2.5 py-1 rounded-full text-[11px] font-bold border transition ${
                   reminderDays.length === 0
                     ? 'bg-charcoal-800 text-white border-charcoal-800'
@@ -664,7 +769,63 @@ export const SpaceAnniversariesSection: React.FC<SpaceAnniversariesSectionProps>
                   </button>
                 );
               })}
+              {customReminderDays.map((day) => (
+                <button
+                  key={day}
+                  type="button"
+                  onClick={() => toggleReminderDay(day)}
+                  title={L('클릭해서 제거', 'クリックで削除', 'Click to remove')}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold border transition bg-rose-600 text-white border-rose-600 hover:bg-rose-700"
+                >
+                  <Check className="w-3 h-3" />
+                  <span>{formatReminderDayLabel(day, L)}</span>
+                  <X className="w-3 h-3 opacity-85" />
+                </button>
+              ))}
             </div>
+
+            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+              <div className="inline-flex items-center rounded-lg border border-ivory-300 bg-white focus-within:ring-2 focus-within:ring-rose-500 overflow-hidden">
+                <input
+                  type="number"
+                  min={MIN_ANNIVERSARY_REMINDER_DAYS}
+                  max={MAX_ANNIVERSARY_REMINDER_DAYS}
+                  step={1}
+                  inputMode="numeric"
+                  value={customReminderInput}
+                  onChange={(e) => {
+                    setCustomReminderInput(e.target.value);
+                    if (customReminderError) setCustomReminderError('');
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleAddCustomReminderDay();
+                    }
+                  }}
+                  placeholder="n"
+                  aria-label={L('직접 입력 일수 (n일 전)', '任意の日数 (n日前)', 'Custom days before')}
+                  className="w-16 px-2 py-1 text-xs font-bold text-charcoal-900 bg-transparent focus:outline-none tabular-nums"
+                />
+                <span className="pr-2 text-[11px] font-semibold text-charcoal-500 select-none">
+                  {L('일 전', '日前', 'd before')}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={handleAddCustomReminderDay}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-800 text-[11px] font-bold transition"
+              >
+                <Plus className="w-3 h-3" />
+                <span>{L('n일 전 추가', '追加', 'Add')}</span>
+              </button>
+              <span className="text-[10px] text-charcoal-400">
+                {L('0~365일 · 여러 개 추가 가능', '0〜365日・複数追加可', '0–365d · multiple allowed')}
+              </span>
+            </div>
+            {customReminderError && (
+              <p className="text-[11px] font-semibold text-rose-700">{customReminderError}</p>
+            )}
           </div>
 
           <div className="flex justify-end gap-2 pt-1">
