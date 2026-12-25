@@ -139,6 +139,40 @@ export interface CrossLinkBadge {
 
 export type RecurrenceType = 'NONE' | 'DAILY' | 'WEEKLY' | 'MONTHLY' | 'YEARLY';
 export type EventStatus = 'PROPOSED' | 'CONFIRMED' | 'CANCELLED';
+export type TodoCompletionMode = 'SHARED' | 'INDIVIDUAL';
+export type TodoSnoozePreset = '10m' | '30m' | '60m' | 'tomorrow_9am';
+
+export interface TodoCompletionRecord {
+  occurrence_date: string;
+  user_id: number;
+  user_name: string;
+  completed_at: string;
+}
+
+export interface TodoSnoozeRecord {
+  occurrence_date: string;
+  snoozed_until: string;
+}
+
+export interface DueTodoAlarmItem {
+  event_id: number;
+  space_id: number;
+  space_name: string;
+  space_color: string;
+  title: string;
+  description: string;
+  color: string;
+  occurrence_date: string;
+  deadline_date: string;
+  deadline_time: string;
+  overdue_minutes: number;
+  recurrence_type: RecurrenceType;
+  todo_completion_mode: TodoCompletionMode;
+  todo_nag_interval_minutes: number;
+  todo_nag_ignore_quiet_hours: boolean;
+  nag_count: number;
+  last_nag_at: string | null;
+}
 
 export type AnniversaryCalendarType = 'SOLAR' | 'LUNAR';
 
@@ -209,6 +243,12 @@ export interface CalendarEventItem {
   reminder_minutes: number | null;
   reminders?: SharedEventReminder[];
   event_status: EventStatus;
+  is_todo?: boolean;
+  todo_completion_mode?: TodoCompletionMode;
+  todo_nag_interval_minutes?: number | null;
+  todo_nag_ignore_quiet_hours?: boolean;
+  todo_completions?: TodoCompletionRecord[];
+  todo_my_snoozes?: TodoSnoozeRecord[];
   linked_thought_id: number | null;
   linked_thought: LinkedThoughtSnippet | null;
   created_by: number;

@@ -9,11 +9,24 @@ import {
 } from '../db/database.js';
 import { authenticateToken, JWT_SECRET } from '../middleware/auth.js';
 import { getJstDateStr, getJstDateTimeStr, getJstTimeStr } from '../utils/jstTime.js';
-import { PushNotificationPayload, sendPushToUsers } from '../utils/webPush.js';
+import {
+  getDueTodoAlarmsForUser,
+  getTodoActionSecret,
+  PushNotificationPayload,
+  sendPushToUsers,
+} from '../utils/webPush.js';
 import {
   parseIncomingEventReminders,
+  parseReminderTimeMinutes,
   resolveStoredEventReminders,
+  ymdToEpochMinutes,
 } from '../utils/sharedEventReminders.js';
+import {
+  computeSnoozeUntilJst,
+  normalizeTodoCompletionMode,
+  normalizeTodoNagInterval,
+  verifyTodoActionToken,
+} from '../utils/sharedTodoAlarm.js';
 import {
   broadcastSpaceUpdate,
   subscribeSpaceStream,
@@ -468,7 +481,7 @@ function getHydratedSubEventsForEvents(eventIds: number[]): Map<number, ReturnTy
   return result;
 }
 
-function hydrateEventRows(rows: any[]) {
+function hydrateEventRows(rows: any[], currentUserId?: number) {
   if (rows.length === 0) return [];
   const ids = rows.map((r) => Number(r.id));
   const placeholders = ids.map(() => '?').join(',');
@@ -521,12 +534,65 @@ function hydrateEventRows(rows: any[]) {
   const attachmentsByEvent = getAttachmentsForEntities('EVENT', ids);
   const subEventsByEvent = getHydratedSubEventsForEvents(ids);
 
+  const todoCompletionRows = db
+    .prepare(`
+      SELECT tc.event_id, tc.occurrence_date, tc.user_id, tc.completed_at, u.name as user_name
+      FROM calendar_todo_completions tc
+      LEFT JOIN users u ON u.id = tc.user_id
+      WHERE tc.event_id IN (${placeholders})
+      ORDER BY tc.occurrence_date DESC, tc.completed_at ASC
+    `)
+    .all(...ids) as Array<{
+      event_id: number;
+      occurrence_date: string;
+      user_id: number;
+      completed_at: string;
+      user_name: string | null;
+    }>;
+
+  const todoCompletionsByEvent = new Map<
+    number,
+    Array<{ occurrence_date: string; user_id: number; user_name: string; completed_at: string }>
+  >();
+  for (const row of todoCompletionRows) {
+    const eid = Number(row.event_id);
+    const list = todoCompletionsByEvent.get(eid) || [];
+    list.push({
+      occurrence_date: String(row.occurrence_date || '').slice(0, 10),
+      user_id: Number(row.user_id),
+      user_name: String(row.user_name || ''),
+      completed_at: String(row.completed_at || ''),
+    });
+    todoCompletionsByEvent.set(eid, list);
+  }
+
+  const todoSnoozesByEvent = new Map<number, Array<{ occurrence_date: string; snoozed_until: string }>>();
+  if (currentUserId && currentUserId > 0) {
+    const snoozeRows = db
+      .prepare(`
+        SELECT event_id, occurrence_date, snoozed_until
+        FROM calendar_todo_snoozes
+        WHERE event_id IN (${placeholders}) AND user_id = ?
+      `)
+      .all(...ids, currentUserId) as Array<{ event_id: number; occurrence_date: string; snoozed_until: string }>;
+    for (const sRow of snoozeRows) {
+      const eid = Number(sRow.event_id);
+      const list = todoSnoozesByEvent.get(eid) || [];
+      list.push({
+        occurrence_date: String(sRow.occurrence_date || '').slice(0, 10),
+        snoozed_until: String(sRow.snoozed_until || ''),
+      });
+      todoSnoozesByEvent.set(eid, list);
+    }
+  }
+
   return rows.map((r) => {
     const eid = Number(r.id);
     const counts = commentCountMap.get(eid) || { total: 0, chat: 0 };
     const linkedThought = r.linked_thought_id ? thoughtMap.get(Number(r.linked_thought_id)) || null : null;
     const subEvents = subEventsByEvent.get(eid) || [];
     const subDoneCount = subEvents.filter((s) => s.is_done).length;
+    const isTodo = Boolean(r.is_todo);
     return {
       id: eid,
       space_id: Number(r.space_id),
@@ -548,6 +614,12 @@ function hydrateEventRows(rows: any[]) {
       reminder_minutes: r.reminder_minutes !== null && r.reminder_minutes !== undefined ? Number(r.reminder_minutes) : null,
       reminders: resolveStoredEventReminders(r.reminders_json, r.reminder_minutes),
       event_status: r.event_status || 'CONFIRMED',
+      is_todo: isTodo,
+      todo_completion_mode: normalizeTodoCompletionMode(r.todo_completion_mode),
+      todo_nag_interval_minutes: normalizeTodoNagInterval(r.todo_nag_interval_minutes),
+      todo_nag_ignore_quiet_hours: Boolean(r.todo_nag_ignore_quiet_hours),
+      todo_completions: isTodo ? todoCompletionsByEvent.get(eid) || [] : [],
+      todo_my_snoozes: isTodo ? todoSnoozesByEvent.get(eid) || [] : [],
       linked_thought_id: r.linked_thought_id ? Number(r.linked_thought_id) : null,
       linked_thought: linkedThought,
       created_by: Number(r.created_by),
@@ -861,6 +933,94 @@ router.get('/:spaceId/stream', (req: Request, res: Response) => {
     cleanup();
     res.end();
   });
+});
+
+// Background Service Worker quick-action endpoint (Android push notification [Done] / [Snooze 10m])
+router.post('/todo-quick-action', (req: Request, res: Response) => {
+  const token = String(req.body?.actionToken || '').trim();
+  const action = String(req.body?.action || '').trim();
+  const verified = verifyTodoActionToken(token, getTodoActionSecret());
+  if (!verified) {
+    res.status(401).json({ error: '유효하지 않거나 만료된 알림 토큰입니다.' });
+    return;
+  }
+
+  const { uid, sid, eid, occ } = verified;
+  const userRow = db
+    .prepare('SELECT id, name FROM users WHERE id = ?')
+    .get(uid) as { id: number; name: string } | undefined;
+  if (!userRow) {
+    res.status(403).json({ error: '사용자를 찾을 수 없습니다.' });
+    return;
+  }
+
+  if (!getMembership(sid, uid)) {
+    res.status(403).json({ error: '스페이스 접근 권한이 없습니다.' });
+    return;
+  }
+
+  const ev = db
+    .prepare("SELECT * FROM calendar_events WHERE id = ? AND space_id = ? AND COALESCE(is_todo, 0) = 1 AND event_status = 'CONFIRMED'")
+    .get(eid, sid) as any;
+  if (!ev) {
+    res.status(404).json({ error: '할 일 일정을 찾을 수 없습니다.' });
+    return;
+  }
+
+  const now = new Date();
+  const todayJst = getJstDateStr(now);
+  const nowHHMM = getJstTimeStr(now);
+  const nowJst = getJstDateTimeStr(now);
+
+  if (action === 'complete') {
+    db.prepare(`
+      INSERT INTO calendar_todo_completions (event_id, occurrence_date, user_id, completed_at)
+      VALUES (?, ?, ?, ?)
+      ON CONFLICT(event_id, occurrence_date, user_id) DO UPDATE SET completed_at = excluded.completed_at
+    `).run(eid, occ, uid, nowJst);
+
+    const mode = normalizeTodoCompletionMode(ev.todo_completion_mode);
+    if (mode === 'SHARED') {
+      db.prepare('DELETE FROM calendar_todo_snoozes WHERE event_id = ? AND occurrence_date = ?').run(eid, occ);
+    } else {
+      db.prepare('DELETE FROM calendar_todo_snoozes WHERE event_id = ? AND occurrence_date = ? AND user_id = ?').run(
+        eid,
+        occ,
+        uid
+      );
+    }
+
+    db.prepare(`
+      INSERT INTO calendar_event_comments (event_id, author_id, is_system, content)
+      VALUES (?, ?, 1, ?)
+    `).run(eid, uid, `${userRow.name}님이 할 일(${occ})을 완료했습니다.`);
+
+    broadcastSpaceUpdate(sid, 'todo_completed', { eventId: eid, occurrenceDate: occ, userId: uid });
+    res.json({ ok: true, action: 'complete' });
+    return;
+  }
+
+  if (action === 'snooze_10m') {
+    const todayBaseMin = ymdToEpochMinutes(todayJst);
+    const nowMinOfDay = parseReminderTimeMinutes(nowHHMM);
+    if (todayBaseMin === null || nowMinOfDay === null) {
+      res.status(500).json({ error: '시각 계산 오류' });
+      return;
+    }
+    const snoozedUntil = computeSnoozeUntilJst({ preset: '10m' }, todayBaseMin + nowMinOfDay, todayJst);
+    db.prepare(`
+      INSERT INTO calendar_todo_snoozes (event_id, occurrence_date, user_id, snoozed_until, updated_at)
+      VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
+      ON CONFLICT(event_id, occurrence_date, user_id)
+      DO UPDATE SET snoozed_until = excluded.snoozed_until, updated_at = CURRENT_TIMESTAMP
+    `).run(eid, occ, uid, snoozedUntil);
+
+    broadcastSpaceUpdate(sid, 'todo_snoozed', { eventId: eid, occurrenceDate: occ, userId: uid, snoozedUntil });
+    res.json({ ok: true, action: 'snooze_10m', snoozed_until: snoozedUntil });
+    return;
+  }
+
+  res.status(400).json({ error: '지원하지 않는 작업입니다.' });
 });
 
 // Protect all other routes with standard JWT middleware
@@ -1672,13 +1832,18 @@ router.get('/all/events', (req: Request, res: Response) => {
     `)
     .all(...spaceIds) as any[];
 
-  const regularEvents = hydrateEventRows(rows);
+  const regularEvents = hydrateEventRows(rows, userId);
   const projectSyncEvents = buildAutoSyncedProjectEventsForSpaces(spaceIds, userId);
 
   res.json({
     events: sortMergedCalendarEvents([...regularEvents, ...projectSyncEvents]),
-    recentEvents: hydrateEventRows(recentRows),
+    recentEvents: hydrateEventRows(recentRows, userId),
   });
+});
+
+router.get('/todo-alarms/due', (req: Request, res: Response) => {
+  const alarms = getDueTodoAlarmsForUser(req.user!.id);
+  res.json({ alarms });
 });
 
 router.get('/:spaceId/events', (req: Request, res: Response) => {
@@ -1710,12 +1875,12 @@ router.get('/:spaceId/events', (req: Request, res: Response) => {
     `)
     .all(spaceId) as any[];
 
-  const regularEvents = hydrateEventRows(rows);
+  const regularEvents = hydrateEventRows(rows, userId);
   const projectSyncEvents = buildAutoSyncedProjectEventsForSpaces([spaceId], userId);
 
   res.json({
     events: sortMergedCalendarEvents([...regularEvents, ...projectSyncEvents]),
-    recentEvents: hydrateEventRows(recentRows),
+    recentEvents: hydrateEventRows(recentRows, userId),
   });
 });
 
@@ -1852,7 +2017,13 @@ router.post('/:spaceId/events', (req: Request, res: Response) => {
     : 'NONE';
   const recurrenceUntil = isValidYmd(req.body?.recurrence_until) ? req.body.recurrence_until : null;
   const parsedReminders = parseIncomingEventReminders(req.body);
-  const eventStatus = req.body?.event_status === 'PROPOSED' ? 'PROPOSED' : 'CONFIRMED';
+  const isTodo = req.body?.is_todo ? 1 : 0;
+  const eventStatus = isTodo ? 'CONFIRMED' : (req.body?.event_status === 'PROPOSED' ? 'PROPOSED' : 'CONFIRMED');
+  const todoCompletionMode = normalizeTodoCompletionMode(req.body?.todo_completion_mode);
+  const todoNagIntervalMinutes = isTodo
+    ? normalizeTodoNagInterval(req.body?.todo_nag_interval_minutes)
+    : null;
+  const todoNagIgnoreQuietHours = isTodo && req.body?.todo_nag_ignore_quiet_hours ? 1 : 0;
   const linkedThoughtId = req.body?.linked_thought_id ? Number(req.body.linked_thought_id) : null;
 
   const result = db
@@ -1861,9 +2032,10 @@ router.post('/:spaceId/events', (req: Request, res: Response) => {
         space_id, title, description, start_date, end_date, start_time, end_time,
         is_all_day, label_key, color, text_color, location, url, attendee_ids_json,
         recurrence_type, recurrence_until, reminder_minutes, reminders_json, event_status,
+        is_todo, todo_completion_mode, todo_nag_interval_minutes, todo_nag_ignore_quiet_hours,
         linked_thought_id, created_by, updated_by
       )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `)
     .run(
       spaceId,
@@ -1885,6 +2057,10 @@ router.post('/:spaceId/events', (req: Request, res: Response) => {
       parsedReminders.legacyMinutes,
       parsedReminders.remindersJson,
       eventStatus,
+      isTodo,
+      todoCompletionMode,
+      todoNagIntervalMinutes,
+      todoNagIgnoreQuietHours,
       linkedThoughtId,
       userId,
       userId
@@ -2009,7 +2185,7 @@ router.get('/:spaceId/events/:eventId', (req: Request, res: Response) => {
   const attachmentsByComment = getAttachmentsForEntities('EVENT_COMMENT', commentIds);
 
   res.json({
-    event: hydrateEventRows([row])[0],
+    event: hydrateEventRows([row], userId)[0],
     comments: comments.map((c) => ({
       id: Number(c.id),
       event_id: Number(c.event_id),
@@ -2082,6 +2258,30 @@ router.patch('/:spaceId/events/:eventId', async (req: Request, res: Response) =>
         : null
       : existing.recurrence_until;
   const parsedReminders = parseIncomingEventReminders(req.body, existing);
+  const isTodo =
+    req.body?.is_todo !== undefined
+      ? existing.event_status === 'PROPOSED'
+        ? 0
+        : req.body.is_todo
+          ? 1
+          : 0
+      : Number(existing.is_todo || 0);
+  const todoCompletionMode =
+    req.body?.todo_completion_mode !== undefined
+      ? normalizeTodoCompletionMode(req.body.todo_completion_mode)
+      : normalizeTodoCompletionMode(existing.todo_completion_mode);
+  const todoNagIntervalMinutes = !isTodo
+    ? null
+    : req.body?.todo_nag_interval_minutes !== undefined
+      ? normalizeTodoNagInterval(req.body.todo_nag_interval_minutes)
+      : normalizeTodoNagInterval(existing.todo_nag_interval_minutes);
+  const todoNagIgnoreQuietHours = !isTodo
+    ? 0
+    : req.body?.todo_nag_ignore_quiet_hours !== undefined
+      ? req.body.todo_nag_ignore_quiet_hours
+        ? 1
+        : 0
+      : Number(existing.todo_nag_ignore_quiet_hours || 0);
 
   if (!title) {
     res.status(400).json({ error: '일정 제목은 비워둘 수 없습니다.' });
@@ -2092,7 +2292,9 @@ router.patch('/:spaceId/events/:eventId', async (req: Request, res: Response) =>
     UPDATE calendar_events
     SET title = ?, description = ?, start_date = ?, end_date = ?, start_time = ?, end_time = ?,
         is_all_day = ?, label_key = ?, color = ?, text_color = ?, location = ?, url = ?, attendee_ids_json = ?,
-        recurrence_type = ?, recurrence_until = ?, reminder_minutes = ?, reminders_json = ?, updated_by = ?, updated_at = CURRENT_TIMESTAMP
+        recurrence_type = ?, recurrence_until = ?, reminder_minutes = ?, reminders_json = ?,
+        is_todo = ?, todo_completion_mode = ?, todo_nag_interval_minutes = ?, todo_nag_ignore_quiet_hours = ?,
+        updated_by = ?, updated_at = CURRENT_TIMESTAMP
     WHERE id = ?
   `).run(
     title,
@@ -2112,6 +2314,10 @@ router.patch('/:spaceId/events/:eventId', async (req: Request, res: Response) =>
     recurrenceUntil,
     parsedReminders.legacyMinutes,
     parsedReminders.remindersJson,
+    isTodo,
+    todoCompletionMode,
+    todoNagIntervalMinutes,
+    todoNagIgnoreQuietHours,
     userId,
     eventId
   );
@@ -2207,7 +2413,156 @@ router.patch('/:spaceId/events/:eventId', async (req: Request, res: Response) =>
   const updated = db
     .prepare(`SELECT e.*, u.name as creator_name FROM calendar_events e LEFT JOIN users u ON u.id = e.created_by WHERE e.id = ?`)
     .get(eventId);
-  res.json({ event: hydrateEventRows([updated])[0] });
+  res.json({ event: hydrateEventRows([updated], userId)[0] });
+});
+
+router.post('/:spaceId/events/:eventId/todo/complete', (req: Request, res: Response) => {
+  const userId = req.user!.id;
+  const actorName = req.user!.name;
+  const spaceId = Number(req.params.spaceId);
+  const eventId = Number(req.params.eventId);
+  if (!getMembership(spaceId, userId)) {
+    res.status(403).json({ error: '접근 권한이 없습니다.' });
+    return;
+  }
+
+  const ev = db
+    .prepare("SELECT * FROM calendar_events WHERE id = ? AND space_id = ? AND event_status != 'CANCELLED'")
+    .get(eventId, spaceId) as any;
+  if (!ev || !ev.is_todo) {
+    res.status(404).json({ error: '할 일 일정을 찾을 수 없습니다.' });
+    return;
+  }
+
+  const occurrenceDate = isValidYmd(req.body?.occurrenceDate)
+    ? String(req.body.occurrenceDate).trim()
+    : String(ev.start_date || '').slice(0, 10);
+  const completed = Boolean(req.body?.completed);
+  const mode = normalizeTodoCompletionMode(ev.todo_completion_mode);
+  const nowJst = getJstDateTimeStr();
+
+  if (completed) {
+    db.prepare(`
+      INSERT INTO calendar_todo_completions (event_id, occurrence_date, user_id, completed_at)
+      VALUES (?, ?, ?, ?)
+      ON CONFLICT(event_id, occurrence_date, user_id) DO UPDATE SET completed_at = excluded.completed_at
+    `).run(eventId, occurrenceDate, userId, nowJst);
+
+    if (mode === 'SHARED') {
+      db.prepare('DELETE FROM calendar_todo_snoozes WHERE event_id = ? AND occurrence_date = ?').run(
+        eventId,
+        occurrenceDate
+      );
+    } else {
+      db.prepare(
+        'DELETE FROM calendar_todo_snoozes WHERE event_id = ? AND occurrence_date = ? AND user_id = ?'
+      ).run(eventId, occurrenceDate, userId);
+    }
+
+    db.prepare(`
+      INSERT INTO calendar_event_comments (event_id, author_id, is_system, content)
+      VALUES (?, ?, 1, ?)
+    `).run(eventId, userId, `${actorName}님이 할 일(${occurrenceDate})을 완료했습니다.`);
+
+    recordActivity(
+      spaceId,
+      userId,
+      'TODO_COMPLETED',
+      'EVENT',
+      eventId,
+      `${actorName}님이 '${ev.title}' (${occurrenceDate}) 할 일을 완료했습니다.`,
+      { startDate: occurrenceDate, title: ev.title }
+    );
+  } else {
+    if (mode === 'SHARED') {
+      db.prepare('DELETE FROM calendar_todo_completions WHERE event_id = ? AND occurrence_date = ?').run(
+        eventId,
+        occurrenceDate
+      );
+    } else {
+      db.prepare(
+        'DELETE FROM calendar_todo_completions WHERE event_id = ? AND occurrence_date = ? AND user_id = ?'
+      ).run(eventId, occurrenceDate, userId);
+    }
+
+    db.prepare(`
+      INSERT INTO calendar_event_comments (event_id, author_id, is_system, content)
+      VALUES (?, ?, 1, ?)
+    `).run(eventId, userId, `${actorName}님이 할 일(${occurrenceDate}) 완료를 취소했습니다.`);
+
+    recordActivity(
+      spaceId,
+      userId,
+      'TODO_UNCOMPLETED',
+      'EVENT',
+      eventId,
+      `${actorName}님이 '${ev.title}' (${occurrenceDate}) 할 일 완료를 취소했습니다.`,
+      { startDate: occurrenceDate, title: ev.title }
+    );
+  }
+
+  broadcastSpaceUpdate(spaceId, completed ? 'todo_completed' : 'todo_uncompleted', {
+    eventId,
+    occurrenceDate,
+    userId,
+  });
+
+  const updated = db
+    .prepare(`SELECT e.*, u.name as creator_name FROM calendar_events e LEFT JOIN users u ON u.id = e.created_by WHERE e.id = ?`)
+    .get(eventId);
+  res.json({ event: hydrateEventRows([updated], userId)[0] });
+});
+
+router.post('/:spaceId/events/:eventId/todo/snooze', (req: Request, res: Response) => {
+  const userId = req.user!.id;
+  const spaceId = Number(req.params.spaceId);
+  const eventId = Number(req.params.eventId);
+  if (!getMembership(spaceId, userId)) {
+    res.status(403).json({ error: '접근 권한이 없습니다.' });
+    return;
+  }
+
+  const ev = db
+    .prepare("SELECT * FROM calendar_events WHERE id = ? AND space_id = ? AND event_status != 'CANCELLED'")
+    .get(eventId, spaceId) as any;
+  if (!ev || !ev.is_todo) {
+    res.status(404).json({ error: '할 일 일정을 찾을 수 없습니다.' });
+    return;
+  }
+
+  const occurrenceDate = isValidYmd(req.body?.occurrenceDate)
+    ? String(req.body.occurrenceDate).trim()
+    : String(ev.start_date || '').slice(0, 10);
+
+  const now = new Date();
+  const todayJst = getJstDateStr(now);
+  const nowHHMM = getJstTimeStr(now);
+  const todayBaseMin = ymdToEpochMinutes(todayJst);
+  const nowMinOfDay = parseReminderTimeMinutes(nowHHMM);
+  if (todayBaseMin === null || nowMinOfDay === null) {
+    res.status(500).json({ error: '시각 계산 오류' });
+    return;
+  }
+
+  const snoozedUntil = computeSnoozeUntilJst(
+    { preset: req.body?.preset, minutes: req.body?.minutes },
+    todayBaseMin + nowMinOfDay,
+    todayJst
+  );
+
+  db.prepare(`
+    INSERT INTO calendar_todo_snoozes (event_id, occurrence_date, user_id, snoozed_until, updated_at)
+    VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
+    ON CONFLICT(event_id, occurrence_date, user_id)
+    DO UPDATE SET snoozed_until = excluded.snoozed_until, updated_at = CURRENT_TIMESTAMP
+  `).run(eventId, occurrenceDate, userId, snoozedUntil);
+
+  broadcastSpaceUpdate(spaceId, 'todo_snoozed', { eventId, occurrenceDate, userId, snoozedUntil });
+
+  const updated = db
+    .prepare(`SELECT e.*, u.name as creator_name FROM calendar_events e LEFT JOIN users u ON u.id = e.created_by WHERE e.id = ?`)
+    .get(eventId);
+  res.json({ snoozed_until: snoozedUntil, event: hydrateEventRows([updated], userId)[0] });
 });
 
 router.post('/:spaceId/events/:eventId/move', (req: Request, res: Response) => {
@@ -2338,9 +2693,10 @@ router.post('/:spaceId/events/:eventId/copy', (req: Request, res: Response) => {
         space_id, title, description, start_date, end_date, start_time, end_time,
         is_all_day, label_key, color, text_color, location, url, attendee_ids_json,
         recurrence_type, recurrence_until, reminder_minutes, reminders_json, event_status,
+        is_todo, todo_completion_mode, todo_nag_interval_minutes, todo_nag_ignore_quiet_hours,
         linked_thought_id, created_by, updated_by
       )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'NONE', NULL, ?, ?, 'CONFIRMED', ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'NONE', NULL, ?, ?, 'CONFIRMED', ?, ?, ?, ?, ?, ?, ?)
     `)
     .run(
       spaceId,
@@ -2359,6 +2715,10 @@ router.post('/:spaceId/events/:eventId/copy', (req: Request, res: Response) => {
       source.attendee_ids_json || '[]',
       copiedFirstRel && copiedFirstRel.type === 'RELATIVE' ? copiedFirstRel.minutes : null,
       JSON.stringify(copiedReminders),
+      Number(source.is_todo || 0),
+      normalizeTodoCompletionMode(source.todo_completion_mode),
+      normalizeTodoNagInterval(source.todo_nag_interval_minutes),
+      Number(source.todo_nag_ignore_quiet_hours || 0),
       source.linked_thought_id || null,
       userId,
       userId

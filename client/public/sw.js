@@ -1,4 +1,4 @@
-const CACHE_NAME = 'project-mindmap-v3';
+const CACHE_NAME = 'project-mindmap-v4';
 const STATIC_ASSETS = [
   '/',
   '/index.html',
@@ -74,9 +74,11 @@ self.addEventListener('push', (event) => {
       icon: data.icon || '/icons/icon-192.png',
       badge: data.badge || '/icons/icon-192.png',
       data: data.data || {},
-      vibrate: [100, 50, 100],
+      vibrate: Array.isArray(data.vibrate) ? data.vibrate : [100, 50, 100],
       tag: data.data?.tag || 'mindmap-notification',
-      renotify: true,
+      renotify: data.renotify !== undefined ? Boolean(data.renotify) : true,
+      requireInteraction: Boolean(data.requireInteraction),
+      ...(Array.isArray(data.actions) && data.actions.length > 0 ? { actions: data.actions } : {}),
     };
 
     event.waitUntil(self.registration.showNotification(data.title || '프로젝트 마인드맵', options));
@@ -89,6 +91,40 @@ self.addEventListener('notificationclick', (event) => {
   event.notification.close();
 
   const data = event.notification.data || {};
+  const action = event.action || '';
+
+  if (
+    (action === 'todo_complete' || action === 'todo_snooze_10m') &&
+    data.todoActionToken
+  ) {
+    event.waitUntil(
+      fetch('/api/spaces/todo-quick-action', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          actionToken: data.todoActionToken,
+          action: action === 'todo_complete' ? 'complete' : 'snooze_10m',
+        }),
+      })
+        .then(() =>
+          self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
+            for (const client of clientList) {
+              if (client.url.startsWith(self.location.origin)) {
+                client.postMessage({
+                  type: 'TODO_ALARM_UPDATED',
+                  eventId: data.eventId,
+                  occurrenceDate: data.occurrenceDate,
+                  action,
+                });
+              }
+            }
+          })
+        )
+        .catch((err) => console.error('Todo quick action failed:', err))
+    );
+    return;
+  }
+
   const targetUrl = data.url || (data.projectId ? `/?project=${data.projectId}` : '/');
 
   event.waitUntil(

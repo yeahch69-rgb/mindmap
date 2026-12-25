@@ -1,7 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  AlarmClock,
   Bell,
+  BellRing,
   BookMarked,
   Cake,
   CalendarPlus,
@@ -24,7 +26,13 @@ import {
   X,
 } from 'lucide-react';
 import { useLanguage } from '../../context/LanguageContext';
-import { CalendarEventItem, CalendarSubEventItem, CollabSpace } from '../../types/spaces';
+import { CalendarEventItem, CalendarSubEventItem, CollabSpace, TodoSnoozePreset } from '../../types/spaces';
+import {
+  formatSnoozeUntilShort,
+  formatTodoNagIntervalLabel,
+  formatTodoOverdueLabel,
+  getTodoOccurrenceState,
+} from '../../utils/todoEventUtils';
 import {
   AnniversaryOccurrence,
   computeAnniversaryDDay,
@@ -55,9 +63,12 @@ interface MobileDayBottomSheetProps {
   dayShiftBadge?: CompactShiftBadge | null;
   spacesById?: Map<number, CollabSpace>;
   showSpaceBadge?: boolean;
-  onOpenEventDetail: (eventId: number) => void;
+  currentUserId?: number | null;
+  onOpenEventDetail: (eventId: number, occurrenceDate?: string) => void;
   onOpenProjectSyncDetail?: (event: CalendarEventItem) => void;
   onToggleSubEventDone?: (event: CalendarEventItem, sub: CalendarSubEventItem) => void;
+  onToggleTodoComplete?: (event: CalendarEventItem, occurrenceDate: string, completed: boolean) => void;
+  onSnoozeTodo?: (event: CalendarEventItem, occurrenceDate: string, preset: TodoSnoozePreset) => void;
   onOpenAnniversaryDetail: (occ: AnniversaryOccurrence) => void;
   onOpenNewEvent: (ymd: string) => void;
   onOpenRecentCopy: (ymd: string) => void;
@@ -86,9 +97,12 @@ export const MobileDayBottomSheet: React.FC<MobileDayBottomSheetProps> = ({
   dayShiftBadge,
   spacesById,
   showSpaceBadge = false,
+  currentUserId,
   onOpenEventDetail,
   onOpenProjectSyncDetail,
   onToggleSubEventDone,
+  onToggleTodoComplete,
+  onSnoozeTodo,
   onOpenAnniversaryDetail,
   onOpenNewEvent,
   onOpenRecentCopy,
@@ -111,6 +125,7 @@ export const MobileDayBottomSheet: React.FC<MobileDayBottomSheetProps> = ({
   const [mounted, setMounted] = useState(false);
   const [visible, setVisible] = useState(false);
   const [expanded, setExpanded] = useState(false);
+  const [snoozeOpenKey, setSnoozeOpenKey] = useState<string | null>(null);
   const [dragDeltaY, setDragDeltaY] = useState(0);
   const [isDragging, setIsDragging] = useState(false);
   const startYRef = useRef<number | null>(null);
@@ -607,6 +622,9 @@ export const MobileDayBottomSheet: React.FC<MobileDayBottomSheetProps> = ({
               const isProjectSync = Boolean(ev.is_project_sync && ev.project_sync);
               const projMeta = ev.project_sync || null;
               const isProposed = ev.event_status === 'PROPOSED';
+              const todoState = ev.is_todo
+                ? getTodoOccurrenceState(ev, inst.startDate, currentUserId)
+                : null;
               const okVotes = ev.votes.filter((v) => v.vote === 'AVAILABLE').length;
               const hasMindmapLink = Boolean(ev.mindmap_links && ev.mindmap_links.length > 0);
               const cardKey = `cal-ev-${ev.id}`;
@@ -711,13 +729,17 @@ export const MobileDayBottomSheet: React.FC<MobileDayBottomSheetProps> = ({
                     if (isProjectSync) {
                       onOpenProjectSyncDetail?.(ev);
                     } else {
-                      onOpenEventDetail(ev.id);
+                      onOpenEventDetail(ev.id, inst.startDate);
                     }
                   }}
                   className={`p-3.5 rounded-2xl border transition cursor-pointer active:scale-[0.99] select-none ${
                     isProposed
                       ? 'bg-amber-50/70 border-dashed border-amber-300'
-                      : 'bg-white border-ivory-200 hover:border-forest-300 shadow-2xs'
+                      : todoState?.isDone
+                        ? 'bg-ivory-50/80 border-ivory-200 opacity-70'
+                        : todoState?.isOverdue
+                          ? 'bg-rose-50/70 border-rose-300 shadow-2xs'
+                          : 'bg-white border-ivory-200 hover:border-forest-300 shadow-2xs'
                   }`}
                 >
                   <div className="flex items-start gap-3">
@@ -725,10 +747,35 @@ export const MobileDayBottomSheet: React.FC<MobileDayBottomSheetProps> = ({
                       className="w-1.5 self-stretch rounded-full shrink-0"
                       style={{ backgroundColor: ev.color }}
                     />
+                    {todoState && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onToggleTodoComplete?.(ev, inst.startDate, !todoState.isDone);
+                        }}
+                        aria-label={
+                          todoState.isDone
+                            ? L('할 일 완료 취소', 'ToDo完了を取り消す', 'Mark todo incomplete')
+                            : L('할 일 완료 처리', 'ToDoを完了にする', 'Mark todo done')
+                        }
+                        className={`mt-0.5 w-5 h-5 rounded-md border-2 flex items-center justify-center shrink-0 transition ${
+                          todoState.isDone
+                            ? 'bg-emerald-600 border-emerald-700 text-white'
+                            : todoState.isOverdue
+                              ? 'bg-white border-rose-500 text-transparent'
+                              : 'bg-white border-charcoal-400 text-transparent'
+                        }`}
+                      >
+                        <Check className="w-3.5 h-3.5 stroke-[3]" />
+                      </button>
+                    )}
                     <div className="min-w-0 flex-1 space-y-1.5">
                       <div className="flex items-start justify-between gap-2">
                         <div
-                          className={`text-sm font-bold text-charcoal-900 flex items-center gap-1.5 min-w-0 ${
+                          className={`text-sm font-bold flex items-center gap-1.5 min-w-0 ${
+                            todoState?.isDone ? 'line-through text-charcoal-500' : 'text-charcoal-900'
+                          } ${
                             cardTranslated ? 'flex-wrap' : 'truncate'
                           }`}
                         >
@@ -799,6 +846,49 @@ export const MobileDayBottomSheet: React.FC<MobileDayBottomSheetProps> = ({
                       )}
 
                       <div className="flex flex-wrap items-center gap-1.5">
+                        {todoState && (
+                          <>
+                            {todoState.isOverdue && (
+                              <span className="inline-flex items-center text-[10px] font-bold bg-rose-600 text-white px-2 py-0.5 rounded-full">
+                                {formatTodoOverdueLabel(todoState.overdueMinutes, L)}
+                              </span>
+                            )}
+                            {todoState.isSnoozed && todoState.mySnoozeUntil && (
+                              <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-amber-900 bg-amber-100 border border-amber-300 px-2 py-0.5 rounded-full">
+                                <AlarmClock className="w-2.5 h-2.5" />
+                                {formatSnoozeUntilShort(todoState.mySnoozeUntil)}
+                              </span>
+                            )}
+                            <span className="inline-flex items-center text-[10px] font-bold text-charcoal-600 bg-ivory-100 px-2 py-0.5 rounded-full border border-ivory-200">
+                              {ev.todo_completion_mode === 'INDIVIDUAL'
+                                ? L(
+                                    `각자 ${todoState.completions.length}/${Math.max(1, ev.attendee_ids.length)}`,
+                                    `各自 ${todoState.completions.length}/${Math.max(1, ev.attendee_ids.length)}`,
+                                    `Indiv. ${todoState.completions.length}/${Math.max(1, ev.attendee_ids.length)}`
+                                  )
+                                : L('공동 완료', '共同完了', 'Shared')}
+                            </span>
+                            {Boolean(ev.todo_nag_interval_minutes) && (
+                              <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-rose-800 bg-rose-50 px-2 py-0.5 rounded-full border border-rose-200">
+                                <BellRing className="w-2.5 h-2.5" />
+                                {formatTodoNagIntervalLabel(ev.todo_nag_interval_minutes, L)}
+                              </span>
+                            )}
+                            {!todoState.isDone && Boolean(ev.todo_nag_interval_minutes) && onSnoozeTodo && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setSnoozeOpenKey((cur) => (cur === inst.instanceKey ? null : inst.instanceKey));
+                                }}
+                                className="inline-flex items-center gap-0.5 text-[10px] font-bold text-amber-900 bg-white border border-amber-300 px-2 py-0.5 rounded-full"
+                              >
+                                <AlarmClock className="w-2.5 h-2.5" />
+                                {L('미루기', '延期', 'Snooze')}
+                              </button>
+                            )}
+                          </>
+                        )}
                         {isProjectSync && projMeta && (
                           <>
                             <span
@@ -877,6 +967,35 @@ export const MobileDayBottomSheet: React.FC<MobileDayBottomSheetProps> = ({
                           </span>
                         )}
                       </div>
+
+                      {todoState && !todoState.isDone && snoozeOpenKey === inst.instanceKey && onSnoozeTodo && (
+                        <div
+                          onClick={(e) => e.stopPropagation()}
+                          className="flex flex-wrap items-center gap-1.5 pt-1.5 border-t border-ivory-200"
+                        >
+                          {(
+                            [
+                              ['10m', L('10분', '10分', '10m')],
+                              ['30m', L('30분', '30分', '30m')],
+                              ['60m', L('1시간', '1時間', '1h')],
+                              ['tomorrow_9am', L('내일 09:00', '明日 09:00', 'Tomorrow 09:00')],
+                            ] as Array<[TodoSnoozePreset, string]>
+                          ).map(([preset, label]) => (
+                            <button
+                              key={preset}
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setSnoozeOpenKey(null);
+                                onSnoozeTodo(ev, inst.startDate, preset);
+                              }}
+                              className="px-2 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-300 text-[11px] font-bold text-amber-950"
+                            >
+                              {label}
+                            </button>
+                          ))}
+                        </div>
+                      )}
 
                       {(() => {
                         const daySubEvents = getSubEventsForInstanceDate(inst, selectedDate);

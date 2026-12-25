@@ -5,6 +5,7 @@ import { scheduleCloudBackup } from '../db/cloudSync.js';
 import {
   getJstDateStr,
   getJstDateStrWithDayOffset,
+  getJstDateTimeShortStr,
   getJstDateTimeStr,
   getJstTimeStr,
 } from './jstTime.js';
@@ -23,6 +24,17 @@ import {
   resolveStoredEventReminders,
   ymdToEpochMinutes,
 } from './sharedEventReminders.js';
+import {
+  findActiveOverdueOccurrence,
+  formatOverdueDurationLocalized,
+  isInTodoQuietHours,
+  normalizeTodoCompletionMode,
+  normalizeTodoNagInterval,
+  parseJstDateTimeToEpochMin,
+  signTodoActionToken,
+} from './sharedTodoAlarm.js';
+import { broadcastTodoAlarmToUser } from './spaceRealtime.js';
+import { JWT_SECRET } from '../middleware/auth.js';
 
 const pushHttpsAgent = new https.Agent({
   keepAlive: true,
@@ -80,6 +92,13 @@ export function getPublicVapidKey(): string {
   return cachedPublicKey;
 }
 
+export interface PushNotificationAction {
+  action: string;
+  titleKo: string;
+  titleJa: string;
+  titleEn: string;
+}
+
 export interface PushNotificationPayload {
   title?: string;
   body?: string;
@@ -92,6 +111,15 @@ export interface PushNotificationPayload {
   url?: string;
   tag?: string;
   projectId?: number;
+  vibrate?: number[];
+  requireInteraction?: boolean;
+  renotify?: boolean;
+  actions?: PushNotificationAction[];
+  extraData?: Record<string, unknown>;
+}
+
+export function getTodoActionSecret(): string {
+  return process.env.JWT_SECRET || JWT_SECRET || 'project-journal-todo-action-secret';
 }
 
 function resolveLocalizedPush(payload: PushNotificationPayload, lang?: string | null): { title: string; body: string } {
@@ -134,15 +162,32 @@ export async function sendPushToUsers(userIds: number[], payload: PushNotificati
   await Promise.all(
     subs.map(async (sub) => {
       const resolved = resolveLocalizedPush(payload, sub.language);
+      const resolvedActions =
+        Array.isArray(payload.actions) && payload.actions.length > 0
+          ? payload.actions.map((a) => ({
+              action: a.action,
+              title:
+                sub.language === 'ja'
+                  ? a.titleJa
+                  : sub.language === 'en'
+                    ? a.titleEn
+                    : a.titleKo,
+            }))
+          : undefined;
       const bodyStr = JSON.stringify({
         title: resolved.title,
         body: resolved.body,
         icon: '/icons/icon-192.png',
         badge: '/icons/icon-192.png',
+        vibrate: payload.vibrate,
+        requireInteraction: payload.requireInteraction,
+        renotify: payload.renotify,
+        actions: resolvedActions,
         data: {
           url: payload.url || (payload.projectId ? `/?project=${payload.projectId}` : '/'),
           projectId: payload.projectId,
           tag: payload.tag || 'mindmap-alert',
+          ...(payload.extraData || {}),
         },
       });
       try {
@@ -472,6 +517,7 @@ async function runJournalReminderChecks() {
 
     await sendCalendarEventReminders(todayJst, tomorrowJst, nowMin, nowJst);
     await sendCalendarSubEventReminders(todayJst, nowMin, nowJst);
+    await sendCalendarTodoNagAlarms(todayJst, nowMin, getJstDateTimeShortStr());
     await sendAnniversaryReminders(todayJst, nowHHMM, nowJst);
   } catch (err: any) {
     console.warn('Mindmap push reminder check error:', err?.message || err);
@@ -686,6 +732,306 @@ async function sendCalendarSubEventReminders(
       if (sent > 0) {
         recordPushLog(dedupKey, nowJst);
       }
+    }
+  }
+}
+
+export interface DueTodoAlarmItem {
+  event_id: number;
+  space_id: number;
+  space_name: string;
+  space_color: string;
+  title: string;
+  description: string;
+  color: string;
+  occurrence_date: string;
+  deadline_date: string;
+  deadline_time: string;
+  overdue_minutes: number;
+  recurrence_type: string;
+  todo_completion_mode: 'SHARED' | 'INDIVIDUAL';
+  todo_nag_interval_minutes: number;
+  todo_nag_ignore_quiet_hours: boolean;
+  nag_count: number;
+  last_nag_at: string | null;
+}
+
+function getTodoTargetUserIds(ev: any): number[] {
+  let attendeeIds: number[] = [];
+  try {
+    const parsed = JSON.parse(ev.attendee_ids_json || '[]');
+    if (Array.isArray(parsed)) {
+      attendeeIds = Array.from(
+        new Set(parsed.map(Number).filter((id) => Number.isInteger(id) && id > 0))
+      );
+    }
+  } catch {}
+
+  const memberRows = db
+    .prepare('SELECT user_id FROM collab_space_members WHERE space_id = ?')
+    .all(Number(ev.space_id)) as Array<{ user_id: number }>;
+  const memberIds = memberRows.map((m) => Number(m.user_id)).filter((id) => id > 0);
+  const memberSet = new Set(memberIds);
+  const valid = attendeeIds.filter((id) => memberSet.has(id));
+  if (valid.length > 0) return valid;
+  const creatorId = ev.created_by ? Number(ev.created_by) : 0;
+  if (creatorId > 0 && memberSet.has(creatorId)) return [creatorId];
+  return memberIds;
+}
+
+export function getDueTodoAlarmsForUser(userId: number): DueTodoAlarmItem[] {
+  const now = new Date();
+  const todayJst = getJstDateStr(now);
+  const nowHHMM = getJstTimeStr(now);
+  const nowJstShort = getJstDateTimeShortStr(now);
+  const todayBaseMin = ymdToEpochMinutes(todayJst);
+  const nowMinOfDay = parseMinutes(nowHHMM);
+  if (todayBaseMin === null || nowMinOfDay === null) return [];
+  const nowEpochMin = todayBaseMin + nowMinOfDay;
+  const inQuiet = isInTodoQuietHours(nowMinOfDay);
+
+  const rows = db
+    .prepare(`
+      SELECT e.*, s.name as space_name, s.color as space_color
+      FROM calendar_events e
+      INNER JOIN collab_spaces s ON s.id = e.space_id
+      INNER JOIN collab_space_members m ON m.space_id = e.space_id AND m.user_id = ?
+      WHERE e.event_status = 'CONFIRMED'
+        AND COALESCE(e.is_todo, 0) = 1
+        AND COALESCE(e.todo_nag_interval_minutes, 0) > 0
+    `)
+    .all(userId) as any[];
+
+  const results: DueTodoAlarmItem[] = [];
+  for (const ev of rows) {
+    const intervalMin = normalizeTodoNagInterval(ev.todo_nag_interval_minutes);
+    if (!intervalMin) continue;
+    const ignoreQuiet = Boolean(ev.todo_nag_ignore_quiet_hours);
+    if (inQuiet && !ignoreQuiet) continue;
+
+    const targetIds = getTodoTargetUserIds(ev);
+    if (!targetIds.includes(userId)) continue;
+
+    const activeOcc = findActiveOverdueOccurrence(ev, nowEpochMin, todayJst);
+    if (!activeOcc) continue;
+
+    const mode = normalizeTodoCompletionMode(ev.todo_completion_mode);
+    const completed =
+      mode === 'SHARED'
+        ? Boolean(
+            db
+              .prepare(
+                'SELECT 1 FROM calendar_todo_completions WHERE event_id = ? AND occurrence_date = ? LIMIT 1'
+              )
+              .get(Number(ev.id), activeOcc.occurrenceDate)
+          )
+        : Boolean(
+            db
+              .prepare(
+                'SELECT 1 FROM calendar_todo_completions WHERE event_id = ? AND occurrence_date = ? AND user_id = ? LIMIT 1'
+              )
+              .get(Number(ev.id), activeOcc.occurrenceDate, userId)
+          );
+    if (completed) continue;
+
+    const snoozeRow = db
+      .prepare(
+        'SELECT snoozed_until FROM calendar_todo_snoozes WHERE event_id = ? AND occurrence_date = ? AND user_id = ?'
+      )
+      .get(Number(ev.id), activeOcc.occurrenceDate, userId) as { snoozed_until?: string } | undefined;
+    if (snoozeRow?.snoozed_until && nowJstShort < snoozeRow.snoozed_until) {
+      continue;
+    }
+
+    const logRow = db
+      .prepare(
+        'SELECT last_sent_at, nag_count FROM calendar_todo_nag_logs WHERE event_id = ? AND occurrence_date = ? AND user_id = ?'
+      )
+      .get(Number(ev.id), activeOcc.occurrenceDate, userId) as
+      | { last_sent_at?: string; nag_count?: number }
+      | undefined;
+
+    results.push({
+      event_id: Number(ev.id),
+      space_id: Number(ev.space_id),
+      space_name: String(ev.space_name || 'Shared Space'),
+      space_color: String(ev.space_color || '#1B4D3E'),
+      title: String(ev.title || ''),
+      description: String(ev.description || ''),
+      color: String(ev.color || '#1B4D3E'),
+      occurrence_date: activeOcc.occurrenceDate,
+      deadline_date: activeOcc.deadlineDate,
+      deadline_time: activeOcc.deadlineTime,
+      overdue_minutes: activeOcc.overdueMinutes,
+      recurrence_type: String(ev.recurrence_type || 'NONE'),
+      todo_completion_mode: mode,
+      todo_nag_interval_minutes: intervalMin,
+      todo_nag_ignore_quiet_hours: ignoreQuiet,
+      nag_count: Number(logRow?.nag_count || 1),
+      last_nag_at: logRow?.last_sent_at || null,
+    });
+  }
+
+  results.sort((a, b) => b.overdue_minutes - a.overdue_minutes || a.event_id - b.event_id);
+  return results;
+}
+
+async function sendCalendarTodoNagAlarms(
+  todayJst: string,
+  nowMin: number | null,
+  nowJstShort: string
+) {
+  if (nowMin === null) return;
+  const todayBaseMin = ymdToEpochMinutes(todayJst);
+  if (todayBaseMin === null) return;
+  const nowEpochMin = todayBaseMin + nowMin;
+  const inQuiet = isInTodoQuietHours(nowMin);
+
+  const events = db
+    .prepare(`
+      SELECT e.*, s.name as space_name, s.color as space_color
+      FROM calendar_events e
+      INNER JOIN collab_spaces s ON s.id = e.space_id
+      WHERE e.event_status = 'CONFIRMED'
+        AND COALESCE(e.is_todo, 0) = 1
+        AND COALESCE(e.todo_nag_interval_minutes, 0) > 0
+    `)
+    .all() as any[];
+
+  if (events.length === 0) return;
+
+  const secret = getTodoActionSecret();
+
+  for (const ev of events) {
+    const intervalMin = normalizeTodoNagInterval(ev.todo_nag_interval_minutes);
+    if (!intervalMin) continue;
+
+    const ignoreQuiet = Boolean(ev.todo_nag_ignore_quiet_hours);
+    if (inQuiet && !ignoreQuiet) continue;
+
+    const activeOcc = findActiveOverdueOccurrence(ev, nowEpochMin, todayJst);
+    if (!activeOcc) continue;
+
+    const targetIds = getTodoTargetUserIds(ev);
+    if (targetIds.length === 0) continue;
+
+    const mode = normalizeTodoCompletionMode(ev.todo_completion_mode);
+    const completionRows = db
+      .prepare('SELECT user_id FROM calendar_todo_completions WHERE event_id = ? AND occurrence_date = ?')
+      .all(Number(ev.id), activeOcc.occurrenceDate) as Array<{ user_id: number }>;
+
+    if (mode === 'SHARED' && completionRows.length > 0) {
+      continue;
+    }
+    const completedUserSet = new Set(completionRows.map((r) => Number(r.user_id)));
+
+    const overdueLabel = formatOverdueDurationLocalized(activeOcc.overdueMinutes);
+    const shortTitle = truncateText(ev.title, 34);
+    const spaceName = String(ev.space_name || 'Shared Space');
+    const deadlineDisplay = `${activeOcc.deadlineDate} ${activeOcc.deadlineTime}`;
+
+    for (const uid of targetIds) {
+      if (mode === 'INDIVIDUAL' && completedUserSet.has(uid)) continue;
+
+      const snoozeRow = db
+        .prepare(
+          'SELECT snoozed_until FROM calendar_todo_snoozes WHERE event_id = ? AND occurrence_date = ? AND user_id = ?'
+        )
+        .get(Number(ev.id), activeOcc.occurrenceDate, uid) as { snoozed_until?: string } | undefined;
+      if (snoozeRow?.snoozed_until && nowJstShort < snoozeRow.snoozed_until) {
+        continue;
+      }
+
+      const logRow = db
+        .prepare(
+          'SELECT last_sent_at, nag_count FROM calendar_todo_nag_logs WHERE event_id = ? AND occurrence_date = ? AND user_id = ?'
+        )
+        .get(Number(ev.id), activeOcc.occurrenceDate, uid) as
+        | { last_sent_at?: string; nag_count?: number }
+        | undefined;
+
+      let shouldFire = false;
+      if (!logRow?.last_sent_at) {
+        shouldFire = true;
+      } else {
+        const snoozeJustExpired =
+          Boolean(snoozeRow?.snoozed_until) &&
+          snoozeRow!.snoozed_until! <= nowJstShort &&
+          logRow.last_sent_at < snoozeRow!.snoozed_until!;
+        if (snoozeJustExpired) {
+          shouldFire = true;
+        } else {
+          const lastEpoch = parseJstDateTimeToEpochMin(logRow.last_sent_at);
+          if (lastEpoch === null || nowEpochMin - lastEpoch >= intervalMin) {
+            shouldFire = true;
+          }
+        }
+      }
+
+      if (!shouldFire) continue;
+
+      const nextNagCount = Number(logRow?.nag_count || 0) + 1;
+      db.prepare(`
+        INSERT INTO calendar_todo_nag_logs (event_id, occurrence_date, user_id, last_sent_at, nag_count)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(event_id, occurrence_date, user_id)
+        DO UPDATE SET last_sent_at = excluded.last_sent_at, nag_count = excluded.nag_count
+      `).run(Number(ev.id), activeOcc.occurrenceDate, uid, nowJstShort, nextNagCount);
+
+      if (snoozeRow?.snoozed_until && snoozeRow.snoozed_until <= nowJstShort) {
+        db.prepare(
+          'DELETE FROM calendar_todo_snoozes WHERE event_id = ? AND occurrence_date = ? AND user_id = ?'
+        ).run(Number(ev.id), activeOcc.occurrenceDate, uid);
+      }
+
+      const actionToken = signTodoActionToken(
+        { uid, sid: Number(ev.space_id), eid: Number(ev.id), occ: activeOcc.occurrenceDate },
+        secret
+      );
+
+      await sendPushToUsers([uid], {
+        titleKo: `🔔 [할 일 재촉] ${spaceName}`,
+        bodyKo: `☑️ ${shortTitle} · ${overdueLabel.ko} (마감 ${deadlineDisplay})`,
+        titleJa: `🔔 [ToDoリマインド] ${spaceName}`,
+        bodyJa: `☑️ ${shortTitle}・${overdueLabel.ja}（期限 ${deadlineDisplay}）`,
+        titleEn: `🔔 [Todo Reminder] ${spaceName}`,
+        bodyEn: `☑️ ${shortTitle} · ${overdueLabel.en} (Due ${deadlineDisplay})`,
+        url: `/?tab=calendar&space=${ev.space_id}&event=${ev.id}&date=${activeOcc.occurrenceDate}`,
+        tag: `space-todo-nag-${ev.id}-${activeOcc.occurrenceDate}`,
+        vibrate: [300, 120, 300, 120, 500, 150, 300],
+        requireInteraction: true,
+        renotify: true,
+        actions: [
+          { action: 'todo_complete', titleKo: '✅ 완료', titleJa: '✅ 完了', titleEn: '✅ Done' },
+          { action: 'todo_snooze_10m', titleKo: '⏰ 10분 미루기', titleJa: '⏰ 10分延期', titleEn: '⏰ Snooze 10m' },
+        ],
+        extraData: {
+          todoActionToken: actionToken,
+          spaceId: Number(ev.space_id),
+          eventId: Number(ev.id),
+          occurrenceDate: activeOcc.occurrenceDate,
+        },
+      });
+
+      broadcastTodoAlarmToUser(Number(ev.space_id), uid, {
+        event_id: Number(ev.id),
+        space_id: Number(ev.space_id),
+        space_name: spaceName,
+        space_color: String(ev.space_color || '#1B4D3E'),
+        title: String(ev.title || ''),
+        description: String(ev.description || ''),
+        color: String(ev.color || '#1B4D3E'),
+        occurrence_date: activeOcc.occurrenceDate,
+        deadline_date: activeOcc.deadlineDate,
+        deadline_time: activeOcc.deadlineTime,
+        overdue_minutes: activeOcc.overdueMinutes,
+        recurrence_type: String(ev.recurrence_type || 'NONE'),
+        todo_completion_mode: mode,
+        todo_nag_interval_minutes: intervalMin,
+        todo_nag_ignore_quiet_hours: ignoreQuiet,
+        nag_count: nextNagCount,
+        last_nag_at: nowJstShort,
+      });
     }
   }
 }

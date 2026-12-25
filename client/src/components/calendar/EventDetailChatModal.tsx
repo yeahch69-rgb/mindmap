@@ -1,16 +1,21 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  AlarmClock,
   ArrowRight,
   Bell,
+  BellRing,
   BookMarked,
   Calendar,
+  Check,
   CheckCircle2,
+  CheckSquare,
   Copy,
   Edit2,
   ExternalLink,
   Lightbulb,
   MapPin,
   MessageSquare,
+  Moon,
   Move,
   Repeat,
   Send,
@@ -27,8 +32,15 @@ import {
   CalendarEventComment,
   CalendarEventItem,
   CollabSpace,
+  TodoSnoozePreset,
 } from '../../types/spaces';
 import { formatJstTime, getJstDateKey } from '../../utils/dateTime';
+import {
+  formatSnoozeUntilShort,
+  formatTodoNagIntervalLabel,
+  formatTodoOverdueLabel,
+  getTodoOccurrenceState,
+} from '../../utils/todoEventUtils';
 import { Modal } from '../common/Modal';
 import { Button } from '../common/Button';
 import { TranslateButton } from '../common/TranslateButton';
@@ -55,6 +67,7 @@ interface EventDetailChatModalProps {
   space: CollabSpace | null;
   showSpaceBadge?: boolean;
   eventId: number | null;
+  occurrenceDate?: string | null;
   realtimeTick: number;
   autoOpenSubEventAdd?: boolean;
   onConsumedAutoOpenSubEventAdd?: () => void;
@@ -72,6 +85,7 @@ export const EventDetailChatModal: React.FC<EventDetailChatModalProps> = ({
   space,
   showSpaceBadge = false,
   eventId,
+  occurrenceDate,
   realtimeTick,
   autoOpenSubEventAdd = false,
   onConsumedAutoOpenSubEventAdd,
@@ -93,6 +107,7 @@ export const EventDetailChatModal: React.FC<EventDetailChatModalProps> = ({
   const [chatInput, setChatInput] = useState('');
   const [chatAttachments, setChatAttachments] = useState<SharedAttachment[]>([]);
   const [sending, setSending] = useState(false);
+  const [todoActionBusy, setTodoActionBusy] = useState(false);
   const [cancelOthersOnConfirm, setCancelOthersOnConfirm] = useState(true);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
 
@@ -209,6 +224,41 @@ export const EventDetailChatModal: React.FC<EventDetailChatModalProps> = ({
     onClose();
   };
 
+  const effectiveOccDate = event ? (occurrenceDate || event.start_date) : '';
+  const todoState = event?.is_todo
+    ? getTodoOccurrenceState(event, effectiveOccDate, user?.id)
+    : null;
+
+  const handleToggleTodoComplete = async () => {
+    if (!space || !event || !todoState || todoActionBusy) return;
+    try {
+      setTodoActionBusy(true);
+      const res = await api.post<{ event: CalendarEventItem }>(
+        `/spaces/${space.id}/events/${event.id}/todo/complete`,
+        { occurrenceDate: todoState.occurrenceDate, completed: !todoState.isDone }
+      );
+      setEvent(res.event);
+      onMutated();
+    } finally {
+      setTodoActionBusy(false);
+    }
+  };
+
+  const handleSnoozeTodo = async (preset: TodoSnoozePreset) => {
+    if (!space || !event || !todoState || todoActionBusy) return;
+    try {
+      setTodoActionBusy(true);
+      const res = await api.post<{ event: CalendarEventItem }>(
+        `/spaces/${space.id}/events/${event.id}/todo/snooze`,
+        { occurrenceDate: todoState.occurrenceDate, preset }
+      );
+      setEvent(res.event);
+      onMutated();
+    } finally {
+      setTodoActionBusy(false);
+    }
+  };
+
   const labelObj = space?.labels.find((l) => l.key === event?.label_key);
   const availableVotes = (event?.votes || []).filter((v) => v.vote === 'AVAILABLE');
   const unavailableVotes = (event?.votes || []).filter((v) => v.vote === 'UNAVAILABLE');
@@ -251,6 +301,24 @@ export const EventDetailChatModal: React.FC<EventDetailChatModalProps> = ({
             {event.event_status === 'PROPOSED' && (
               <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-bold shrink-0">
                 {L('제안 일정', '提案中', 'Proposed')}
+              </span>
+            )}
+            {event.is_todo && (
+              <span
+                className={`px-2 py-0.5 rounded-full text-[10px] font-bold border shrink-0 inline-flex items-center gap-1 ${
+                  todoState?.isDone
+                    ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
+                    : todoState?.isOverdue
+                      ? 'bg-rose-100 text-rose-900 border-rose-300'
+                      : 'bg-sky-100 text-sky-900 border-sky-300'
+                }`}
+              >
+                <CheckSquare className="w-3 h-3" />
+                {todoState?.isDone
+                  ? L('할 일 완료', 'ToDo完了', 'Todo Done')
+                  : todoState?.isOverdue
+                    ? L('할 일 연체', 'ToDo期限超過', 'Todo Overdue')
+                    : L('할 일 일정', 'ToDo予定', 'Todo')}
               </span>
             )}
           </div>
@@ -342,6 +410,143 @@ export const EventDetailChatModal: React.FC<EventDetailChatModalProps> = ({
               </button>
             </div>
           </div>
+
+          {/* TODO EVENT BANNER (if is_todo) */}
+          {event.is_todo && todoState && (
+            <div
+              className={`p-3.5 rounded-xl border-2 space-y-2.5 ${
+                todoState.isDone
+                  ? 'bg-emerald-50/70 border-emerald-300'
+                  : todoState.isOverdue
+                    ? 'bg-rose-50/80 border-rose-300'
+                    : 'bg-sky-50/70 border-sky-200'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="space-y-0.5 min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5 text-xs font-bold text-charcoal-900">
+                    <CheckSquare className="w-4 h-4 text-rose-700 shrink-0" />
+                    <span>
+                      {event.recurrence_type !== 'NONE'
+                        ? L(
+                            `${todoState.occurrenceDate} 회차 할 일`,
+                            `${todoState.occurrenceDate} 回のToDo`,
+                            `Occurrence ${todoState.occurrenceDate}`
+                          )
+                        : L('할 일 상태', 'ToDoステータス', 'Todo Status')}
+                    </span>
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-white border border-ivory-300 text-charcoal-700">
+                      {event.todo_completion_mode === 'INDIVIDUAL'
+                        ? L('각자 완료', '各自完了', 'Individual')
+                        : L('공동 완료', '共同完了', 'Shared')}
+                    </span>
+                    {todoState.isOverdue && (
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-600 text-white">
+                        {formatTodoOverdueLabel(todoState.overdueMinutes, L)}
+                      </span>
+                    )}
+                    {todoState.isSnoozed && todoState.mySnoozeUntil && (
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300 inline-flex items-center gap-1">
+                        <AlarmClock className="w-3 h-3" />
+                        {L(
+                          `${formatSnoozeUntilShort(todoState.mySnoozeUntil)}까지 미룸`,
+                          `${formatSnoozeUntilShort(todoState.mySnoozeUntil)}まで延期`,
+                          `Snoozed until ${formatSnoozeUntilShort(todoState.mySnoozeUntil)}`
+                        )}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 text-[11px] text-charcoal-600">
+                    <span>
+                      {L(
+                        `마감: ${todoState.deadlineDate} ${todoState.deadlineTime} (JST)`,
+                        `期限: ${todoState.deadlineDate} ${todoState.deadlineTime} (JST)`,
+                        `Due: ${todoState.deadlineDate} ${todoState.deadlineTime} JST`
+                      )}
+                    </span>
+                    <span>·</span>
+                    <span className="inline-flex items-center gap-1">
+                      <BellRing className="w-3 h-3 text-rose-700" />
+                      {formatTodoNagIntervalLabel(event.todo_nag_interval_minutes, L)}
+                    </span>
+                    {Boolean(event.todo_nag_interval_minutes) && (
+                      <span className="inline-flex items-center gap-1 text-charcoal-500">
+                        <Moon className="w-3 h-3" />
+                        {event.todo_nag_ignore_quiet_hours
+                          ? L('야간에도 울림', '夜間も通知', '24h ring')
+                          : L('야간 방해금지 23:00~08:00', '夜間静音 23:00~08:00', 'Quiet 23:00–08:00')}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={todoActionBusy}
+                  onClick={() => void handleToggleTodoComplete()}
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold shadow-xs transition shrink-0 ${
+                    todoState.isDone
+                      ? 'bg-white text-emerald-800 border border-emerald-400 hover:bg-emerald-50'
+                      : 'bg-emerald-700 text-white hover:bg-emerald-800'
+                  }`}
+                >
+                  <Check className="w-3.5 h-3.5 stroke-[3]" />
+                  {todoState.isDone
+                    ? L('완료 취소', '完了を取り消す', 'Mark Incomplete')
+                    : L('완료 처리', '完了にする', 'Mark Done')}
+                </button>
+              </div>
+
+              {!todoState.isDone && Boolean(event.todo_nag_interval_minutes) && (
+                <div className="flex flex-wrap items-center gap-1.5 pt-1.5 border-t border-black/10">
+                  <span className="text-[11px] font-bold text-charcoal-600 inline-flex items-center gap-1 mr-1">
+                    <AlarmClock className="w-3.5 h-3.5 text-amber-700" />
+                    {L('미루기:', 'スヌーズ:', 'Snooze:')}
+                  </span>
+                  {(
+                    [
+                      ['10m', L('10분', '10分', '10m')],
+                      ['30m', L('30분', '30分', '30m')],
+                      ['60m', L('1시간', '1時間', '1h')],
+                      ['tomorrow_9am', L('내일 09:00', '明日 09:00', 'Tomorrow 09:00')],
+                    ] as Array<[TodoSnoozePreset, string]>
+                  ).map(([preset, label]) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      disabled={todoActionBusy}
+                      onClick={() => void handleSnoozeTodo(preset)}
+                      className="px-2.5 py-1 rounded-lg bg-white hover:bg-amber-50 border border-amber-300 text-[11px] font-bold text-amber-900 transition"
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {todoState.completions.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-black/10 text-[11px] text-emerald-900">
+                  <span className="font-bold">
+                    {event.todo_completion_mode === 'INDIVIDUAL'
+                      ? L(
+                          `완료 현황 (${todoState.completions.length}/${Math.max(1, event.attendee_ids.length)}명):`,
+                          `完了状況 (${todoState.completions.length}/${Math.max(1, event.attendee_ids.length)}名):`,
+                          `Completed (${todoState.completions.length}/${Math.max(1, event.attendee_ids.length)}):`
+                        )
+                      : L('완료자:', '完了者:', 'Completed by:')}
+                  </span>
+                  {todoState.completions.map((c) => (
+                    <span
+                      key={`${c.user_id}-${c.occurrence_date}`}
+                      className="px-2 py-0.5 rounded-full bg-white border border-emerald-300 text-emerald-900 font-semibold"
+                    >
+                      ✅ {c.user_name} ({String(c.completed_at || '').slice(5, 16)})
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
 
           {/* PROPOSAL BANNER (if PROPOSED) */}
           {event.event_status === 'PROPOSED' && (

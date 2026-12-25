@@ -19,3 +19,7 @@ export function getJstDateStrWithDayOffset(offsetDays: number, now: Date = new D
 export function getJstDateTimeStr(now: Date = new Date()): string {
   return getJstNow(now).toISOString().slice(0, 19).replace('T', ' ');
 }
+
+export function getJstDateTimeShortStr(now: Date = new Date()): string {
+  return getJstDateTimeStr(now).slice(0, 16);
+}

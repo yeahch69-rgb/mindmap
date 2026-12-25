@@ -401,6 +401,10 @@ export function initDatabase() {
       reminder_minutes INTEGER,
       reminders_json TEXT DEFAULT '[]',
       event_status TEXT NOT NULL DEFAULT 'CONFIRMED', -- 'PROPOSED' | 'CONFIRMED' | 'CANCELLED'
+      is_todo INTEGER NOT NULL DEFAULT 0,
+      todo_completion_mode TEXT NOT NULL DEFAULT 'SHARED', -- 'SHARED' | 'INDIVIDUAL'
+      todo_nag_interval_minutes INTEGER,
+      todo_nag_ignore_quiet_hours INTEGER NOT NULL DEFAULT 0,
       linked_thought_id INTEGER REFERENCES shared_thoughts(id) ON DELETE SET NULL,
       created_by INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
@@ -456,6 +460,42 @@ export function initDatabase() {
       ON calendar_sub_events(event_id, sub_date ASC, sort_order ASC, id ASC);
     CREATE INDEX IF NOT EXISTS idx_calendar_sub_events_date
       ON calendar_sub_events(sub_date);
+
+    -- Calendar Todo Event per-occurrence completions, per-user snoozes, and nagging alarm logs
+    CREATE TABLE IF NOT EXISTS calendar_todo_completions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      event_id INTEGER NOT NULL REFERENCES calendar_events(id) ON DELETE CASCADE,
+      occurrence_date TEXT NOT NULL,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      completed_at TEXT NOT NULL,
+      UNIQUE(event_id, occurrence_date, user_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_cal_todo_comp_event_occ
+      ON calendar_todo_completions(event_id, occurrence_date);
+
+    CREATE TABLE IF NOT EXISTS calendar_todo_snoozes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      event_id INTEGER NOT NULL REFERENCES calendar_events(id) ON DELETE CASCADE,
+      occurrence_date TEXT NOT NULL,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      snoozed_until TEXT NOT NULL,
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE(event_id, occurrence_date, user_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_cal_todo_snooze_lookup
+      ON calendar_todo_snoozes(event_id, occurrence_date, user_id);
+
+    CREATE TABLE IF NOT EXISTS calendar_todo_nag_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      event_id INTEGER NOT NULL REFERENCES calendar_events(id) ON DELETE CASCADE,
+      occurrence_date TEXT NOT NULL,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      last_sent_at TEXT NOT NULL,
+      nag_count INTEGER NOT NULL DEFAULT 1,
+      UNIQUE(event_id, occurrence_date, user_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_cal_todo_nag_lookup
+      ON calendar_todo_nag_logs(event_id, occurrence_date, user_id);
 
     CREATE TABLE IF NOT EXISTS space_activities (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -725,11 +765,23 @@ export function initDatabase() {
       WHERE status = 'PENDING' AND project_id IS NULL AND space_id IS NOT NULL;
   `);
 
-  // Ensure calendar_events has reminders_json column for multiple relative/absolute reminders
+  // Ensure calendar_events has reminders_json & todo columns
   const calEventCols = db.prepare('PRAGMA table_info(calendar_events)').all() as Array<{ name: string }>;
   const calEventColNames = new Set(calEventCols.map((c) => c.name));
   if (!calEventColNames.has('reminders_json')) {
     db.exec("ALTER TABLE calendar_events ADD COLUMN reminders_json TEXT DEFAULT '[]';");
+  }
+  if (!calEventColNames.has('is_todo')) {
+    db.exec('ALTER TABLE calendar_events ADD COLUMN is_todo INTEGER NOT NULL DEFAULT 0;');
+  }
+  if (!calEventColNames.has('todo_completion_mode')) {
+    db.exec("ALTER TABLE calendar_events ADD COLUMN todo_completion_mode TEXT NOT NULL DEFAULT 'SHARED';");
+  }
+  if (!calEventColNames.has('todo_nag_interval_minutes')) {
+    db.exec('ALTER TABLE calendar_events ADD COLUMN todo_nag_interval_minutes INTEGER;');
+  }
+  if (!calEventColNames.has('todo_nag_ignore_quiet_hours')) {
+    db.exec('ALTER TABLE calendar_events ADD COLUMN todo_nag_ignore_quiet_hours INTEGER NOT NULL DEFAULT 0;');
   }
 
   // Safe backfill of member_invite_token for existing COLLAB projects and spaces

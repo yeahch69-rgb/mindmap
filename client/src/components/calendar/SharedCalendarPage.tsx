@@ -1,10 +1,14 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlarmClock,
+  AlertTriangle,
   Bell,
+  BellRing,
   BookMarked,
   Cake,
   CalendarPlus,
   Check,
+  CheckSquare,
   ChevronLeft,
   ChevronRight,
   Clock,
@@ -30,7 +34,23 @@ import {
 import { api } from '../../api/client';
 import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
-import { CalendarEventItem, CalendarSubEventItem, CollabSpace, ProjectJumpFocusTarget, SpaceAnniversary, SpaceSelection } from '../../types/spaces';
+import {
+  CalendarEventItem,
+  CalendarSubEventItem,
+  CollabSpace,
+  ProjectJumpFocusTarget,
+  SpaceAnniversary,
+  SpaceSelection,
+  TodoSnoozePreset,
+} from '../../types/spaces';
+import {
+  buildPendingTodoSummary,
+  formatSnoozeUntilShort,
+  formatTodoNagIntervalLabel,
+  formatTodoOverdueLabel,
+  getNowJstContext,
+  getTodoOccurrenceState,
+} from '../../utils/todoEventUtils';
 import {
   AnniversaryDDaySummary,
   AnniversaryOccurrence,
@@ -71,6 +91,7 @@ import { EventDetailChatModal } from './EventDetailChatModal';
 import { ProjectDeadlineDetailModal, ProjectSyncModalTarget } from './ProjectDeadlineDetailModal';
 import { MobileDayBottomSheet } from './MobileDayBottomSheet';
 import { QuickAddBottomSheet } from './QuickAddBottomSheet';
+import { TodoSummaryModal } from './TodoSummaryModal';
 import { LinkedProjectsHeaderControl } from '../spaces/LinkedProjectsHeaderControl';
 import { SpaceOriginBadge } from '../spaces/SpaceOriginBadge';
 
@@ -120,6 +141,7 @@ interface CalendarMonthPaneProps {
   weekdays: string[];
   todayStr: string;
   selectedDate: string;
+  currentUserId?: number | null;
   isActive: boolean;
   dragOverDate: string | null;
   cardDragHoveredDate: string | null;
@@ -155,6 +177,7 @@ const CalendarMonthPane = React.memo<CalendarMonthPaneProps>(
     weekdays,
     todayStr,
     selectedDate,
+    currentUserId,
     isActive,
     dragOverDate,
     cardDragHoveredDate,
@@ -177,6 +200,7 @@ const CalendarMonthPane = React.memo<CalendarMonthPaneProps>(
     onEventPointerDown,
     onAnniversaryClick,
   }) => {
+    const nowCtx = getNowJstContext();
     return (
       <>
         {/* Weekday Header */}
@@ -404,6 +428,9 @@ const CalendarMonthPane = React.memo<CalendarMonthPaneProps>(
                             const ev = bar.instance.event;
                             const isProjectSync = Boolean(ev.is_project_sync && ev.project_sync);
                             const isProposed = ev.event_status === 'PROPOSED';
+                            const todoState = ev.is_todo
+                              ? getTodoOccurrenceState(ev, bar.instance.startDate, currentUserId, nowCtx)
+                              : null;
                             const evSpace = showSpaceBadge ? spacesById?.get(ev.space_id) : null;
 
                             return (
@@ -453,6 +480,8 @@ const CalendarMonthPane = React.memo<CalendarMonthPaneProps>(
                                   bar.continuesBefore ? 'rounded-l-none' : 'rounded-l-md'
                                 } ${bar.continuesAfter ? 'rounded-r-none' : 'rounded-r-md'} ${
                                   isProposed ? 'border border-dashed' : ''
+                                } ${todoState?.isDone ? 'opacity-50 line-through' : ''} ${
+                                  todoState?.isOverdue ? 'ring-1 ring-rose-500' : ''
                                 }`}
                               >
                                 {evSpace && !bar.continuesBefore && (
@@ -460,6 +489,11 @@ const CalendarMonthPane = React.memo<CalendarMonthPaneProps>(
                                     className="w-1.5 h-1.5 rounded-full shrink-0 ring-1 ring-white/85"
                                     style={{ backgroundColor: evSpace.color }}
                                   />
+                                )}
+                                {todoState && !bar.continuesBefore && (
+                                  <span className="shrink-0 leading-none text-[10px]">
+                                    {todoState.isDone ? '☑' : '☐'}
+                                  </span>
                                 )}
                                 {isProjectSync && !bar.continuesBefore && (
                                   <span className="shrink-0 leading-none">
@@ -475,6 +509,14 @@ const CalendarMonthPane = React.memo<CalendarMonthPaneProps>(
                                 <span className="min-w-0 flex-1 overflow-hidden whitespace-nowrap [text-overflow:clip]">
                                   {ev.title}
                                 </span>
+                                {todoState?.isOverdue && (
+                                  <span
+                                    className="shrink-0 inline-flex items-center justify-center w-3.5 h-3.5 rounded-full bg-rose-600 text-white text-[9px] font-black ring-1 ring-white"
+                                    title={formatTodoOverdueLabel(todoState.overdueMinutes, (ko) => ko)}
+                                  >
+                                    !
+                                  </span>
+                                )}
                                 {ev.recurrence_type !== 'NONE' && (
                                   <Repeat className="w-2.5 h-2.5 shrink-0 opacity-80 hidden sm:inline" />
                                 )}
@@ -583,6 +625,9 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
   const [editingEvent, setEditingEvent] = useState<CalendarEventItem | null>(null);
   const [detailEventId, setDetailEventId] = useState<number | null>(null);
   const [detailEventSpaceId, setDetailEventSpaceId] = useState<number | null>(null);
+  const [detailOccurrenceDate, setDetailOccurrenceDate] = useState<string | null>(null);
+  const [todoSummaryOpen, setTodoSummaryOpen] = useState(false);
+  const [sidebarSnoozeOpenKey, setSidebarSnoozeOpenKey] = useState<string | null>(null);
   const [projectSyncDetailTarget, setProjectSyncDetailTarget] = useState<ProjectSyncModalTarget | null>(null);
   const [autoOpenSubEventAdd, setAutoOpenSubEventAdd] = useState(false);
 
@@ -698,6 +743,19 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
     }
   }, [realtimeTick, hasContext, isAllSpaces, activeSpace?.id, loadEvents]);
 
+  useEffect(() => {
+    if (!hasContext || !('serviceWorker' in navigator)) return;
+    const onSwMsg = (event: MessageEvent) => {
+      if (event.data?.type === 'TODO_ALARM_UPDATED') {
+        void loadEvents();
+      }
+    };
+    navigator.serviceWorker.addEventListener('message', onSwMsg);
+    return () => {
+      navigator.serviceWorker.removeEventListener('message', onSwMsg);
+    };
+  }, [hasContext, loadEvents]);
+
   const resetPaneStylesImmediate = useCallback(() => {
     const prevEl = prevPaneRef.current;
     const currEl = currPaneRef.current;
@@ -759,6 +817,9 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
     }
     if (initialFocusEventId) {
       setDetailEventSpaceId(initialFocusSpaceId ?? null);
+      setDetailOccurrenceDate(
+        initialFocusDate && /^\d{4}-\d{2}-\d{2}$/.test(initialFocusDate) ? initialFocusDate : null
+      );
       setDetailEventId(initialFocusEventId);
     }
     if (initialFocusDate || initialFocusEventId) {
@@ -904,6 +965,16 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
 
   const proposedEventsInSpace = useMemo(
     () => events.filter((e) => e.event_status === 'PROPOSED'),
+    [events]
+  );
+
+  const todoSummary = useMemo(
+    () => buildPendingTodoSummary(events, user?.id),
+    [events, user?.id]
+  );
+
+  const hasAnyTodoEvents = useMemo(
+    () => events.some((e) => Boolean(e.is_todo) && e.event_status === 'CONFIRMED'),
     [events]
   );
 
@@ -1658,6 +1729,7 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
       return;
     }
     setDetailEventSpaceId(ev.space_id);
+    setDetailOccurrenceDate(startDate);
     setDetailEventId(ev.id);
   };
 
@@ -1680,6 +1752,56 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
     setEditorInitialDate(ymd);
     setEditorOpen(true);
   };
+
+  const handleToggleTodoComplete = useCallback(
+    async (ev: CalendarEventItem, occurrenceDate: string, completed: boolean) => {
+      try {
+        const res = await api.post<{ event: CalendarEventItem }>(
+          `/spaces/${ev.space_id}/events/${ev.id}/todo/complete`,
+          { occurrenceDate, completed }
+        );
+        if (res.event) {
+          setEvents((prev) => prev.map((item) => (item.id === res.event.id ? res.event : item)));
+        } else {
+          await loadEvents();
+        }
+        showToast(
+          completed
+            ? L('할 일을 완료했습니다.', 'ToDoを完了しました。', 'Todo marked done.')
+            : L('할 일 완료를 취소했습니다.', 'ToDoの完了を取り消しました。', 'Todo reopened.')
+        );
+      } catch (err: any) {
+        showToast(err.message || L('처리에 실패했습니다.', '処理に失敗しました。', 'Failed.'));
+      }
+    },
+    [loadEvents, showToast, L]
+  );
+
+  const handleSnoozeTodo = useCallback(
+    async (ev: CalendarEventItem, occurrenceDate: string, preset: TodoSnoozePreset) => {
+      try {
+        const res = await api.post<{ snoozed_until: string; event: CalendarEventItem }>(
+          `/spaces/${ev.space_id}/events/${ev.id}/todo/snooze`,
+          { occurrenceDate, preset }
+        );
+        if (res.event) {
+          setEvents((prev) => prev.map((item) => (item.id === res.event.id ? res.event : item)));
+        } else {
+          await loadEvents();
+        }
+        showToast(
+          L(
+            `알람을 ${formatSnoozeUntilShort(res.snoozed_until)}까지 미뤘습니다.`,
+            `${formatSnoozeUntilShort(res.snoozed_until)}まで延期しました。`,
+            `Snoozed until ${formatSnoozeUntilShort(res.snoozed_until)}.`
+          )
+        );
+      } catch (err: any) {
+        showToast(err.message || L('처리에 실패했습니다.', '処理に失敗しました。', 'Failed.'));
+      }
+    },
+    [loadEvents, showToast, L]
+  );
 
   const handleToggleSubEventDone = useCallback(
     async (ev: CalendarEventItem, sub: CalendarSubEventItem) => {
@@ -1879,6 +2001,40 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
             </button>
           )}
 
+          {(hasAnyTodoEvents || todoSummary.totalPendingCount > 0) && (
+            <button
+              type="button"
+              onClick={() => setTodoSummaryOpen(true)}
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-bold border transition ${
+                todoSummary.overdue.length > 0
+                  ? 'bg-rose-600 hover:bg-rose-700 text-white border-rose-700 shadow-xs'
+                  : todoSummary.totalPendingCount > 0
+                    ? 'bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-300'
+                    : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-200'
+              }`}
+              title={L('미완료·연체 할 일 모아보기', '未完了・期限超過ToDo一覧', 'Pending & Overdue Todos')}
+            >
+              {todoSummary.overdue.length > 0 ? (
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+              ) : (
+                <CheckSquare className="w-3.5 h-3.5 shrink-0" />
+              )}
+              <span>
+                {todoSummary.overdue.length > 0
+                  ? L(
+                      `연체 ${todoSummary.overdue.length} · 할 일 ${todoSummary.totalPendingCount}`,
+                      `超過 ${todoSummary.overdue.length}・ToDo ${todoSummary.totalPendingCount}`,
+                      `Overdue ${todoSummary.overdue.length} · Todo ${todoSummary.totalPendingCount}`
+                    )
+                  : L(
+                      `할 일 ${todoSummary.totalPendingCount}`,
+                      `ToDo ${todoSummary.totalPendingCount}`,
+                      `Todos ${todoSummary.totalPendingCount}`
+                    )}
+              </span>
+            </button>
+          )}
+
           <Button size="sm" data-tour="calendar-add-event-btn" onClick={() => openNewEventForDate(selectedDate)}>
             <Plus className="w-4 h-4 sm:mr-1" />
             <span className="hidden sm:inline">{L('일정 추가', '予定追加', 'Add Event')}</span>
@@ -1996,6 +2152,7 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
                 weekdays={weekdays}
                 todayStr={todayStr}
                 selectedDate={selectedDate}
+                currentUserId={user?.id}
                 isActive={false}
                 dragOverDate={null}
                 cardDragHoveredDate={null}
@@ -2019,6 +2176,7 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
                 weekdays={weekdays}
                 todayStr={todayStr}
                 selectedDate={selectedDate}
+                currentUserId={user?.id}
                 isActive={true}
                 dragOverDate={dragOverDate}
                 cardDragHoveredDate={cardDragState?.hoveredDate ?? null}
@@ -2065,6 +2223,7 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
                 weekdays={weekdays}
                 todayStr={todayStr}
                 selectedDate={selectedDate}
+                currentUserId={user?.id}
                 isActive={false}
                 dragOverDate={null}
                 cardDragHoveredDate={null}
@@ -2295,6 +2454,9 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
                 const isProjectSync = Boolean(ev.is_project_sync && ev.project_sync);
                 const projMeta = ev.project_sync || null;
                 const isProposed = ev.event_status === 'PROPOSED';
+                const todoState = ev.is_todo
+                  ? getTodoOccurrenceState(ev, inst.startDate, user?.id)
+                  : null;
                 const okVotes = ev.votes.filter((v) => v.vote === 'AVAILABLE').length;
                 const cardKey = `cal-ev-${ev.id}`;
                 const cardTranslated = translator.isTranslated(cardKey);
@@ -2320,6 +2482,7 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
                         return;
                       }
                       setDetailEventSpaceId(ev.space_id);
+                      setDetailOccurrenceDate(inst.startDate);
                       setDetailEventId(ev.id);
                     }}
                     onContextMenu={(e) => {
@@ -2330,7 +2493,11 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
                     className={`p-3 rounded-xl border transition cursor-pointer group ${
                       isProposed
                         ? 'bg-amber-50/70 border-dashed border-amber-300 hover:bg-amber-50'
-                        : 'bg-white border-ivory-200 hover:border-forest-300 hover:bg-ivory-50/40'
+                        : todoState?.isDone
+                          ? 'bg-ivory-50/80 border-ivory-200 opacity-70 hover:opacity-95'
+                          : todoState?.isOverdue
+                            ? 'bg-rose-50/70 border-rose-300 hover:bg-rose-50'
+                            : 'bg-white border-ivory-200 hover:border-forest-300 hover:bg-ivory-50/40'
                     }`}
                   >
                     <div className="flex items-start gap-2.5">
@@ -2338,9 +2505,36 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
                         className="w-1.5 self-stretch rounded-full shrink-0"
                         style={{ backgroundColor: ev.color }}
                       />
+                      {todoState && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handleToggleTodoComplete(ev, inst.startDate, !todoState.isDone);
+                          }}
+                          aria-label={
+                            todoState.isDone
+                              ? L('할 일 완료 취소', 'ToDo完了を取り消す', 'Mark todo incomplete')
+                              : L('할 일 완료 처리', 'ToDoを完了にする', 'Mark todo done')
+                          }
+                          className={`mt-0.5 w-4.5 h-4.5 rounded border-2 flex items-center justify-center shrink-0 transition ${
+                            todoState.isDone
+                              ? 'bg-emerald-600 border-emerald-700 text-white'
+                              : todoState.isOverdue
+                                ? 'bg-white border-rose-500 text-transparent hover:border-emerald-600'
+                                : 'bg-white border-charcoal-400 text-transparent hover:border-emerald-600'
+                          }`}
+                        >
+                          <Check className="w-3 h-3 stroke-[3]" />
+                        </button>
+                      )}
                       <div className="min-w-0 flex-1 space-y-1.5">
                         <div className="flex items-start justify-between gap-2">
-                          <div className="text-xs sm:text-[13px] font-bold text-charcoal-900 leading-snug break-words flex flex-wrap items-center gap-1.5 min-w-0">
+                          <div
+                            className={`text-xs sm:text-[13px] font-bold leading-snug break-words flex flex-wrap items-center gap-1.5 min-w-0 ${
+                              todoState?.isDone ? 'line-through text-charcoal-500' : 'text-charcoal-900'
+                            }`}
+                          >
                             {isAllSpaces && <SpaceOriginBadge space={spacesById.get(ev.space_id)} />}
                             {isProjectSync && projMeta && (
                               <span className="shrink-0 leading-none">{projMeta.project_emoji || '📌'}</span>
@@ -2411,6 +2605,51 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
                         )}
 
                         <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                          {todoState && (
+                            <>
+                              {todoState.isOverdue && (
+                                <span className="inline-flex items-center text-[10px] font-bold bg-rose-600 text-white px-1.5 py-0.5 rounded-full">
+                                  {formatTodoOverdueLabel(todoState.overdueMinutes, L)}
+                                </span>
+                              )}
+                              {todoState.isSnoozed && todoState.mySnoozeUntil && (
+                                <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-amber-900 bg-amber-100 border border-amber-300 px-1.5 py-0.5 rounded-full">
+                                  <AlarmClock className="w-2.5 h-2.5" />
+                                  {formatSnoozeUntilShort(todoState.mySnoozeUntil)}
+                                </span>
+                              )}
+                              <span className="inline-flex items-center text-[10px] font-bold text-charcoal-600 bg-ivory-100 px-1.5 py-0.5 rounded-full border border-ivory-200">
+                                {ev.todo_completion_mode === 'INDIVIDUAL'
+                                  ? L(
+                                      `각자 ${todoState.completions.length}/${Math.max(1, ev.attendee_ids.length)}`,
+                                      `各自 ${todoState.completions.length}/${Math.max(1, ev.attendee_ids.length)}`,
+                                      `Indiv. ${todoState.completions.length}/${Math.max(1, ev.attendee_ids.length)}`
+                                    )
+                                  : L('공동 완료', '共同完了', 'Shared')}
+                              </span>
+                              {Boolean(ev.todo_nag_interval_minutes) && (
+                                <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-rose-800 bg-rose-50 px-1.5 py-0.5 rounded-full border border-rose-200">
+                                  <BellRing className="w-2.5 h-2.5" />
+                                  {formatTodoNagIntervalLabel(ev.todo_nag_interval_minutes, L)}
+                                </span>
+                              )}
+                              {!todoState.isDone && Boolean(ev.todo_nag_interval_minutes) && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setSidebarSnoozeOpenKey((cur) =>
+                                      cur === inst.instanceKey ? null : inst.instanceKey
+                                    );
+                                  }}
+                                  className="inline-flex items-center gap-0.5 text-[10px] font-bold text-amber-900 bg-white hover:bg-amber-50 border border-amber-300 px-1.5 py-0.5 rounded-full"
+                                >
+                                  <AlarmClock className="w-2.5 h-2.5" />
+                                  {L('미루기', '延期', 'Snooze')}
+                                </button>
+                              )}
+                            </>
+                          )}
                           {isProjectSync && projMeta && (
                             <>
                               <span
@@ -2489,6 +2728,35 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
                             </span>
                           )}
                         </div>
+
+                        {todoState && !todoState.isDone && sidebarSnoozeOpenKey === inst.instanceKey && (
+                          <div
+                            onClick={(e) => e.stopPropagation()}
+                            className="flex flex-wrap items-center gap-1 pt-1 border-t border-ivory-200"
+                          >
+                            {(
+                              [
+                                ['10m', L('10분', '10分', '10m')],
+                                ['30m', L('30분', '30分', '30m')],
+                                ['60m', L('1시간', '1時間', '1h')],
+                                ['tomorrow_9am', L('내일 09:00', '明日 09:00', 'Tomorrow 09:00')],
+                              ] as Array<[TodoSnoozePreset, string]>
+                            ).map(([preset, label]) => (
+                              <button
+                                key={preset}
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setSidebarSnoozeOpenKey(null);
+                                  void handleSnoozeTodo(ev, inst.startDate, preset);
+                                }}
+                                className="px-2 py-0.5 rounded-md bg-amber-50 hover:bg-amber-100 border border-amber-300 text-[10px] font-bold text-amber-950"
+                              >
+                                {label}
+                              </button>
+                            ))}
+                          </div>
+                        )}
 
                         {/* Same-day Sub-events Timeline Preview inside Parent Card */}
                         {daySubEvents.length > 0 && (
@@ -2764,13 +3032,19 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
         dayShiftBadge={selectedDayShiftBadge}
         spacesById={spacesById}
         showSpaceBadge={isAllSpaces}
-        onOpenEventDetail={(id) => {
+        currentUserId={user?.id}
+        onOpenEventDetail={(id, occDate) => {
           const found = events.find((e) => e.id === id);
           setDetailEventSpaceId(found?.space_id ?? null);
+          setDetailOccurrenceDate(occDate ?? found?.start_date ?? null);
           setDetailEventId(id);
         }}
         onOpenProjectSyncDetail={openProjectSyncDetail}
         onToggleSubEventDone={(ev, sub) => void handleToggleSubEventDone(ev, sub)}
+        onToggleTodoComplete={(ev, occDate, completed) =>
+          void handleToggleTodoComplete(ev, occDate, completed)
+        }
+        onSnoozeTodo={(ev, occDate, preset) => void handleSnoozeTodo(ev, occDate, preset)}
         onOpenAnniversaryDetail={(occ) =>
           setDetailAnniversary({ anniversary: occ.anniversary, occurrence: occ })
         }
@@ -2909,17 +3183,39 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
         }}
       />
 
+      {/* Pending & Overdue Todos Summary Modal */}
+      <TodoSummaryModal
+        isOpen={todoSummaryOpen}
+        onClose={() => setTodoSummaryOpen(false)}
+        events={events}
+        currentUserId={user?.id}
+        spacesById={spacesById}
+        showSpaceBadge={isAllSpaces}
+        onCompleteTodo={handleToggleTodoComplete}
+        onSnoozeTodo={handleSnoozeTodo}
+        onOpenEvent={(ev, occDate) => {
+          const p = parseYmd(occDate);
+          jumpToYearMonth(p.year, p.month - 1);
+          setSelectedDate(occDate);
+          setDetailEventSpaceId(ev.space_id);
+          setDetailOccurrenceDate(occDate);
+          setDetailEventId(ev.id);
+        }}
+      />
+
       {/* Event Detail + Chat Modal */}
       <EventDetailChatModal
         isOpen={Boolean(detailEventId && resolvedDetailEventSpace)}
         onClose={() => {
           setDetailEventId(null);
           setDetailEventSpaceId(null);
+          setDetailOccurrenceDate(null);
           setAutoOpenSubEventAdd(false);
         }}
         space={resolvedDetailEventSpace}
         showSpaceBadge={isAllSpaces}
         eventId={detailEventId}
+        occurrenceDate={detailOccurrenceDate}
         realtimeTick={realtimeTick}
         autoOpenSubEventAdd={autoOpenSubEventAdd}
         onConsumedAutoOpenSubEventAdd={() => setAutoOpenSubEventAdd(false)}

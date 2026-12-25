@@ -42,6 +42,45 @@ export function getJstDateKey(raw?: string | Date | null): string {
   }).format(date);
 }
 
+export function getJstNowParts(offsetDays = 0): {
+  year: number;
+  month: number;
+  day: number;
+  hours: number;
+  minutes: number;
+  seconds: number;
+  dateStr: string;
+  monthStr: string;
+  timeStr: string;
+  timeWithSecondsStr: string;
+} {
+  const jstMs = Date.now() + offsetDays * 24 * 60 * 60 * 1000 + 9 * 60 * 60 * 1000;
+  const d = new Date(jstMs);
+  const year = d.getUTCFullYear();
+  const month = d.getUTCMonth() + 1;
+  const day = d.getUTCDate();
+  const hours = d.getUTCHours();
+  const minutes = d.getUTCMinutes();
+  const seconds = d.getUTCSeconds();
+  const mm = String(month).padStart(2, '0');
+  const dd = String(day).padStart(2, '0');
+  const hh = String(hours).padStart(2, '0');
+  const mi = String(minutes).padStart(2, '0');
+  const ss = String(seconds).padStart(2, '0');
+  return {
+    year,
+    month,
+    day,
+    hours,
+    minutes,
+    seconds,
+    dateStr: `${year}-${mm}-${dd}`,
+    monthStr: `${year}-${mm}`,
+    timeStr: `${hh}:${mi}`,
+    timeWithSecondsStr: `${hh}:${mi}:${ss}`,
+  };
+}
+
 export function getJstTodayStr(): string {
-  return getJstDateKey(new Date());
+  return getJstNowParts().dateStr;
 }

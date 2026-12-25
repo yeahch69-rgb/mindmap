@@ -16,6 +16,7 @@ import { DesktopSidebar, MobileBottomNav } from './components/layout/AppNavigati
 import { SpaceSettingsModal } from './components/spaces/SpaceSettingsModal';
 import { ActivityFeedModal } from './components/spaces/ActivityFeedModal';
 import { SharedCalendarPage } from './components/calendar/SharedCalendarPage';
+import { TodoAlarmModalHost } from './components/calendar/TodoAlarmModalHost';
 import { SharedThoughtsPage } from './components/thoughts/SharedThoughtsPage';
 import { ProjectJournal } from './pages/ProjectJournal';
 import { CollabSpace, MainNavTab, MyPendingJoinRequest, ProjectJumpFocusTarget, SpaceSelection } from './types/spaces';
@@ -366,8 +367,18 @@ const AppShell: React.FC = () => {
     const onSpaceUpdate = () => {
       setRealtimeTick((t) => t + 1);
       void loadSpaces();
+      window.dispatchEvent(new CustomEvent('pj-space-todo-refresh'));
+    };
+    const onTodoAlarmDue = (ev: MessageEvent) => {
+      try {
+        const parsed = JSON.parse(ev.data);
+        window.dispatchEvent(new CustomEvent('pj-todo-alarm-due', { detail: parsed }));
+      } catch {
+        // ignore malformed payload
+      }
     };
     es.addEventListener('space_update', onSpaceUpdate);
+    es.addEventListener('todo_alarm_due', onTodoAlarmDue);
 
     const onWindowFocus = () => {
       setRealtimeTick((t) => t + 1);
@@ -377,6 +388,7 @@ const AppShell: React.FC = () => {
 
     return () => {
       es.removeEventListener('space_update', onSpaceUpdate);
+      es.removeEventListener('todo_alarm_due', onTodoAlarmDue);
       es.close();
       window.removeEventListener('focus', onWindowFocus);
     };
@@ -915,6 +927,16 @@ const AppShell: React.FC = () => {
         isOpen={Boolean(activeTourKey)}
         tourKey={activeTourKey}
         onFinish={handleFinishTour}
+      />
+
+      <TodoAlarmModalHost
+        onJumpToEvent={(spaceId, eventId, occurrenceDate) =>
+          handleJumpToSpaceEvent(spaceId, eventId, occurrenceDate)
+        }
+        onMutated={() => {
+          setRealtimeTick((t) => t + 1);
+          void loadSpaces();
+        }}
       />
     </div>
   );

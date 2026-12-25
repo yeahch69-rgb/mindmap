@@ -123,3 +123,22 @@ export function broadcastSpaceUpdate(
     }
   }
 }
+
+export function broadcastTodoAlarmToUser(
+  spaceId: number,
+  userId: number,
+  alarm: Record<string, unknown>
+) {
+  const group = clientsBySpace.get(spaceId);
+  if (!group || group.size === 0) return;
+
+  const data = JSON.stringify(alarm);
+  for (const client of Array.from(group)) {
+    if (client.userId !== userId) continue;
+    try {
+      client.res.write(`event: todo_alarm_due\ndata: ${data}\n\n`);
+    } catch {
+      group.delete(client);
+    }
+  }
+}
