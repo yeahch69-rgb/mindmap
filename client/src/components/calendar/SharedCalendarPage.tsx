@@ -1467,6 +1467,28 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
     longPressStartRef.current = { x: e.clientX, y: e.clientY };
     longPressTimerRef.current = window.setTimeout(() => {
       longPressFiredRef.current = true;
+      // The sheet/modal opens under the still-pressed finger; without this the
+      // browser starts a native text selection in it (copy toolbar + handles).
+      try {
+        window.getSelection()?.removeAllRanges();
+      } catch {}
+      const prevUserSelect = document.body.style.userSelect;
+      const prevWebkitUserSelect = document.body.style.getPropertyValue('-webkit-user-select');
+      document.body.style.userSelect = 'none';
+      document.body.style.setProperty('-webkit-user-select', 'none');
+      const restoreSelection = () => {
+        document.body.style.userSelect = prevUserSelect;
+        if (prevWebkitUserSelect) {
+          document.body.style.setProperty('-webkit-user-select', prevWebkitUserSelect);
+        } else {
+          document.body.style.removeProperty('-webkit-user-select');
+        }
+        try {
+          window.getSelection()?.removeAllRanges();
+        } catch {}
+      };
+      window.addEventListener('pointerup', restoreSelection, { once: true });
+      window.addEventListener('pointercancel', restoreSelection, { once: true });
       try {
         navigator.vibrate?.(25);
       } catch {}
@@ -1876,7 +1898,7 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
   }
 
   return (
-    <div className="space-y-3 pb-20 lg:pb-6">
+    <div className="calendar-no-select space-y-3 pb-20 lg:pb-6">
       {/* Toast feedback */}
       {toastMsg && (
         <div className="fixed bottom-20 lg:bottom-6 left-4 right-4 sm:left-auto sm:max-w-sm z-50 px-4 py-2.5 rounded-xl bg-charcoal-900 text-white text-xs font-bold shadow-xl flex items-center gap-2 break-words">
@@ -2912,7 +2934,7 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
         }
       >
         {eventActionTarget && (
-          <div className="space-y-2">
+          <div className="calendar-no-select space-y-2">
             <div className="text-[11px] text-charcoal-500 pb-1">
               {eventActionTarget.start_date}
               {eventActionTarget.end_date !== eventActionTarget.start_date ? ` ~ ${eventActionTarget.end_date}` : ''}{' '}

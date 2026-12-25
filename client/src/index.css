@@ -184,3 +184,12 @@ input, select, textarea, button, option, optgroup {
 .fixed.inset-0 {
   margin: 0 !important;
 }
+
+/* Calendar long-press must not trigger native text selection / callout on touch devices.
+   Inputs stay selectable so event titles and chat text can still be edited/copied. */
+.calendar-no-select,
+.calendar-no-select *:not(input):not(textarea):not(select):not([contenteditable='true']) {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
