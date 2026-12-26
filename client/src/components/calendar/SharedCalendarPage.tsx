@@ -277,7 +277,7 @@ const CalendarMonthPane = React.memo<CalendarMonthPaneProps>(
                         onDrop={isActive && isDraggingEvent ? (e) => onDateDrop?.(e, cell.ymd) : undefined}
                         className={`p-1 sm:p-1.5 transition-colors cursor-pointer flex flex-col justify-between ${
                           isCopySelected
-                            ? 'bg-emerald-200 shadow-[inset_0_0_0_2px_#059669]'
+                            ? 'bg-emerald-100 shadow-[inset_0_0_0_2px_#059669]'
                             : isDragOver
                             ? 'bg-sky-100'
                             : isSelected
@@ -287,7 +287,7 @@ const CalendarMonthPane = React.memo<CalendarMonthPaneProps>(
                                 : hasAnniversary
                                   ? 'bg-rose-50/35 hover:bg-rose-50/70'
                                   : 'bg-white hover:bg-ivory-50'
-                        } ${hasPendingAction && !isDragOver ? 'hover:bg-emerald-100/80' : ''}`}
+                        } ${hasPendingAction && !isDragOver && !isCopySelected ? 'hover:bg-emerald-100/80' : ''}`}
                       >
                         <div className="flex items-center justify-between gap-1 min-w-0">
                           <div className="flex items-center gap-1 min-w-0 flex-1">
@@ -1321,15 +1321,23 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
       await loadEvents();
       onSpacesNeedRefresh();
     } catch (err: any) {
+      // Drop the dates that already copied so retrying only copies the rest,
+      // instead of duplicating the ones that succeeded.
+      const remaining = dates.slice(okCount);
+      setPendingAction((prev) =>
+        prev && prev.type === 'copy' && prev.event.id === event.id
+          ? { ...prev, selectedDates: remaining }
+          : prev
+      );
       showToast(
-        err.message ||
-          L(
-            `${okCount}개 복사 후 실패했습니다.`,
-            `${okCount} 件コピー後に失敗しました。`,
-            `Failed after copying ${okCount}.`
-          )
+        L(
+          `${okCount}개 복사 후 실패했습니다. 남은 ${remaining.length}개만 선택해 뒀으니 다시 복사하면 나머지만 복사돼요.`,
+          `${okCount} 件コピー後に失敗しました。残り ${remaining.length} 件だけ選択したままなので、再実行すると残りだけコピーされます。`,
+          `Failed after copying ${okCount}. Only the remaining ${remaining.length} date(s) stay selected, so retrying copies just those.`
+        )
       );
       await loadEvents();
+      onSpacesNeedRefresh();
     } finally {
       setCopyingMulti(false);
     }
@@ -1831,6 +1839,7 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
   const handleEventContextMenu = (e: React.MouseEvent, ev: CalendarEventItem) => {
     e.preventDefault();
     e.stopPropagation();
+    if (pendingAction) return;
     if (ev.is_project_sync) return;
     if (isCardDragBlocking() || isSwipeBlocking()) return;
     setEventActionTarget(ev);
@@ -1838,6 +1847,7 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
 
   const handleEventPointerDown = (e: React.PointerEvent, ev: CalendarEventItem) => {
     e.stopPropagation();
+    if (pendingAction) return;
     if (ev.is_project_sync) return;
     startLongPress(e, () => setEventActionTarget(ev));
   };
@@ -2188,8 +2198,9 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
             )}
             <button
               type="button"
+              disabled={copyingMulti}
               onClick={() => setPendingAction(null)}
-              className="px-3 py-1 rounded-lg bg-white/20 hover:bg-white/30 text-white text-xs font-bold transition"
+              className="px-3 py-1 rounded-lg bg-white/20 hover:bg-white/30 disabled:opacity-40 text-white text-xs font-bold transition"
             >
               {L('취소', 'キャンセル', 'Cancel')}
             </button>
@@ -3369,8 +3380,9 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
           </button>
           <button
             type="button"
+            disabled={copyingMulti}
             onClick={() => setPendingAction(null)}
-            className="w-7 h-7 rounded-full bg-white/20 hover:bg-white/30 flex items-center justify-center"
+            className="w-7 h-7 rounded-full bg-white/20 hover:bg-white/30 disabled:opacity-40 flex items-center justify-center"
             title={L('취소', 'キャンセル', 'Cancel')}
           >
             <X className="w-4 h-4" />
