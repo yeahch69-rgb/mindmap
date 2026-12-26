@@ -10,9 +10,11 @@ interface ModalProps {
   children: React.ReactNode;
   size?: 'sm' | 'md' | 'lg' | 'xl' | '2xl' | '3xl' | '4xl' | '5xl';
   maxWidth?: 'sm' | 'md' | 'lg' | 'xl' | '2xl' | '3xl' | '4xl' | '5xl';
+  /** For modals opened by long-press: block native text selection/callout over the whole modal. */
+  noSelect?: boolean;
 }
 
-export const Modal: React.FC<ModalProps> = ({ isOpen, onClose, title, children, size, maxWidth }) => {
+export const Modal: React.FC<ModalProps> = ({ isOpen, onClose, title, children, size, maxWidth, noSelect }) => {
   const effectiveMaxWidth = maxWidth || size || 'lg';
   useModalBackHandler(isOpen, onClose);
 
@@ -39,7 +41,10 @@ export const Modal: React.FC<ModalProps> = ({ isOpen, onClose, title, children, 
   }[effectiveMaxWidth];
 
   return createPortal(
-    <div className="fixed inset-0 z-50 m-0 overflow-hidden lg:overflow-y-auto bg-charcoal-900/60 backdrop-blur-sm flex items-stretch lg:items-center justify-center p-0 lg:p-4">
+    <div
+      className={`${noSelect ? 'calendar-no-select ' : ''}fixed inset-0 z-50 m-0 overflow-hidden lg:overflow-y-auto bg-charcoal-900/60 backdrop-blur-sm flex items-stretch lg:items-center justify-center p-0 lg:p-4`}
+      onContextMenu={noSelect ? (e) => e.preventDefault() : undefined}
+    >
       <div className="hidden lg:block fixed inset-0" aria-hidden="true" />
       <div
         className={`relative w-full h-full lg:h-auto lg:max-h-[90vh] ${lgMaxWidthClass} bg-white rounded-none lg:rounded-xl shadow-none lg:shadow-2xl border-0 lg:border lg:border-ivory-300 flex flex-col overflow-hidden transform transition-all m-0 lg:my-8 z-10`}

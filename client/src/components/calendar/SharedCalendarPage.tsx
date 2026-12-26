@@ -2921,6 +2921,7 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
         isOpen={Boolean(eventActionTarget)}
         onClose={() => setEventActionTarget(null)}
         size="lg"
+        noSelect
         title={
           eventActionTarget ? (
             <div className="flex items-center gap-2 min-w-0 flex-wrap">
