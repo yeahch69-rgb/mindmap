@@ -2663,10 +2663,31 @@ router.post('/:spaceId/events/:eventId/copy', (req: Request, res: Response) => {
     return;
   }
 
-  const targetDate = String(req.body?.targetDate || '').trim();
-  if (!isValidYmd(targetDate)) {
-    res.status(400).json({ error: '복사할 날짜(YYYY-MM-DD)가 올바르지 않습니다.' });
-    return;
+  let targetDates: string[];
+  if (Array.isArray(req.body?.targetDates)) {
+    const unique = Array.from(
+      new Set(req.body.targetDates.map((d: unknown) => String(d || '').trim()).filter(Boolean))
+    ) as string[];
+    if (unique.length === 0) {
+      res.status(400).json({ error: '복사할 날짜를 1개 이상 선택해 주세요.' });
+      return;
+    }
+    if (unique.length > 120) {
+      res.status(400).json({ error: '한 번에 최대 120개 날짜까지 복사할 수 있습니다.' });
+      return;
+    }
+    if (!unique.every((d) => isValidYmd(d))) {
+      res.status(400).json({ error: '복사할 날짜(YYYY-MM-DD)가 올바르지 않습니다.' });
+      return;
+    }
+    targetDates = unique.sort();
+  } else {
+    const singleDate = String(req.body?.targetDate || '').trim();
+    if (!isValidYmd(singleDate)) {
+      res.status(400).json({ error: '복사할 날짜(YYYY-MM-DD)가 올바르지 않습니다.' });
+      return;
+    }
+    targetDates = [singleDate];
   }
 
   const source = db
@@ -2678,7 +2699,6 @@ router.post('/:spaceId/events/:eventId/copy', (req: Request, res: Response) => {
   }
 
   const spanDays = Math.max(0, diffDaysYmd(source.start_date, source.end_date));
-  const nextEndDate = addDaysYmd(targetDate, spanDays);
 
   const copiedReminders = resolveStoredEventReminders(source.reminders_json, source.reminder_minutes).filter(
     (r) => r.type === 'RELATIVE' || r.type === 'OFFSET_TIME'
@@ -2686,85 +2706,102 @@ router.post('/:spaceId/events/:eventId/copy', (req: Request, res: Response) => {
   const copiedFirstRel = copiedReminders.find(
     (r): r is { type: 'RELATIVE'; minutes: number } => r.type === 'RELATIVE'
   );
+  const remindersJsonStr = JSON.stringify(copiedReminders);
+  const firstRelMinutes = copiedFirstRel && copiedFirstRel.type === 'RELATIVE' ? copiedFirstRel.minutes : null;
+  const todoCompletionMode = normalizeTodoCompletionMode(source.todo_completion_mode);
+  const todoNagInterval = normalizeTodoNagInterval(source.todo_nag_interval_minutes);
 
-  const result = db
-    .prepare(`
-      INSERT INTO calendar_events (
-        space_id, title, description, start_date, end_date, start_time, end_time,
-        is_all_day, label_key, color, text_color, location, url, attendee_ids_json,
-        recurrence_type, recurrence_until, reminder_minutes, reminders_json, event_status,
-        is_todo, todo_completion_mode, todo_nag_interval_minutes, todo_nag_ignore_quiet_hours,
-        linked_thought_id, created_by, updated_by
-      )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'NONE', NULL, ?, ?, 'CONFIRMED', ?, ?, ?, ?, ?, ?, ?)
-    `)
-    .run(
-      spaceId,
-      source.title,
-      source.description || '',
-      targetDate,
-      nextEndDate,
-      source.start_time,
-      source.end_time,
-      source.is_all_day,
-      source.label_key,
-      source.color,
-      source.text_color || '#FFFFFF',
-      source.location || '',
-      source.url || '',
-      source.attendee_ids_json || '[]',
-      copiedFirstRel && copiedFirstRel.type === 'RELATIVE' ? copiedFirstRel.minutes : null,
-      JSON.stringify(copiedReminders),
-      Number(source.is_todo || 0),
-      normalizeTodoCompletionMode(source.todo_completion_mode),
-      normalizeTodoNagInterval(source.todo_nag_interval_minutes),
-      Number(source.todo_nag_ignore_quiet_hours || 0),
-      source.linked_thought_id || null,
-      userId,
-      userId
-    );
-
-  const newEventId = Number(result.lastInsertRowid);
-  copyAttachmentRefs('EVENT', eventId, 'EVENT', newEventId, userId);
-
-  const deltaDays = diffDaysYmd(source.start_date, targetDate);
   const srcSubEvents = db
     .prepare('SELECT * FROM calendar_sub_events WHERE event_id = ? ORDER BY sub_date ASC, sort_order ASC, id ASC')
     .all(eventId) as any[];
-  if (srcSubEvents.length > 0) {
-    const insertSubStmt = db.prepare(`
-      INSERT INTO calendar_sub_events (
-        event_id, sub_date, start_time, end_time, title, location, memo, url,
-        is_done, done_by, done_at, sort_order, reminders_json, created_by, updated_by
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL, ?, ?, ?, ?)
-    `);
-    for (const sub of srcSubEvents) {
-      const shiftedDate = addDaysYmd(sub.sub_date, deltaDays);
-      const copiedSubReminders = resolveStoredEventReminders(sub.reminders_json, null).filter(
-        (r) => r.type === 'RELATIVE' || r.type === 'OFFSET_TIME'
-      );
-      const subRes = insertSubStmt.run(
-        newEventId,
-        shiftedDate,
-        sub.start_time || null,
-        sub.end_time || null,
-        sub.title,
-        sub.location || '',
-        sub.memo || '',
-        sub.url || '',
-        Number(sub.sort_order || 0),
-        JSON.stringify(copiedSubReminders),
+
+  const insertEventStmt = db.prepare(`
+    INSERT INTO calendar_events (
+      space_id, title, description, start_date, end_date, start_time, end_time,
+      is_all_day, label_key, color, text_color, location, url, attendee_ids_json,
+      recurrence_type, recurrence_until, reminder_minutes, reminders_json, event_status,
+      is_todo, todo_completion_mode, todo_nag_interval_minutes, todo_nag_ignore_quiet_hours,
+      linked_thought_id, created_by, updated_by
+    )
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'NONE', NULL, ?, ?, 'CONFIRMED', ?, ?, ?, ?, ?, ?, ?)
+  `);
+  const insertSubStmt = db.prepare(`
+    INSERT INTO calendar_sub_events (
+      event_id, sub_date, start_time, end_time, title, location, memo, url,
+      is_done, done_by, done_at, sort_order, reminders_json, created_by, updated_by
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL, ?, ?, ?, ?)
+  `);
+  const insertCommentStmt = db.prepare(`
+    INSERT INTO calendar_event_comments (event_id, author_id, is_system, content)
+    VALUES (?, ?, 1, ?)
+  `);
+
+  const actorName = req.user!.name;
+
+  const createdIds = db.transaction(() => {
+    const ids: number[] = [];
+    for (const targetDate of targetDates) {
+      const nextEndDate = addDaysYmd(targetDate, spanDays);
+      const result = insertEventStmt.run(
+        spaceId,
+        source.title,
+        source.description || '',
+        targetDate,
+        nextEndDate,
+        source.start_time,
+        source.end_time,
+        source.is_all_day,
+        source.label_key,
+        source.color,
+        source.text_color || '#FFFFFF',
+        source.location || '',
+        source.url || '',
+        source.attendee_ids_json || '[]',
+        firstRelMinutes,
+        remindersJsonStr,
+        Number(source.is_todo || 0),
+        todoCompletionMode,
+        todoNagInterval,
+        Number(source.todo_nag_ignore_quiet_hours || 0),
+        source.linked_thought_id || null,
         userId,
         userId
       );
-      const newSubId = Number(subRes.lastInsertRowid);
-      copyAttachmentRefs('EVENT_SUB_EVENT', Number(sub.id), 'EVENT_SUB_EVENT', newSubId, userId);
+
+      const newEventId = Number(result.lastInsertRowid);
+      ids.push(newEventId);
+      copyAttachmentRefs('EVENT', eventId, 'EVENT', newEventId, userId);
+
+      if (srcSubEvents.length > 0) {
+        const deltaDays = diffDaysYmd(source.start_date, targetDate);
+        for (const sub of srcSubEvents) {
+          const shiftedDate = addDaysYmd(sub.sub_date, deltaDays);
+          const copiedSubReminders = resolveStoredEventReminders(sub.reminders_json, null).filter(
+            (r) => r.type === 'RELATIVE' || r.type === 'OFFSET_TIME'
+          );
+          const subRes = insertSubStmt.run(
+            newEventId,
+            shiftedDate,
+            sub.start_time || null,
+            sub.end_time || null,
+            sub.title,
+            sub.location || '',
+            sub.memo || '',
+            sub.url || '',
+            Number(sub.sort_order || 0),
+            JSON.stringify(copiedSubReminders),
+            userId,
+            userId
+          );
+          const newSubId = Number(subRes.lastInsertRowid);
+          copyAttachmentRefs('EVENT_SUB_EVENT', Number(sub.id), 'EVENT_SUB_EVENT', newSubId, userId);
+        }
+      }
+
+      insertCommentStmt.run(newEventId, userId, `${actorName}님이 기존 일정을 복사해 ${targetDate}에 추가했습니다.`);
     }
-  }
-  db.prepare(`
-    INSERT INTO calendar_event_comments (event_id, author_id, is_system, content)
-    VALUES (?, ?, 1, ?)
-  `).run(newEventId, userId, `${req.user!.name}님이 기존 일정을 복사해 ${targetDate}에 추가했습니다.`);
+    return ids;
+  })();
 
   if (source.linked_thought_id) {
     syncLinkedThoughtStatus(Number(source.linked_thought_id));
@@ -2772,25 +2809,57 @@ router.post('/:spaceId/events/:eventId/copy', (req: Request, res: Response) => {
 
   const space = getSpaceById(spaceId);
   const spaceName = space?.name || '공유 캘린더';
-  const actorName = req.user!.name;
-  const summary = `${actorName}님이 '${source.title}' 일정을 ${targetDate}에 복사했습니다.`;
-  recordActivity(spaceId, userId, 'EVENT_COPIED', 'EVENT', newEventId, summary, { startDate: targetDate });
+  const primaryEventId = createdIds[0];
+  const primaryTargetDate = targetDates[0];
 
-  notifyEventAttendees(spaceId, parseAttendeeIds(source.attendee_ids_json), userId, {
-    titleKo: `📅 ${spaceName}`,
-    bodyKo: summary,
-    titleJa: `📅 ${spaceName}`,
-    bodyJa: `${actorName}さんが「${source.title}」を ${targetDate} にコピーしました。`,
-    titleEn: `📅 ${spaceName}`,
-    bodyEn: `${actorName} copied '${source.title}' to ${targetDate}.`,
-    url: `/?tab=calendar&space=${spaceId}&event=${newEventId}`,
-    tag: `space-ev-cp-${newEventId}`,
-  });
+  if (targetDates.length === 1) {
+    const summary = `${actorName}님이 '${source.title}' 일정을 ${primaryTargetDate}에 복사했습니다.`;
+    recordActivity(spaceId, userId, 'EVENT_COPIED', 'EVENT', primaryEventId, summary, {
+      startDate: primaryTargetDate,
+    });
 
-  const created = db
-    .prepare(`SELECT e.*, u.name as creator_name FROM calendar_events e LEFT JOIN users u ON u.id = e.created_by WHERE e.id = ?`)
-    .get(newEventId);
-  res.status(201).json({ event: hydrateEventRows([created])[0] });
+    notifyEventAttendees(spaceId, parseAttendeeIds(source.attendee_ids_json), userId, {
+      titleKo: `📅 ${spaceName}`,
+      bodyKo: summary,
+      titleJa: `📅 ${spaceName}`,
+      bodyJa: `${actorName}さんが「${source.title}」を ${primaryTargetDate} にコピーしました。`,
+      titleEn: `📅 ${spaceName}`,
+      bodyEn: `${actorName} copied '${source.title}' to ${primaryTargetDate}.`,
+      url: `/?tab=calendar&space=${spaceId}&event=${primaryEventId}`,
+      tag: `space-ev-cp-${primaryEventId}`,
+    });
+  } else {
+    const count = targetDates.length;
+    const dateSummaryKo = count <= 3 ? targetDates.join(', ') : `${primaryTargetDate} 외 ${count - 1}일`;
+    const dateSummaryJa = count <= 3 ? targetDates.join('・') : `${primaryTargetDate} 他${count - 1}日`;
+    const dateSummaryEn = count <= 3 ? targetDates.join(', ') : `${primaryTargetDate} +${count - 1} more`;
+    const summary = `${actorName}님이 '${source.title}' 일정을 ${count}개 날짜(${dateSummaryKo})에 복사했습니다.`;
+    recordActivity(spaceId, userId, 'EVENT_COPIED', 'EVENT', primaryEventId, summary, {
+      startDate: primaryTargetDate,
+      targetDates,
+      count,
+    });
+
+    notifyEventAttendees(spaceId, parseAttendeeIds(source.attendee_ids_json), userId, {
+      titleKo: `📅 ${spaceName}`,
+      bodyKo: summary,
+      titleJa: `📅 ${spaceName}`,
+      bodyJa: `${actorName}さんが「${source.title}」を ${count} 日分（${dateSummaryJa}）にコピーしました。`,
+      titleEn: `📅 ${spaceName}`,
+      bodyEn: `${actorName} copied '${source.title}' to ${count} dates (${dateSummaryEn}).`,
+      url: `/?tab=calendar&space=${spaceId}&event=${primaryEventId}`,
+      tag: `space-ev-cp-${primaryEventId}`,
+    });
+  }
+
+  const placeholders = createdIds.map(() => '?').join(', ');
+  const createdRows = db
+    .prepare(
+      `SELECT e.*, u.name as creator_name FROM calendar_events e LEFT JOIN users u ON u.id = e.created_by WHERE e.id IN (${placeholders}) ORDER BY e.id ASC`
+    )
+    .all(...createdIds);
+  const hydrated = hydrateEventRows(createdRows);
+  res.status(201).json({ event: hydrated[0], events: hydrated, count: hydrated.length });
 });
 
 router.post('/:spaceId/events/:eventId/vote', (req: Request, res: Response) => {

@@ -42,8 +42,16 @@ export const Modal: React.FC<ModalProps> = ({ isOpen, onClose, title, children, 
 
   return createPortal(
     <div
-      className={`${noSelect ? 'calendar-no-select ' : ''}fixed inset-0 z-50 m-0 overflow-hidden lg:overflow-y-auto bg-charcoal-900/60 backdrop-blur-sm flex items-stretch lg:items-center justify-center p-0 lg:p-4`}
-      onContextMenu={noSelect ? (e) => e.preventDefault() : undefined}
+      className={`${noSelect ? 'no-select-surface ' : ''}fixed inset-0 z-50 m-0 overflow-hidden lg:overflow-y-auto bg-charcoal-900/60 backdrop-blur-sm flex items-stretch lg:items-center justify-center p-0 lg:p-4`}
+      onContextMenu={
+        noSelect
+          ? (e) => {
+              const target = e.target as HTMLElement | null;
+              if (target?.closest('input, textarea, select, [contenteditable="true"]')) return;
+              e.preventDefault();
+            }
+          : undefined
+      }
     >
       <div className="hidden lg:block fixed inset-0" aria-hidden="true" />
       <div

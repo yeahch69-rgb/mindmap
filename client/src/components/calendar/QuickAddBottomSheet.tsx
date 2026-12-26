@@ -105,7 +105,7 @@ export const QuickAddBottomSheet: React.FC<QuickAddBottomSheetProps> = ({
       : 'translateY(0)';
 
   return createPortal(
-    <div className="calendar-no-select fixed inset-0 z-50 flex flex-col justify-end">
+    <div className="no-select-surface fixed inset-0 z-50 flex flex-col justify-end">
       {/* Backdrop */}
       <div
         onClick={onClose}

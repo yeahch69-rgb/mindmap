@@ -311,8 +311,8 @@ const CalendarMonthPane = React.memo<CalendarMonthPaneProps>(
                               {cell.day}
                             </span>
                             {isCopySelected && (
-                              <span className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-emerald-600 text-white text-[10px] font-black shrink-0">
-                                ✓
+                              <span className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-emerald-600 text-white shrink-0">
+                                <Check className="w-2.5 h-2.5 stroke-[3]" />
                               </span>
                             )}
                             {dayHolidays.length > 0 && (
@@ -360,7 +360,7 @@ const CalendarMonthPane = React.memo<CalendarMonthPaneProps>(
                                 <button
                                   type="button"
                                   onClick={
-                                    isActive
+                                    isActive && !hasPendingAction
                                       ? (e) => {
                                           e.stopPropagation();
                                           onAnniversaryClick?.(e, dayAnnivs[0]);
@@ -374,7 +374,7 @@ const CalendarMonthPane = React.memo<CalendarMonthPaneProps>(
                                     })
                                     .join('\n')}
                                   className={`min-w-0 max-w-full inline-flex items-center gap-0.5 px-1 py-0.5 rounded-md bg-rose-100 hover:bg-rose-200 text-rose-800 border border-rose-200/90 text-[9px] sm:text-[10px] font-bold leading-none transition overflow-hidden ${
-                                    isActive ? 'cursor-pointer' : 'pointer-events-none'
+                                    isActive && !hasPendingAction ? 'cursor-pointer' : 'pointer-events-none'
                                   }`}
                                 >
                                   <Cake className="w-2.5 h-2.5 shrink-0 text-rose-600" />
@@ -486,7 +486,7 @@ const CalendarMonthPane = React.memo<CalendarMonthPaneProps>(
                                       : `${evSpace ? `[${evSpace.name}] ` : ''}${ev.title}${ev.is_all_day ? '' : ` (${ev.start_time})`}`
                                     : undefined
                                 }
-                                className={`${isActive ? 'pointer-events-auto cursor-pointer hover:brightness-95' : 'pointer-events-none'} mx-[1px] px-1 h-[19px] sm:h-[20px] flex items-center gap-0.5 text-[10px] sm:text-[11px] font-bold overflow-hidden whitespace-nowrap [text-overflow:clip] transition ${
+                                className={`${isActive && !hasPendingAction ? 'pointer-events-auto cursor-pointer hover:brightness-95' : 'pointer-events-none'} mx-[1px] px-1 h-[19px] sm:h-[20px] flex items-center gap-0.5 text-[10px] sm:text-[11px] font-bold overflow-hidden whitespace-nowrap [text-overflow:clip] transition ${
                                   bar.continuesBefore ? 'rounded-l-none' : 'rounded-l-md'
                                 } ${bar.continuesAfter ? 'rounded-r-none' : 'rounded-r-md'} ${
                                   isProposed ? 'border border-dashed' : ''
@@ -647,11 +647,11 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
   const [mobileDaySheetOpen, setMobileDaySheetOpen] = useState(false);
 
   // Move / Copy target-selection mode (TimeTree style — works across months too!)
-  const [pendingAction, setPendingAction] = useState<{
-    type: 'move' | 'copy';
-    event: CalendarEventItem;
-    selectedDates?: string[];
-  } | null>(null);
+  const [pendingAction, setPendingAction] = useState<
+    | { type: 'move'; event: CalendarEventItem }
+    | { type: 'copy'; event: CalendarEventItem; selectedDates: string[] }
+    | null
+  >(null);
 
   // PC Drag & Drop state
   const [draggingEvent, setDraggingEvent] = useState<CalendarEventItem | null>(null);
@@ -686,6 +686,8 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
   const longPressTimerRef = useRef<number | null>(null);
   const longPressStartRef = useRef<{ x: number; y: number } | null>(null);
   const longPressFiredRef = useRef(false);
+  const restoreLongPressSelectionRef = useRef<(() => void) | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
 
   // Month touch-swipe & slide-fade transition refs / state
   const swipeViewportRef = useRef<HTMLDivElement | null>(null);
@@ -716,11 +718,15 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
     samples: Array<{ x: number; t: number }>;
   } | null>(null);
 
-  const showToast = useCallback((msg: string) => {
+  const showToast = useCallback((msg: string, durationMs = 2800) => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
     setToastMsg(msg);
-    window.setTimeout(() => {
+    toastTimerRef.current = window.setTimeout(() => {
+      toastTimerRef.current = null;
       setToastMsg((cur) => (cur === msg ? '' : cur));
-    }, 2800);
+    }, durationMs);
   }, []);
 
   const loadEvents = useCallback(async () => {
@@ -1283,10 +1289,14 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
     }
   };
 
+  const [copyingMulti, setCopyingMulti] = useState(false);
+  const copyingMultiRef = useRef(false);
+
   const toggleCopyDate = (ymd: string) => {
+    if (copyingMultiRef.current) return;
     setPendingAction((prev) => {
       if (!prev || prev.type !== 'copy') return prev;
-      const cur = prev.selectedDates ?? [];
+      const cur = prev.selectedDates;
       return {
         ...prev,
         selectedDates: cur.includes(ymd) ? cur.filter((d) => d !== ymd) : [...cur, ymd].sort(),
@@ -1294,51 +1304,46 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
     });
   };
 
-  const [copyingMulti, setCopyingMulti] = useState(false);
   const executeMultiCopy = async () => {
     if (!pendingAction || pendingAction.type !== 'copy') return;
-    const dates = pendingAction.selectedDates ?? [];
-    if (dates.length === 0 || copyingMulti) return;
+    const dates = pendingAction.selectedDates;
+    if (dates.length === 0 || copyingMultiRef.current) return;
     const event = pendingAction.event;
     const targetSpaceId = event.space_id || activeSpace?.id;
     if (!targetSpaceId) return;
+    copyingMultiRef.current = true;
     setCopyingMulti(true);
-    let okCount = 0;
     try {
-      for (const targetDate of dates) {
-        await api.post(`/spaces/${targetSpaceId}/events/${event.id}/copy`, { targetDate });
-        okCount++;
-      }
+      const res = await api.post<{ event: CalendarEventItem; events?: CalendarEventItem[]; count?: number }>(
+        `/spaces/${targetSpaceId}/events/${event.id}/copy`,
+        { targetDate: dates[0], targetDates: dates }
+      );
+      const copiedCount = typeof res?.count === 'number' ? res.count : dates.length;
       showToast(
         L(
-          `'${event.title}' 일정을 ${okCount}개 날짜에 복사했습니다.`,
-          `「${event.title}」を ${okCount} 日分コピーしました。`,
-          `Copied '${event.title}' to ${okCount} date(s).`
+          `'${event.title}' 일정을 ${copiedCount}개 날짜에 복사했습니다.`,
+          `「${event.title}」を ${copiedCount} 日分コピーしました。`,
+          `Copied '${event.title}' to ${copiedCount} date(s).`
         )
       );
       setSelectedDate(dates[dates.length - 1]);
-      setPendingAction(null);
+      setPendingAction((prev) =>
+        prev && prev.type === 'copy' && prev.event.id === event.id ? null : prev
+      );
       await loadEvents();
       onSpacesNeedRefresh();
     } catch (err: any) {
-      // Drop the dates that already copied so retrying only copies the rest,
-      // instead of duplicating the ones that succeeded.
-      const remaining = dates.slice(okCount);
-      setPendingAction((prev) =>
-        prev && prev.type === 'copy' && prev.event.id === event.id
-          ? { ...prev, selectedDates: remaining }
-          : prev
-      );
+      const errDetail = err?.message ? ` (${err.message})` : '';
       showToast(
         L(
-          `${okCount}개 복사 후 실패했습니다. 남은 ${remaining.length}개만 선택해 뒀으니 다시 복사하면 나머지만 복사돼요.`,
-          `${okCount} 件コピー後に失敗しました。残り ${remaining.length} 件だけ選択したままなので、再実行すると残りだけコピーされます。`,
-          `Failed after copying ${okCount}. Only the remaining ${remaining.length} date(s) stay selected, so retrying copies just those.`
-        )
+          `복사에 실패했습니다${errDetail}. 선택한 날짜는 그대로 유지됩니다.`,
+          `コピーに失敗しました${errDetail}。選択した日付はそのまま残っています。`,
+          `Failed to copy${errDetail}. Your selected dates remain selected.`
+        ),
+        4500
       );
-      await loadEvents();
-      onSpacesNeedRefresh();
     } finally {
+      copyingMultiRef.current = false;
       setCopyingMulti(false);
     }
   };
@@ -1529,6 +1534,17 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
     };
   }, [hasContext, applyDragFrame, clearLongPress, isCardDragBlocking, startCommitSlide, startSnapBackSlide]);
 
+  useEffect(() => {
+    return () => {
+      clearLongPress();
+      restoreLongPressSelectionRef.current?.();
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+        toastTimerRef.current = null;
+      }
+    };
+  }, [clearLongPress]);
+
   const startLongPress = (e: React.PointerEvent, onTrigger: () => void) => {
     if (isCardDragBlocking() || isSwipeBlocking()) return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
@@ -1540,6 +1556,7 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
       longPressFiredRef.current = true;
       // The sheet/modal opens under the still-pressed finger; without this the
       // browser starts a native text selection in it (copy toolbar + handles).
+      restoreLongPressSelectionRef.current?.();
       try {
         window.getSelection()?.removeAllRanges();
       } catch {}
@@ -1548,6 +1565,12 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
       document.body.style.userSelect = 'none';
       document.body.style.setProperty('-webkit-user-select', 'none');
       const restoreSelection = () => {
+        window.removeEventListener('pointerup', restoreSelection);
+        window.removeEventListener('pointercancel', restoreSelection);
+        window.removeEventListener('blur', restoreSelection);
+        if (restoreLongPressSelectionRef.current === restoreSelection) {
+          restoreLongPressSelectionRef.current = null;
+        }
         document.body.style.userSelect = prevUserSelect;
         if (prevWebkitUserSelect) {
           document.body.style.setProperty('-webkit-user-select', prevWebkitUserSelect);
@@ -1558,8 +1581,10 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
           window.getSelection()?.removeAllRanges();
         } catch {}
       };
-      window.addEventListener('pointerup', restoreSelection, { once: true });
-      window.addEventListener('pointercancel', restoreSelection, { once: true });
+      restoreLongPressSelectionRef.current = restoreSelection;
+      window.addEventListener('pointerup', restoreSelection);
+      window.addEventListener('pointercancel', restoreSelection);
+      window.addEventListener('blur', restoreSelection);
       try {
         navigator.vibrate?.(25);
       } catch {}
@@ -1980,8 +2005,10 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
     );
   }
 
+  const activeCopySelectedDates = pendingAction?.type === 'copy' ? pendingAction.selectedDates : undefined;
+
   return (
-    <div className="calendar-no-select space-y-3 pb-20 lg:pb-6">
+    <div className="space-y-3 pb-20 lg:pb-6">
       {/* Toast feedback */}
       {toastMsg && (
         <div className="fixed bottom-20 lg:bottom-6 left-4 right-4 sm:left-auto sm:max-w-sm z-50 px-4 py-2.5 rounded-xl bg-charcoal-900 text-white text-xs font-bold shadow-xl flex items-center gap-2 break-words">
@@ -2162,9 +2189,13 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
 
       {/* Active Move / Copy Mode Banner */}
       {pendingAction && (
-        <div className="p-3 rounded-xl bg-forest-800 text-white flex flex-wrap items-center justify-between gap-2 shadow-md animate-pulse">
+        <div className="p-3 rounded-xl bg-forest-800 text-white flex flex-wrap items-center justify-between gap-2 shadow-md">
           <div className="flex items-center gap-2 text-xs font-bold">
-            {pendingAction.type === 'move' ? <Move className="w-4 h-4 shrink-0" /> : <Copy className="w-4 h-4 shrink-0" />}
+            {pendingAction.type === 'move' ? (
+              <Move className="w-4 h-4 shrink-0 animate-pulse" />
+            ) : (
+              <Copy className="w-4 h-4 shrink-0 animate-pulse" />
+            )}
             <span>
               {pendingAction.type === 'move'
                 ? L(
@@ -2173,9 +2204,9 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
                     `Click any date to MOVE '${pendingAction.event.title}' (you can switch months)`
                   )
                 : L(
-                    `'${pendingAction.event.title}' 복사할 날짜를 여러 개 선택하세요 (다른 달 이동 가능) · ${(pendingAction.selectedDates ?? []).length}개 선택됨`,
-                    `「${pendingAction.event.title}」のコピー先を複数選択してください · ${(pendingAction.selectedDates ?? []).length} 件選択中`,
-                    `Select multiple dates to COPY '${pendingAction.event.title}' · ${(pendingAction.selectedDates ?? []).length} selected`
+                    `'${pendingAction.event.title}' 복사할 날짜를 여러 개 선택하세요 (다른 달 이동 가능) · ${pendingAction.selectedDates.length}개 선택됨`,
+                    `「${pendingAction.event.title}」のコピー先を複数選択してください · ${pendingAction.selectedDates.length} 件選択中`,
+                    `Select multiple dates to COPY '${pendingAction.event.title}' · ${pendingAction.selectedDates.length} selected`
                   )}
             </span>
           </div>
@@ -2183,16 +2214,16 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
             {pendingAction.type === 'copy' && (
               <button
                 type="button"
-                disabled={(pendingAction.selectedDates ?? []).length === 0 || copyingMulti}
+                disabled={pendingAction.selectedDates.length === 0 || copyingMulti}
                 onClick={() => void executeMultiCopy()}
                 className="px-3 py-1 rounded-lg bg-emerald-400 hover:bg-emerald-300 disabled:opacity-40 text-emerald-950 text-xs font-black transition"
               >
                 {copyingMulti
                   ? L('복사 중…', 'コピー中…', 'Copying…')
                   : L(
-                      `${(pendingAction.selectedDates ?? []).length}개 날짜에 복사`,
-                      `${(pendingAction.selectedDates ?? []).length} 日分コピー`,
-                      `Copy to ${(pendingAction.selectedDates ?? []).length} date(s)`
+                      `${pendingAction.selectedDates.length}개 날짜에 복사`,
+                      `${pendingAction.selectedDates.length} 日分コピー`,
+                      `Copy to ${pendingAction.selectedDates.length} date(s)`
                     )}
               </button>
             )}
@@ -2246,7 +2277,7 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
         {/* Monthly Calendar Grid Card */}
         <div
           data-tour="calendar-month-grid"
-          className="bg-white rounded-2xl border border-ivory-300 overflow-hidden shadow-2xs select-none"
+          className="no-select-surface bg-white rounded-2xl border border-ivory-300 overflow-hidden shadow-2xs select-none"
         >
           {/* Swipeable 3-Pane Viewport (Weekday Header + Week Rows) */}
           <div
@@ -2282,6 +2313,7 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
                 cardDragHoveredDate={null}
                 dropChoiceTargetDate={null}
                 hasPendingAction={false}
+                copySelectedDates={activeCopySelectedDates}
                 isCoarsePointer={isCoarsePointer}
                 isDraggingEvent={false}
               />
@@ -2306,7 +2338,7 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
                 cardDragHoveredDate={cardDragState?.hoveredDate ?? null}
                 dropChoiceTargetDate={dropChoice?.targetDate ?? null}
                 hasPendingAction={Boolean(pendingAction)}
-                copySelectedDates={pendingAction?.type === 'copy' ? pendingAction.selectedDates ?? [] : undefined}
+                copySelectedDates={activeCopySelectedDates}
                 isCoarsePointer={isCoarsePointer}
                 isDraggingEvent={Boolean(draggingEvent)}
                 onDateCellClick={handleDateCellClick}
@@ -2354,6 +2386,7 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
                 cardDragHoveredDate={null}
                 dropChoiceTargetDate={null}
                 hasPendingAction={false}
+                copySelectedDates={activeCopySelectedDates}
                 isCoarsePointer={isCoarsePointer}
                 isDraggingEvent={false}
               />
@@ -2612,7 +2645,7 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
                     }}
                     onContextMenu={(e) => {
                       e.preventDefault();
-                      if (isProjectSync) return;
+                      if (isProjectSync || pendingAction || copyingMultiRef.current) return;
                       setEventActionTarget(ev);
                     }}
                     className={`p-3 rounded-xl border transition cursor-pointer group ${
@@ -2675,22 +2708,26 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
                             <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition shrink-0">
                               <button
                                 type="button"
+                                disabled={copyingMulti}
                                 onClick={(e) => {
                                   e.stopPropagation();
+                                  if (copyingMultiRef.current) return;
                                   setPendingAction({ type: 'move', event: ev });
                                 }}
-                                className="p-1 rounded hover:bg-ivory-200 text-charcoal-500"
+                                className="p-1 rounded hover:bg-ivory-200 disabled:opacity-40 text-charcoal-500"
                                 title={L('이동', '移動', 'Move')}
                               >
                                 <Move className="w-3.5 h-3.5" />
                               </button>
                               <button
                                 type="button"
+                                disabled={copyingMulti}
                                 onClick={(e) => {
                                   e.stopPropagation();
+                                  if (copyingMultiRef.current) return;
                                   setPendingAction({ type: 'copy', event: ev, selectedDates: [] });
                                 }}
-                                className="p-1 rounded hover:bg-ivory-200 text-charcoal-500"
+                                className="p-1 rounded hover:bg-ivory-200 disabled:opacity-40 text-charcoal-500"
                                 title={L('복사', 'コピー', 'Copy')}
                               >
                                 <Copy className="w-3.5 h-3.5" />
@@ -3038,7 +3075,7 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
         }
       >
         {eventActionTarget && (
-          <div className="calendar-no-select space-y-2">
+          <div className="space-y-2">
             <div className="text-[11px] text-charcoal-500 pb-1">
               {eventActionTarget.start_date}
               {eventActionTarget.end_date !== eventActionTarget.start_date ? ` ~ ${eventActionTarget.end_date}` : ''}{' '}
@@ -3365,14 +3402,14 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
         <div className="fixed bottom-16 lg:bottom-6 left-1/2 -translate-x-1/2 z-40 flex items-center gap-2 px-3 py-2 rounded-full bg-charcoal-900 text-white shadow-lg">
           <span className="text-xs font-bold whitespace-nowrap">
             {L(
-              `${(pendingAction.selectedDates ?? []).length}개 선택`,
-              `${(pendingAction.selectedDates ?? []).length} 件選択`,
-              `${(pendingAction.selectedDates ?? []).length} selected`
+              `${pendingAction.selectedDates.length}개 선택`,
+              `${pendingAction.selectedDates.length} 件選択`,
+              `${pendingAction.selectedDates.length} selected`
             )}
           </span>
           <button
             type="button"
-            disabled={(pendingAction.selectedDates ?? []).length === 0 || copyingMulti}
+            disabled={pendingAction.selectedDates.length === 0 || copyingMulti}
             onClick={() => void executeMultiCopy()}
             className="px-3 py-1.5 rounded-full bg-emerald-400 hover:bg-emerald-300 disabled:opacity-40 text-emerald-950 text-xs font-black transition whitespace-nowrap"
           >

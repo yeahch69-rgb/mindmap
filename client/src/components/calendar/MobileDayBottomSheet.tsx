@@ -341,7 +341,7 @@ export const MobileDayBottomSheet: React.FC<MobileDayBottomSheetProps> = ({
 
   return createPortal(
     <div
-      className={`calendar-no-select xl:hidden fixed inset-0 z-40 flex flex-col justify-end ${
+      className={`no-select-surface xl:hidden fixed inset-0 z-40 flex flex-col justify-end ${
         !visible || isCardDragging ? 'pointer-events-none' : ''
       }`}
     >
