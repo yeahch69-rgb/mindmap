@@ -12,9 +12,17 @@ import android.os.Bundle;
 import android.provider.OpenableColumns;
 import android.util.Base64;
 import android.util.Log;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
+import android.widget.FrameLayout;
 
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 
 import com.getcapacitor.BridgeActivity;
@@ -36,6 +44,9 @@ public class MainActivity extends BridgeActivity {
     private static final int MAX_IMAGE_DIM_PX = 1600;
     private static final ExecutorService SHARE_EXECUTOR = Executors.newSingleThreadExecutor();
 
+    private View statusBarScrim;
+    private View navBarScrim;
+
     @Override
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(MindSyncNativePlugin.class);
@@ -48,6 +59,8 @@ public class MainActivity extends BridgeActivity {
                 (android.app.NotificationManager) getSystemService(NOTIFICATION_SERVICE);
             if (nm != null) nm.cancel(BootAlarmReceiver.UPDATE_COMPLETE_NOTIF_ID);
         } catch (Exception ignored) {}
+
+        setupSystemBarInsets();
 
         boolean systemDark =
             (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
@@ -64,22 +77,104 @@ public class MainActivity extends BridgeActivity {
         handleIncomingIntent(intent);
     }
 
+    /**
+     * Android 15 (targetSdk 35) enforces edge-to-edge by default, causing the WebView
+     * to draw underneath the status bar / camera cutout and bottom gesture bar.
+     * Pad Capacitor's root container by exact systemBars + displayCutout + IME insets
+     * and draw themed top/bottom scrims (Forest Green in light mode, Dark Charcoal in dark mode)
+     * so header buttons and bottom navigation never overlap system UI on any Android version.
+     */
+    private void setupSystemBarInsets() {
+        Window window = getWindow();
+        if (window != null) {
+            WindowCompat.setDecorFitsSystemWindows(window, false);
+        }
+
+        ViewGroup content = findViewById(android.R.id.content);
+        if (content == null || content.getChildCount() == 0) return;
+        final View bridgeRoot = content.getChildAt(0);
+
+        statusBarScrim = new View(this);
+        statusBarScrim.setClickable(false);
+        statusBarScrim.setFocusable(false);
+        FrameLayout.LayoutParams topLp = new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            0,
+            Gravity.TOP
+        );
+        content.addView(statusBarScrim, topLp);
+
+        navBarScrim = new View(this);
+        navBarScrim.setClickable(false);
+        navBarScrim.setFocusable(false);
+        FrameLayout.LayoutParams bottomLp = new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            0,
+            Gravity.BOTTOM
+        );
+        content.addView(navBarScrim, bottomLp);
+
+        ViewCompat.setOnApplyWindowInsetsListener(content, (v, windowInsets) -> {
+            Insets bars = windowInsets.getInsets(
+                WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()
+            );
+            Insets ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime());
+            int bottomPad = Math.max(bars.bottom, ime.bottom);
+
+            bridgeRoot.setPadding(bars.left, bars.top, bars.right, bottomPad);
+
+            if (statusBarScrim != null) {
+                ViewGroup.LayoutParams lp = statusBarScrim.getLayoutParams();
+                if (lp != null && lp.height != bars.top) {
+                    lp.height = bars.top;
+                    statusBarScrim.setLayoutParams(lp);
+                }
+            }
+            if (navBarScrim != null) {
+                int navH = ime.bottom > 0 ? 0 : bars.bottom;
+                ViewGroup.LayoutParams lp = navBarScrim.getLayoutParams();
+                if (lp != null && lp.height != navH) {
+                    lp.height = navH;
+                    navBarScrim.setLayoutParams(lp);
+                }
+            }
+            return WindowInsetsCompat.CONSUMED;
+        });
+
+        ViewCompat.requestApplyInsets(content);
+    }
+
     @SuppressWarnings("deprecation")
     public static void applySystemBars(android.app.Activity activity, boolean isDark) {
         if (activity == null) return;
         Window window = activity.getWindow();
         if (window == null) return;
         try {
+            // Top status bar: Forest Green (#1B4332) in Light mode (matches PWA theme-color), Dark (#111614) in Dark mode
+            int statusColor = Color.parseColor(isDark ? "#111614" : "#1B4332");
+            int navColor = Color.parseColor(isDark ? "#111614" : "#FFFFFF");
+
             window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
             window.clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS);
-            int bgColor = Color.parseColor(isDark ? "#111614" : "#FFFFFF");
-            window.setStatusBarColor(bgColor);
+            window.setStatusBarColor(Color.TRANSPARENT);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                window.setNavigationBarColor(bgColor);
+                window.setNavigationBarColor(Color.TRANSPARENT);
             }
+
+            if (activity instanceof MainActivity) {
+                MainActivity ma = (MainActivity) activity;
+                if (ma.statusBarScrim != null) {
+                    ma.statusBarScrim.setBackgroundColor(statusColor);
+                }
+                if (ma.navBarScrim != null) {
+                    ma.navBarScrim.setBackgroundColor(navColor);
+                }
+            }
+
             WindowInsetsControllerCompat controller =
                 new WindowInsetsControllerCompat(window, window.getDecorView());
-            controller.setAppearanceLightStatusBars(!isDark);
+            // Both #1B4332 (Forest Green) and #111614 (Dark) need crisp white status bar icons
+            controller.setAppearanceLightStatusBars(false);
             controller.setAppearanceLightNavigationBars(!isDark);
         } catch (Exception ignored) {}
     }
