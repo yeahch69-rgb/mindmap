@@ -10,12 +10,14 @@ import {
   Globe,
   Minus,
   Monitor,
+  Moon,
   Plus,
   RefreshCw,
   RotateCcw,
   Send,
   Shield,
   Smartphone,
+  Sun,
   User,
   X,
 } from 'lucide-react';
@@ -27,6 +29,7 @@ import {
   useAuth,
 } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
+import { ThemeMode, useTheme } from '../../context/ThemeContext';
 import {
   ensurePushSubscriptionSynced,
   isPushSupported,
@@ -58,6 +61,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
 }) => {
   const { user, updatePreferences } = useAuth();
   const { L, language, setLanguage } = useLanguage();
+  const { themeMode, systemTheme, setThemeMode } = useTheme();
   useModalBackHandler(isOpen && Boolean(user), onClose);
 
   const [name, setName] = useState(user?.name || '');
@@ -411,6 +415,79 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                   </button>
                 ))}
               </div>
+            </div>
+
+            {/* Theme Selector (Light / Dark / System) */}
+            <div>
+              <label className="flex items-center gap-1.5 text-xs font-bold text-charcoal-700 mb-1.5">
+                {themeMode === 'dark' ? (
+                  <Moon className="w-3.5 h-3.5 text-forest-700" />
+                ) : themeMode === 'light' ? (
+                  <Sun className="w-3.5 h-3.5 text-forest-700" />
+                ) : (
+                  <Monitor className="w-3.5 h-3.5 text-forest-700" />
+                )}
+                {L('화면 테마', 'テーマ設定', 'Appearance')}
+              </label>
+              <div
+                role="radiogroup"
+                aria-label={L('화면 테마', 'テーマ設定', 'Appearance')}
+                className="grid grid-cols-3 gap-1.5 bg-ivory-100 p-1 rounded-xl border border-ivory-200"
+              >
+                {(
+                  [
+                    {
+                      mode: 'light',
+                      icon: Sun,
+                      label: L('라이트모드', 'ライト', 'Light'),
+                    },
+                    {
+                      mode: 'dark',
+                      icon: Moon,
+                      label: L('다크모드', 'ダーク', 'Dark'),
+                    },
+                    {
+                      mode: 'system',
+                      icon: Monitor,
+                      label: L('시스템 설정', 'システム', 'System'),
+                    },
+                  ] as Array<{ mode: ThemeMode; icon: typeof Sun; label: string }>
+                ).map(({ mode, icon: Icon, label }) => {
+                  const active = themeMode === mode;
+                  return (
+                    <button
+                      key={mode}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      onClick={() => setThemeMode(mode)}
+                      className={`py-1.5 px-1.5 rounded-lg text-[13px] sm:text-xs font-bold transition inline-flex items-center justify-center gap-1 whitespace-nowrap ${
+                        active
+                          ? 'bg-forest-800 text-white shadow-xs'
+                          : 'text-charcoal-600 hover:text-charcoal-900'
+                      }`}
+                    >
+                      <Icon className="w-3.5 h-3.5 shrink-0" />
+                      <span>{label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              {themeMode === 'system' && (
+                <p className="mt-1 text-[11px] text-charcoal-500">
+                  {systemTheme === 'dark'
+                    ? L(
+                        '현재 기기 설정에 따라 다크모드가 적용되어 있습니다.',
+                        '端末設定に合わせてダークモードが適用されています。',
+                        'Following your device setting (currently Dark).'
+                      )
+                    : L(
+                        '현재 기기 설정에 따라 라이트모드가 적용되어 있습니다.',
+                        '端末設定に合わせてライトモードが適用されています。',
+                        'Following your device setting (currently Light).'
+                      )}
+                </p>
+              )}
             </div>
 
             {/* Font Scale */}

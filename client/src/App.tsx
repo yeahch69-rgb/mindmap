@@ -3,6 +3,7 @@ import { Bell, BookMarked, BookOpen, Download, LogOut, Shield, SlidersHorizontal
 import { api, getStoredToken } from './api/client';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { LanguageProvider, useLanguage } from './context/LanguageContext';
+import { ThemeProvider } from './context/ThemeContext';
 import { AuthScreen } from './components/auth/AuthScreen';
 import { AdminModalTab, AdminUsersModal } from './components/common/AdminUsersModal';
 import {
@@ -944,11 +945,13 @@ const AppShell: React.FC = () => {
 
 export function App() {
   return (
-    <LanguageProvider>
-      <AuthProvider>
-        <AppShell />
-      </AuthProvider>
-    </LanguageProvider>
+    <ThemeProvider>
+      <LanguageProvider>
+        <AuthProvider>
+          <AppShell />
+        </AuthProvider>
+      </LanguageProvider>
+    </ThemeProvider>
   );
 }
 

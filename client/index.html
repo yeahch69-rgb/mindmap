@@ -67,6 +67,17 @@
         p = Math.min(150, Math.max(80, Math.round(p / 5) * 5));
         document.documentElement.style.fontSize = '16px';
         document.documentElement.style.setProperty('--font-offset', (p - 100) / 5 + 'px');
+
+        var savedTheme = localStorage.getItem('pj_theme');
+        var themeMode = (savedTheme === 'light' || savedTheme === 'dark' || savedTheme === 'system') ? savedTheme : 'system';
+        var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+        var isDark = themeMode === 'dark' || (themeMode === 'system' && prefersDark);
+        document.documentElement.classList.toggle('dark', isDark);
+        document.documentElement.dataset.theme = isDark ? 'dark' : 'light';
+        document.documentElement.dataset.themeMode = themeMode;
+        document.documentElement.style.colorScheme = isDark ? 'dark' : 'light';
+        var metaTheme = document.querySelector('meta[name="theme-color"]');
+        if (metaTheme) metaTheme.setAttribute('content', isDark ? '#111614' : '#1B4332');
       } catch (_) {}
     </script>
   </head>
