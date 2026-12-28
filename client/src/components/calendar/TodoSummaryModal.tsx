@@ -7,6 +7,7 @@ import {
   Check,
   CheckSquare,
   Clock,
+  ListChecks,
   Repeat,
 } from 'lucide-react';
 import { useLanguage } from '../../context/LanguageContext';
@@ -21,6 +22,7 @@ import {
   formatSnoozeUntilShort,
   formatTodoNagIntervalLabel,
   formatTodoOverdueLabel,
+  getTodoChecklistOccurrenceProgress,
   PendingTodoSummaryItem,
 } from '../../utils/todoEventUtils';
 import { Modal } from '../common/Modal';
@@ -156,6 +158,20 @@ export const TodoSummaryModal: React.FC<TodoSummaryModalProps> = ({
                   ? L('각자', '各自', 'Indiv.')
                   : L('공동', '共同', 'Shared')}
               </span>
+              {(() => {
+                const checklistProg = getTodoChecklistOccurrenceProgress(
+                  ev,
+                  item.occurrenceDate,
+                  currentUserId
+                );
+                if (checklistProg.totalCount === 0) return null;
+                return (
+                  <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-forest-50 border border-forest-200 text-[10px] font-bold text-forest-800 tabular-nums">
+                    <ListChecks className="w-2.5 h-2.5" />
+                    {checklistProg.checkedCount}/{checklistProg.totalCount}
+                  </span>
+                );
+              })()}
               {Boolean(ev.todo_nag_interval_minutes) && (
                 <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-rose-700">
                   <BellRing className="w-2.5 h-2.5" />

@@ -222,6 +222,25 @@ export interface CalendarSubEventItem {
   updated_at: string;
 }
 
+export interface TodoChecklistItem {
+  id: number;
+  event_id: number;
+  title: string;
+  sort_order: number;
+  created_by: number | null;
+  updated_by: number | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TodoChecklistCheckRecord {
+  item_id: number;
+  occurrence_date: string;
+  user_id: number;
+  user_name: string;
+  checked_at: string;
+}
+
 export interface CalendarEventItem {
   id: number;
   space_id: number;
@@ -249,6 +268,8 @@ export interface CalendarEventItem {
   todo_nag_ignore_quiet_hours?: boolean;
   todo_completions?: TodoCompletionRecord[];
   todo_my_snoozes?: TodoSnoozeRecord[];
+  todo_checklist_items?: TodoChecklistItem[];
+  todo_checklist_checks?: TodoChecklistCheckRecord[];
   linked_thought_id: number | null;
   linked_thought: LinkedThoughtSnippet | null;
   created_by: number;

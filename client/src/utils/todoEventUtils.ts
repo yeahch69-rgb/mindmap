@@ -1,4 +1,9 @@
-import { CalendarEventItem, TodoCompletionRecord } from '../types/spaces';
+import {
+  CalendarEventItem,
+  TodoChecklistCheckRecord,
+  TodoChecklistItem,
+  TodoCompletionRecord,
+} from '../types/spaces';
 import { addDaysYmd, diffDaysYmd, expandEventsForRange } from './calendarUtils';
 import { getJstNowParts } from './dateTime';
 
@@ -283,3 +288,151 @@ export function formatSnoozeUntilShort(snoozedUntil: string | null | undefined):
   if (!m) return snoozedUntil;
   return `${Number(m[2])}/${Number(m[3])} ${m[4]}`;
 }
+
+export interface TodoChecklistResolvedEntry {
+  item: TodoChecklistItem;
+  checked: boolean;
+  checkedByUserId: number | null;
+  checkedByName: string;
+  checkedAt: string | null;
+}
+
+export interface TodoChecklistOccurrenceProgress {
+  occurrenceDate: string;
+  totalCount: number;
+  checkedCount: number;
+  isAllChecked: boolean;
+  uncheckedItems: TodoChecklistResolvedEntry[];
+  checkedItems: TodoChecklistResolvedEntry[];
+  orderedItems: TodoChecklistResolvedEntry[];
+}
+
+export function getTodoChecklistOccurrenceProgress(
+  ev: CalendarEventItem,
+  occurrenceStartDate: string,
+  currentUserId?: number | null
+): TodoChecklistOccurrenceProgress {
+  const occDate = String(occurrenceStartDate || ev.start_date || '').slice(0, 10);
+  const rawItems = [...(ev.todo_checklist_items || [])].sort(
+    (a, b) => a.sort_order - b.sort_order || a.id - b.id
+  );
+  const mode = ev.todo_completion_mode === 'INDIVIDUAL' ? 'INDIVIDUAL' : 'SHARED';
+  const occChecks = (ev.todo_checklist_checks || []).filter((c) => c.occurrence_date === occDate);
+
+  const checkByItemId = new Map<number, TodoChecklistCheckRecord>();
+  for (const c of occChecks) {
+    if (mode === 'INDIVIDUAL') {
+      if (currentUserId && c.user_id === currentUserId) {
+        checkByItemId.set(c.item_id, c);
+      }
+    } else {
+      // In SHARED mode, keep the latest check record for display
+      checkByItemId.set(c.item_id, c);
+    }
+  }
+
+  const uncheckedItems: TodoChecklistResolvedEntry[] = [];
+  const checkedItems: TodoChecklistResolvedEntry[] = [];
+
+  for (const item of rawItems) {
+    const rec = checkByItemId.get(item.id);
+    const entry: TodoChecklistResolvedEntry = {
+      item,
+      checked: Boolean(rec),
+      checkedByUserId: rec ? rec.user_id : null,
+      checkedByName: rec ? rec.user_name : '',
+      checkedAt: rec ? rec.checked_at : null,
+    };
+    if (entry.checked) {
+      checkedItems.push(entry);
+    } else {
+      uncheckedItems.push(entry);
+    }
+  }
+
+  const totalCount = rawItems.length;
+  const checkedCount = checkedItems.length;
+  return {
+    occurrenceDate: occDate,
+    totalCount,
+    checkedCount,
+    isAllChecked: totalCount > 0 && checkedCount >= totalCount,
+    uncheckedItems,
+    checkedItems,
+    orderedItems: [...uncheckedItems, ...checkedItems],
+  };
+}
+
+export function applyOptimisticTodoChecklistToggle(
+  ev: CalendarEventItem,
+  itemId: number,
+  occurrenceStartDate: string,
+  checked: boolean,
+  currentUserId?: number | null,
+  currentUserName = ''
+): CalendarEventItem {
+  const occDate = String(occurrenceStartDate || ev.start_date || '').slice(0, 10);
+  const mode = ev.todo_completion_mode === 'INDIVIDUAL' ? 'INDIVIDUAL' : 'SHARED';
+  const uid = currentUserId || 0;
+
+  const prevChecks = ev.todo_checklist_checks || [];
+  let nextChecks: TodoChecklistCheckRecord[];
+  if (checked) {
+    const filtered =
+      mode === 'SHARED'
+        ? prevChecks.filter((c) => !(c.item_id === itemId && c.occurrence_date === occDate))
+        : prevChecks.filter(
+            (c) => !(c.item_id === itemId && c.occurrence_date === occDate && c.user_id === uid)
+          );
+    nextChecks = [
+      ...filtered,
+      {
+        item_id: itemId,
+        occurrence_date: occDate,
+        user_id: uid,
+        user_name: currentUserName,
+        checked_at: '',
+      },
+    ];
+  } else {
+    nextChecks =
+      mode === 'SHARED'
+        ? prevChecks.filter((c) => !(c.item_id === itemId && c.occurrence_date === occDate))
+        : prevChecks.filter(
+            (c) => !(c.item_id === itemId && c.occurrence_date === occDate && c.user_id === uid)
+          );
+  }
+
+  const nextEv: CalendarEventItem = {
+    ...ev,
+    todo_checklist_checks: nextChecks,
+  };
+  const prog = getTodoChecklistOccurrenceProgress(nextEv, occDate, currentUserId);
+  const prevComps = ev.todo_completions || [];
+
+  if (checked && prog.isAllChecked) {
+    const alreadyDone =
+      mode === 'SHARED'
+        ? prevComps.some((c) => c.occurrence_date === occDate)
+        : prevComps.some((c) => c.occurrence_date === occDate && c.user_id === uid);
+    if (!alreadyDone) {
+      nextEv.todo_completions = [
+        ...prevComps,
+        {
+          occurrence_date: occDate,
+          user_id: uid,
+          user_name: currentUserName,
+          completed_at: '',
+        },
+      ];
+    }
+  } else if (!checked && prog.totalCount > 0 && !prog.isAllChecked) {
+    nextEv.todo_completions =
+      mode === 'SHARED'
+        ? prevComps.filter((c) => c.occurrence_date !== occDate)
+        : prevComps.filter((c) => !(c.occurrence_date === occDate && c.user_id === uid));
+  }
+
+  return nextEv;
+}
+

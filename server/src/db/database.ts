@@ -461,6 +461,34 @@ export function initDatabase() {
     CREATE INDEX IF NOT EXISTS idx_calendar_sub_events_date
       ON calendar_sub_events(sub_date);
 
+    -- Calendar Todo Checklist items (separate from schedule sub-events) and per-occurrence/per-user checks
+    CREATE TABLE IF NOT EXISTS calendar_todo_checklist_items (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      event_id INTEGER NOT NULL REFERENCES calendar_events(id) ON DELETE CASCADE,
+      title TEXT NOT NULL,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS idx_cal_todo_checklist_items_event
+      ON calendar_todo_checklist_items(event_id, sort_order ASC, id ASC);
+
+    CREATE TABLE IF NOT EXISTS calendar_todo_checklist_checks (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      item_id INTEGER NOT NULL REFERENCES calendar_todo_checklist_items(id) ON DELETE CASCADE,
+      event_id INTEGER NOT NULL REFERENCES calendar_events(id) ON DELETE CASCADE,
+      occurrence_date TEXT NOT NULL,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      checked_at TEXT NOT NULL,
+      UNIQUE(item_id, occurrence_date, user_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_cal_todo_checklist_checks_event_occ
+      ON calendar_todo_checklist_checks(event_id, occurrence_date);
+    CREATE INDEX IF NOT EXISTS idx_cal_todo_checklist_checks_item
+      ON calendar_todo_checklist_checks(item_id, occurrence_date);
+
     -- Calendar Todo Event per-occurrence completions, per-user snoozes, and nagging alarm logs
     CREATE TABLE IF NOT EXISTS calendar_todo_completions (
       id INTEGER PRIMARY KEY AUTOINCREMENT,

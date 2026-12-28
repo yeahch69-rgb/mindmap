@@ -44,11 +44,13 @@ import {
   TodoSnoozePreset,
 } from '../../types/spaces';
 import {
+  applyOptimisticTodoChecklistToggle,
   buildPendingTodoSummary,
   formatSnoozeUntilShort,
   formatTodoNagIntervalLabel,
   formatTodoOverdueLabel,
   getNowJstContext,
+  getTodoChecklistOccurrenceProgress,
   getTodoOccurrenceState,
 } from '../../utils/todoEventUtils';
 import {
@@ -530,19 +532,41 @@ const CalendarMonthPane = React.memo<CalendarMonthPaneProps>(
                                 {ev.recurrence_type !== 'NONE' && (
                                   <Repeat className="w-2.5 h-2.5 shrink-0 opacity-80 hidden sm:inline" />
                                 )}
-                                {(ev.sub_event_count || 0) > 0 && (
-                                  <span
-                                    className="shrink-0 inline-flex items-center gap-0.5 text-[9px] px-1 rounded bg-black/15 opacity-95"
-                                    title={`${ev.sub_event_done_count || 0}/${ev.sub_event_count}`}
-                                  >
-                                    <ListChecks className="w-2.5 h-2.5" />
-                                    <span>
-                                      {(ev.sub_event_done_count || 0) > 0
-                                        ? `${ev.sub_event_done_count}/${ev.sub_event_count}`
-                                        : ev.sub_event_count}
+                                {(() => {
+                                  if (ev.is_todo) {
+                                    const clProg = getTodoChecklistOccurrenceProgress(
+                                      ev,
+                                      bar.instance.startDate,
+                                      currentUserId
+                                    );
+                                    if (clProg.totalCount === 0) return null;
+                                    return (
+                                      <span
+                                        className="shrink-0 inline-flex items-center gap-0.5 text-[9px] px-1 rounded bg-black/15 opacity-95 tabular-nums"
+                                        title={`${clProg.checkedCount}/${clProg.totalCount}`}
+                                      >
+                                        <ListChecks className="w-2.5 h-2.5" />
+                                        <span>
+                                          {clProg.checkedCount}/{clProg.totalCount}
+                                        </span>
+                                      </span>
+                                    );
+                                  }
+                                  if ((ev.sub_event_count || 0) <= 0) return null;
+                                  return (
+                                    <span
+                                      className="shrink-0 inline-flex items-center gap-0.5 text-[9px] px-1 rounded bg-black/15 opacity-95"
+                                      title={`${ev.sub_event_done_count || 0}/${ev.sub_event_count}`}
+                                    >
+                                      <ListChecks className="w-2.5 h-2.5" />
+                                      <span>
+                                        {(ev.sub_event_done_count || 0) > 0
+                                          ? `${ev.sub_event_done_count}/${ev.sub_event_count}`
+                                          : ev.sub_event_count}
+                                      </span>
                                     </span>
-                                  </span>
-                                )}
+                                  );
+                                })()}
                                 {ev.comment_count > 0 && (
                                   <span className="ml-auto shrink-0 hidden sm:inline-flex items-center gap-0.5 text-[9px] opacity-90">
                                     <MessageSquare className="w-2.5 h-2.5" />
@@ -1961,6 +1985,56 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
     [loadEvents]
   );
 
+  const handleToggleTodoChecklistItem = useCallback(
+    async (ev: CalendarEventItem, itemId: number, occurrenceDate: string, checked: boolean) => {
+      setEvents((prev) =>
+        prev.map((item) =>
+          item.id === ev.id
+            ? applyOptimisticTodoChecklistToggle(
+                item,
+                itemId,
+                occurrenceDate,
+                checked,
+                user?.id,
+                user?.name || ''
+              )
+            : item
+        )
+      );
+      try {
+        const res = await api.post<{ event?: CalendarEventItem; parentTransition?: string }>(
+          `/spaces/${ev.space_id}/events/${ev.id}/todo-checklist/${itemId}/toggle`,
+          { occurrenceDate, checked }
+        );
+        if (res.event) {
+          const updated = res.event;
+          setEvents((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+        }
+        if (res.parentTransition === 'AUTO_COMPLETED') {
+          showToast(
+            L(
+              '체크리스트를 모두 완료해 할 일이 완료되었습니다!',
+              'チェックリストをすべて完了し、ToDoが完了になりました！',
+              'All checklist items checked — todo completed!'
+            )
+          );
+        } else if (res.parentTransition === 'AUTO_REOPENED') {
+          showToast(
+            L(
+              '체크를 해제해 할 일이 미완료로 전환되었습니다.',
+              'チェックを外したためToDoが未完了に戻りました。',
+              'Item unchecked — todo reopened.'
+            )
+          );
+        }
+      } catch (err: any) {
+        void loadEvents();
+        showToast(err?.message || L('처리에 실패했습니다.', '処理に失敗しました。', 'Failed.'));
+      }
+    },
+    [loadEvents, showToast, L, user?.id, user?.name]
+  );
+
   const handleSelectAnniversarySummary = useCallback(
     (summary: AnniversaryDDaySummary) => {
       const targetDate = summary.primaryOccurrence.solarDate;
@@ -2865,12 +2939,35 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
                               {ev.comment_count}
                             </span>
                           )}
-                          {(ev.sub_event_count || 0) > 0 && (
-                            <span className="inline-flex items-center gap-1 text-[10px] font-bold text-forest-800 bg-forest-50 px-1.5 py-0.5 rounded-full">
-                              <ListChecks className="w-2.5 h-2.5" />
-                              {ev.sub_event_done_count || 0}/{ev.sub_event_count}
-                            </span>
-                          )}
+                          {(() => {
+                            if (ev.is_todo) {
+                              const clProg = getTodoChecklistOccurrenceProgress(
+                                ev,
+                                inst.startDate,
+                                user?.id
+                              );
+                              if (clProg.totalCount === 0) return null;
+                              return (
+                                <span
+                                  className={`inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded-full tabular-nums ${
+                                    clProg.isAllChecked
+                                      ? 'text-emerald-800 bg-emerald-50'
+                                      : 'text-forest-800 bg-forest-50'
+                                  }`}
+                                >
+                                  <ListChecks className="w-2.5 h-2.5" />
+                                  {clProg.checkedCount}/{clProg.totalCount}
+                                </span>
+                              );
+                            }
+                            if ((ev.sub_event_count || 0) <= 0) return null;
+                            return (
+                              <span className="inline-flex items-center gap-1 text-[10px] font-bold text-forest-800 bg-forest-50 px-1.5 py-0.5 rounded-full">
+                                <ListChecks className="w-2.5 h-2.5" />
+                                {ev.sub_event_done_count || 0}/{ev.sub_event_count}
+                              </span>
+                            );
+                          })()}
                           {isProposed && (
                             <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-800 bg-emerald-50 px-1.5 py-0.5 rounded-full">
                               <ThumbsUp className="w-2.5 h-2.5" />
@@ -2920,8 +3017,86 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
                           </div>
                         )}
 
-                        {/* Same-day Sub-events Timeline Preview inside Parent Card */}
-                        {daySubEvents.length > 0 && (
+                        {/* Inline Todo Checklist Preview (for Todo events) */}
+                        {ev.is_todo &&
+                          (() => {
+                            const clProg = getTodoChecklistOccurrenceProgress(
+                              ev,
+                              inst.startDate,
+                              user?.id
+                            );
+                            if (clProg.totalCount === 0) return null;
+                            const isSharedMode = ev.todo_completion_mode !== 'INDIVIDUAL';
+                            return (
+                              <div
+                                onClick={(e) => e.stopPropagation()}
+                                className="mt-2 pt-2 border-t border-ivory-200 space-y-1.5"
+                              >
+                                {clProg.orderedItems.map((entry) => {
+                                  const { item, checked, checkedByName } = entry;
+                                  return (
+                                    <div
+                                      key={item.id}
+                                      className={`flex items-start gap-2 px-2 py-1.5 rounded-lg border text-[11px] transition ${
+                                        checked
+                                          ? 'bg-ivory-50/80 border-ivory-200 text-charcoal-400'
+                                          : 'bg-ivory-50/40 border-ivory-200/80 text-charcoal-800'
+                                      }`}
+                                    >
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          void handleToggleTodoChecklistItem(
+                                            ev,
+                                            item.id,
+                                            inst.startDate,
+                                            !checked
+                                          );
+                                        }}
+                                        aria-label={
+                                          checked
+                                            ? L('체크 해제', 'チェック解除', 'Uncheck')
+                                            : L('체크 완료', 'チェック完了', 'Check')
+                                        }
+                                        className={`mt-0.5 w-4 h-4 rounded border flex items-center justify-center shrink-0 transition ${
+                                          checked
+                                            ? 'bg-emerald-600 border-emerald-700 text-white'
+                                            : 'bg-white border-charcoal-300 hover:border-forest-600 text-transparent'
+                                        }`}
+                                      >
+                                        <Check className="w-2.5 h-2.5 stroke-[3]" />
+                                      </button>
+                                      <div
+                                        onClick={() => {
+                                          setDetailEventSpaceId(ev.space_id);
+                                          setDetailOccurrenceDate(inst.startDate);
+                                          setDetailEventId(ev.id);
+                                        }}
+                                        className="min-w-0 flex-1 flex flex-wrap items-center gap-1.5 cursor-pointer"
+                                      >
+                                        <span
+                                          className={`font-semibold leading-snug break-words ${
+                                            checked ? 'line-through text-charcoal-400' : 'text-charcoal-900'
+                                          }`}
+                                        >
+                                          {item.title}
+                                        </span>
+                                        {checked && isSharedMode && checkedByName && (
+                                          <span className="px-1.5 py-0 rounded-full bg-emerald-50 border border-emerald-200 text-[10px] font-bold text-emerald-800 shrink-0">
+                                            {checkedByName}
+                                          </span>
+                                        )}
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            );
+                          })()}
+
+                        {/* Same-day Sub-events Timeline Preview inside Parent Card (Regular events only) */}
+                        {!ev.is_todo && daySubEvents.length > 0 && (
                           <div
                             onClick={(e) => e.stopPropagation()}
                             className="mt-2 pt-2 border-t border-ivory-200 space-y-1.5"
@@ -3206,6 +3381,9 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
         onToggleSubEventDone={(ev, sub) => void handleToggleSubEventDone(ev, sub)}
         onToggleTodoComplete={(ev, occDate, completed) =>
           void handleToggleTodoComplete(ev, occDate, completed)
+        }
+        onToggleTodoChecklistItem={(ev, itemId, occDate, checked) =>
+          void handleToggleTodoChecklistItem(ev, itemId, occDate, checked)
         }
         onSnoozeTodo={(ev, occDate, preset) => void handleSnoozeTodo(ev, occDate, preset)}
         onOpenAnniversaryDetail={(occ) =>

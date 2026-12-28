@@ -481,6 +481,317 @@ function getHydratedSubEventsForEvents(eventIds: number[]): Map<number, ReturnTy
   return result;
 }
 
+interface HydratedTodoChecklistItem {
+  id: number;
+  event_id: number;
+  title: string;
+  sort_order: number;
+  created_by: number | null;
+  updated_by: number | null;
+  created_at: string;
+  updated_at: string;
+}
+
+interface HydratedTodoChecklistCheck {
+  item_id: number;
+  occurrence_date: string;
+  user_id: number;
+  user_name: string;
+  checked_at: string;
+}
+
+function getHydratedTodoChecklistForEvents(eventIds: number[]): {
+  itemsByEvent: Map<number, HydratedTodoChecklistItem[]>;
+  checksByEvent: Map<number, HydratedTodoChecklistCheck[]>;
+} {
+  const itemsByEvent = new Map<number, HydratedTodoChecklistItem[]>();
+  const checksByEvent = new Map<number, HydratedTodoChecklistCheck[]>();
+  if (eventIds.length === 0) return { itemsByEvent, checksByEvent };
+
+  const placeholders = eventIds.map(() => '?').join(',');
+  const itemRows = db
+    .prepare(`
+      SELECT id, event_id, title, sort_order, created_by, updated_by, created_at, updated_at
+      FROM calendar_todo_checklist_items
+      WHERE event_id IN (${placeholders})
+      ORDER BY sort_order ASC, id ASC
+    `)
+    .all(...eventIds) as any[];
+
+  for (const r of itemRows) {
+    const eid = Number(r.event_id);
+    const list = itemsByEvent.get(eid) || [];
+    list.push({
+      id: Number(r.id),
+      event_id: eid,
+      title: String(r.title || ''),
+      sort_order: Number(r.sort_order || 0),
+      created_by: r.created_by ? Number(r.created_by) : null,
+      updated_by: r.updated_by ? Number(r.updated_by) : null,
+      created_at: String(r.created_at || ''),
+      updated_at: String(r.updated_at || ''),
+    });
+    itemsByEvent.set(eid, list);
+  }
+
+  const checkRows = db
+    .prepare(`
+      SELECT c.item_id, c.event_id, c.occurrence_date, c.user_id, c.checked_at, u.name as user_name
+      FROM calendar_todo_checklist_checks c
+      LEFT JOIN users u ON u.id = c.user_id
+      WHERE c.event_id IN (${placeholders})
+      ORDER BY c.occurrence_date DESC, c.checked_at ASC, c.id ASC
+    `)
+    .all(...eventIds) as any[];
+
+  for (const r of checkRows) {
+    const eid = Number(r.event_id);
+    const list = checksByEvent.get(eid) || [];
+    list.push({
+      item_id: Number(r.item_id),
+      occurrence_date: String(r.occurrence_date || '').slice(0, 10),
+      user_id: Number(r.user_id),
+      user_name: String(r.user_name || ''),
+      checked_at: String(r.checked_at || ''),
+    });
+    checksByEvent.set(eid, list);
+  }
+
+  return { itemsByEvent, checksByEvent };
+}
+
+function sanitizeIncomingChecklistItems(raw: unknown): Array<{ id?: number; title: string }> | null {
+  if (!Array.isArray(raw)) return null;
+  const cleaned: Array<{ id?: number; title: string }> = [];
+  for (const entry of raw) {
+    if (typeof entry === 'string') {
+      const title = entry.trim().slice(0, 200);
+      if (title) cleaned.push({ title });
+    } else if (entry && typeof entry === 'object') {
+      const title = String((entry as any).title || '').trim().slice(0, 200);
+      if (!title) continue;
+      const rawId = Number((entry as any).id);
+      cleaned.push(Number.isInteger(rawId) && rawId > 0 ? { id: rawId, title } : { title });
+    }
+    if (cleaned.length >= 200) break;
+  }
+  return cleaned;
+}
+
+function syncTodoChecklistItemsForEvent(
+  eventId: number,
+  incoming: Array<{ id?: number; title: string }>,
+  userId: number
+): { addedCount: number; removedCount: number } {
+  const existingRows = db
+    .prepare('SELECT id FROM calendar_todo_checklist_items WHERE event_id = ?')
+    .all(eventId) as Array<{ id: number }>;
+  const existingIdSet = new Set(existingRows.map((r) => Number(r.id)));
+  const keptIds = new Set<number>();
+
+  let addedCount = 0;
+  let removedCount = 0;
+
+  const updateStmt = db.prepare(`
+    UPDATE calendar_todo_checklist_items
+    SET title = ?, sort_order = ?, updated_by = ?, updated_at = CURRENT_TIMESTAMP
+    WHERE id = ? AND event_id = ?
+  `);
+  const insertStmt = db.prepare(`
+    INSERT INTO calendar_todo_checklist_items (event_id, title, sort_order, created_by, updated_by)
+    VALUES (?, ?, ?, ?, ?)
+  `);
+  const deleteStmt = db.prepare(
+    'DELETE FROM calendar_todo_checklist_items WHERE id = ? AND event_id = ?'
+  );
+
+  db.transaction(() => {
+    incoming.forEach((item, idx) => {
+      if (item.id && existingIdSet.has(item.id) && !keptIds.has(item.id)) {
+        keptIds.add(item.id);
+        updateStmt.run(item.title, idx, userId, item.id, eventId);
+      } else {
+        insertStmt.run(eventId, item.title, idx, userId, userId);
+        addedCount += 1;
+      }
+    });
+
+    for (const oldId of existingIdSet) {
+      if (!keptIds.has(oldId)) {
+        deleteStmt.run(oldId, eventId);
+        removedCount += 1;
+      }
+    }
+  })();
+
+  return { addedCount, removedCount };
+}
+
+type ChecklistParentTransition = 'AUTO_COMPLETED' | 'AUTO_REOPENED' | 'UNCHANGED';
+
+function reconcileTodoCompletionFromChecklist(
+  spaceId: number,
+  ev: any,
+  occurrenceDate: string,
+  userId: number,
+  actorName: string,
+  trigger: 'CHECK' | 'UNCHECK' | 'ITEM_ADDED' | 'ITEM_DELETED'
+): ChecklistParentTransition {
+  const eventId = Number(ev.id);
+  const mode = normalizeTodoCompletionMode(ev.todo_completion_mode);
+  const totalRow = db
+    .prepare('SELECT COUNT(*) as cnt FROM calendar_todo_checklist_items WHERE event_id = ?')
+    .get(eventId) as { cnt: number };
+  const totalCount = Number(totalRow?.cnt || 0);
+
+  if (totalCount === 0) {
+    broadcastSpaceUpdate(spaceId, 'TODO_CHECKLIST_UPDATED', {
+      eventId,
+      occurrenceDate,
+      actorId: userId,
+    });
+    return 'UNCHANGED';
+  }
+
+  const checkedRow =
+    mode === 'SHARED'
+      ? (db
+          .prepare(`
+            SELECT COUNT(DISTINCT c.item_id) as cnt
+            FROM calendar_todo_checklist_checks c
+            INNER JOIN calendar_todo_checklist_items i ON i.id = c.item_id
+            WHERE c.event_id = ? AND c.occurrence_date = ?
+          `)
+          .get(eventId, occurrenceDate) as { cnt: number })
+      : (db
+          .prepare(`
+            SELECT COUNT(DISTINCT c.item_id) as cnt
+            FROM calendar_todo_checklist_checks c
+            INNER JOIN calendar_todo_checklist_items i ON i.id = c.item_id
+            WHERE c.event_id = ? AND c.occurrence_date = ? AND c.user_id = ?
+          `)
+          .get(eventId, occurrenceDate, userId) as { cnt: number });
+  const checkedCount = Number(checkedRow?.cnt || 0);
+
+  const parentCompRow =
+    mode === 'SHARED'
+      ? db
+          .prepare('SELECT 1 as ok FROM calendar_todo_completions WHERE event_id = ? AND occurrence_date = ? LIMIT 1')
+          .get(eventId, occurrenceDate)
+      : db
+          .prepare(
+            'SELECT 1 as ok FROM calendar_todo_completions WHERE event_id = ? AND occurrence_date = ? AND user_id = ? LIMIT 1'
+          )
+          .get(eventId, occurrenceDate, userId);
+  const parentIsDone = Boolean(parentCompRow);
+  const nowJst = getJstDateTimeStr();
+
+  if ((trigger === 'CHECK' || trigger === 'ITEM_DELETED') && checkedCount >= totalCount && !parentIsDone) {
+    db.prepare(`
+      INSERT INTO calendar_todo_completions (event_id, occurrence_date, user_id, completed_at)
+      VALUES (?, ?, ?, ?)
+      ON CONFLICT(event_id, occurrence_date, user_id) DO UPDATE SET completed_at = excluded.completed_at
+    `).run(eventId, occurrenceDate, userId, nowJst);
+
+    if (mode === 'SHARED') {
+      db.prepare('DELETE FROM calendar_todo_snoozes WHERE event_id = ? AND occurrence_date = ?').run(
+        eventId,
+        occurrenceDate
+      );
+    } else {
+      db.prepare(
+        'DELETE FROM calendar_todo_snoozes WHERE event_id = ? AND occurrence_date = ? AND user_id = ?'
+      ).run(eventId, occurrenceDate, userId);
+    }
+
+    db.prepare(`
+      INSERT INTO calendar_event_comments (event_id, author_id, is_system, content)
+      VALUES (?, ?, 1, ?)
+    `).run(
+      eventId,
+      userId,
+      `${actorName}님이 체크리스트를 모두 완료하여 할 일(${occurrenceDate})이 완료되었습니다.`
+    );
+
+    const summaryKo = `${actorName}님이 '${ev.title}' (${occurrenceDate}) 체크리스트를 모두 완료했습니다.`;
+    const summaryJa = `${actorName}さんが「${ev.title}」(${occurrenceDate})のチェックリストをすべて完了しました。`;
+    const summaryEn = `${actorName} completed all checklist items for '${ev.title}' (${occurrenceDate}).`;
+
+    recordActivity(spaceId, userId, 'TODO_COMPLETED', 'EVENT', eventId, summaryKo, {
+      startDate: occurrenceDate,
+      title: ev.title,
+    });
+
+    if (mode === 'SHARED') {
+      const space = getSpaceById(spaceId);
+      const spaceName = space?.name || '공유 캘린더';
+      notifySpacePeers(spaceId, userId, {
+        titleKo: `✅ ${spaceName} · ${ev.title}`,
+        bodyKo: summaryKo,
+        titleJa: `✅ ${spaceName}・${ev.title}`,
+        bodyJa: summaryJa,
+        titleEn: `✅ ${spaceName} · ${ev.title}`,
+        bodyEn: summaryEn,
+        url: `/?tab=calendar&space=${spaceId}&event=${eventId}&date=${occurrenceDate}`,
+        tag: `space-todo-done-${eventId}-${occurrenceDate}`,
+      });
+    }
+
+    broadcastSpaceUpdate(spaceId, 'todo_completed', {
+      eventId,
+      occurrenceDate,
+      userId,
+    });
+    return 'AUTO_COMPLETED';
+  }
+
+  if ((trigger === 'UNCHECK' || trigger === 'ITEM_ADDED') && checkedCount < totalCount && parentIsDone) {
+    if (mode === 'SHARED') {
+      db.prepare('DELETE FROM calendar_todo_completions WHERE event_id = ? AND occurrence_date = ?').run(
+        eventId,
+        occurrenceDate
+      );
+    } else {
+      db.prepare(
+        'DELETE FROM calendar_todo_completions WHERE event_id = ? AND occurrence_date = ? AND user_id = ?'
+      ).run(eventId, occurrenceDate, userId);
+    }
+
+    const commentText =
+      trigger === 'ITEM_ADDED'
+        ? `${actorName}님이 체크리스트에 새 항목을 추가하여 할 일(${occurrenceDate})이 미완료로 전환되었습니다.`
+        : `${actorName}님이 체크리스트 항목을 해제하여 할 일(${occurrenceDate})이 미완료로 전환되었습니다.`;
+    const summaryKo =
+      trigger === 'ITEM_ADDED'
+        ? `${actorName}님이 '${ev.title}' (${occurrenceDate})에 체크리스트 항목을 추가해 할 일이 다시 열렸습니다.`
+        : `${actorName}님이 '${ev.title}' (${occurrenceDate}) 체크리스트 항목을 해제해 할 일이 미완료로 전환되었습니다.`;
+
+    db.prepare(`
+      INSERT INTO calendar_event_comments (event_id, author_id, is_system, content)
+      VALUES (?, ?, 1, ?)
+    `).run(eventId, userId, commentText);
+
+    recordActivity(spaceId, userId, 'TODO_UNCOMPLETED', 'EVENT', eventId, summaryKo, {
+      startDate: occurrenceDate,
+      title: ev.title,
+    });
+
+    broadcastSpaceUpdate(spaceId, 'todo_uncompleted', {
+      eventId,
+      occurrenceDate,
+      userId,
+    });
+    return 'AUTO_REOPENED';
+  }
+
+  broadcastSpaceUpdate(spaceId, 'TODO_CHECKLIST_UPDATED', {
+    eventId,
+    occurrenceDate,
+    actorId: userId,
+  });
+  return 'UNCHANGED';
+}
+
 function hydrateEventRows(rows: any[], currentUserId?: number) {
   if (rows.length === 0) return [];
   const ids = rows.map((r) => Number(r.id));
@@ -533,6 +844,8 @@ function hydrateEventRows(rows: any[], currentUserId?: number) {
 
   const attachmentsByEvent = getAttachmentsForEntities('EVENT', ids);
   const subEventsByEvent = getHydratedSubEventsForEvents(ids);
+  const { itemsByEvent: checklistItemsByEvent, checksByEvent: checklistChecksByEvent } =
+    getHydratedTodoChecklistForEvents(ids);
 
   const todoCompletionRows = db
     .prepare(`
@@ -593,6 +906,8 @@ function hydrateEventRows(rows: any[], currentUserId?: number) {
     const subEvents = subEventsByEvent.get(eid) || [];
     const subDoneCount = subEvents.filter((s) => s.is_done).length;
     const isTodo = Boolean(r.is_todo);
+    const checklistItems = checklistItemsByEvent.get(eid) || [];
+    const checklistChecks = isTodo ? checklistChecksByEvent.get(eid) || [] : [];
     return {
       id: eid,
       space_id: Number(r.space_id),
@@ -620,6 +935,8 @@ function hydrateEventRows(rows: any[], currentUserId?: number) {
       todo_nag_ignore_quiet_hours: Boolean(r.todo_nag_ignore_quiet_hours),
       todo_completions: isTodo ? todoCompletionsByEvent.get(eid) || [] : [],
       todo_my_snoozes: isTodo ? todoSnoozesByEvent.get(eid) || [] : [],
+      todo_checklist_items: checklistItems,
+      todo_checklist_checks: checklistChecks,
       linked_thought_id: r.linked_thought_id ? Number(r.linked_thought_id) : null,
       linked_thought: linkedThought,
       created_by: Number(r.created_by),
@@ -2071,6 +2388,10 @@ router.post('/:spaceId/events', (req: Request, res: Response) => {
   if (attachmentIds.length > 0) {
     linkAttachmentsToEntity('EVENT', eventId, attachmentIds, userId);
   }
+  const incomingChecklist = sanitizeIncomingChecklistItems(req.body?.todo_checklist_items);
+  if (isTodo && incomingChecklist && incomingChecklist.length > 0) {
+    syncTodoChecklistItemsForEvent(eventId, incomingChecklist, userId);
+  }
 
   db.prepare(`
     INSERT INTO calendar_event_comments (event_id, author_id, is_system, content)
@@ -2321,6 +2642,45 @@ router.patch('/:spaceId/events/:eventId', async (req: Request, res: Response) =>
     userId,
     eventId
   );
+
+  const incomingChecklist =
+    isTodo && req.body?.todo_checklist_items !== undefined
+      ? sanitizeIncomingChecklistItems(req.body.todo_checklist_items)
+      : null;
+  if (incomingChecklist !== null) {
+    const { addedCount, removedCount } = syncTodoChecklistItemsForEvent(eventId, incomingChecklist, userId);
+    const targetOcc = isValidYmd(req.body?.occurrence_date)
+      ? String(req.body.occurrence_date).trim()
+      : recurrenceType === 'NONE'
+        ? startDate
+        : null;
+    if (targetOcc) {
+      const updatedRowForCheck = {
+        id: eventId,
+        title,
+        todo_completion_mode: todoCompletionMode,
+      };
+      if (addedCount > 0) {
+        reconcileTodoCompletionFromChecklist(
+          spaceId,
+          updatedRowForCheck,
+          targetOcc,
+          userId,
+          req.user!.name,
+          'ITEM_ADDED'
+        );
+      } else if (removedCount > 0) {
+        reconcileTodoCompletionFromChecklist(
+          spaceId,
+          updatedRowForCheck,
+          targetOcc,
+          userId,
+          req.user!.name,
+          'ITEM_DELETED'
+        );
+      }
+    }
+  }
 
   const changesKo: string[] = [];
   const changesJa: string[] = [];
@@ -2714,6 +3074,9 @@ router.post('/:spaceId/events/:eventId/copy', (req: Request, res: Response) => {
   const srcSubEvents = db
     .prepare('SELECT * FROM calendar_sub_events WHERE event_id = ? ORDER BY sub_date ASC, sort_order ASC, id ASC')
     .all(eventId) as any[];
+  const srcChecklistItems = db
+    .prepare('SELECT * FROM calendar_todo_checklist_items WHERE event_id = ? ORDER BY sort_order ASC, id ASC')
+    .all(eventId) as any[];
 
   const insertEventStmt = db.prepare(`
     INSERT INTO calendar_events (
@@ -2730,6 +3093,11 @@ router.post('/:spaceId/events/:eventId/copy', (req: Request, res: Response) => {
       event_id, sub_date, start_time, end_time, title, location, memo, url,
       is_done, done_by, done_at, sort_order, reminders_json, created_by, updated_by
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL, ?, ?, ?, ?)
+  `);
+  const insertChecklistStmt = db.prepare(`
+    INSERT INTO calendar_todo_checklist_items (
+      event_id, title, sort_order, created_by, updated_by
+    ) VALUES (?, ?, ?, ?, ?)
   `);
   const insertCommentStmt = db.prepare(`
     INSERT INTO calendar_event_comments (event_id, author_id, is_system, content)
@@ -2796,6 +3164,12 @@ router.post('/:spaceId/events/:eventId/copy', (req: Request, res: Response) => {
           const newSubId = Number(subRes.lastInsertRowid);
           copyAttachmentRefs('EVENT_SUB_EVENT', Number(sub.id), 'EVENT_SUB_EVENT', newSubId, userId);
         }
+      }
+
+      if (srcChecklistItems.length > 0) {
+        srcChecklistItems.forEach((item, idx) => {
+          insertChecklistStmt.run(newEventId, item.title, idx, userId, userId);
+        });
       }
 
       insertCommentStmt.run(newEventId, userId, `${actorName}님이 기존 일정을 복사해 ${targetDate}에 추가했습니다.`);
@@ -3425,6 +3799,272 @@ router.post('/:spaceId/events/:eventId/sub-events/reorder', (req: Request, res: 
   broadcastSpaceUpdate(spaceId, 'SUB_EVENT_REORDERED', { eventId, actorId: userId });
   const subEvents = getHydratedSubEventsForEvents([eventId]).get(eventId) || [];
   res.json({ ok: true, sub_events: subEvents });
+});
+
+// ==========================================
+// 4b. TODO CHECKLIST (할 일 일정 전용 체크리스트)
+// ==========================================
+function loadHydratedSingleEvent(eventId: number, userId: number) {
+  const row = db
+    .prepare(`SELECT e.*, u.name as creator_name FROM calendar_events e LEFT JOIN users u ON u.id = e.created_by WHERE e.id = ?`)
+    .get(eventId);
+  return row ? hydrateEventRows([row], userId)[0] : null;
+}
+
+router.post('/:spaceId/events/:eventId/todo-checklist', (req: Request, res: Response) => {
+  const userId = req.user!.id;
+  const actorName = req.user!.name;
+  const spaceId = Number(req.params.spaceId);
+  const eventId = Number(req.params.eventId);
+  if (!getMembership(spaceId, userId)) {
+    res.status(403).json({ error: '접근 권한이 없습니다.' });
+    return;
+  }
+
+  const parent = db
+    .prepare("SELECT * FROM calendar_events WHERE id = ? AND space_id = ? AND event_status != 'CANCELLED'")
+    .get(eventId, spaceId) as any;
+  if (!parent || !parent.is_todo) {
+    res.status(404).json({ error: '할 일 일정을 찾을 수 없습니다.' });
+    return;
+  }
+
+  const title = String(req.body?.title || '').trim().slice(0, 200);
+  if (!title) {
+    res.status(400).json({ error: '체크리스트 항목 내용을 입력해 주세요.' });
+    return;
+  }
+
+  const occurrenceDate = isValidYmd(req.body?.occurrenceDate)
+    ? String(req.body.occurrenceDate).trim()
+    : String(parent.start_date || '').slice(0, 10);
+
+  const maxOrderRow = db
+    .prepare('SELECT COALESCE(MAX(sort_order), -1) as m FROM calendar_todo_checklist_items WHERE event_id = ?')
+    .get(eventId) as { m: number };
+  const nextSortOrder = Number(maxOrderRow?.m ?? -1) + 1;
+
+  const insertRes = db
+    .prepare(`
+      INSERT INTO calendar_todo_checklist_items (event_id, title, sort_order, created_by, updated_by)
+      VALUES (?, ?, ?, ?, ?)
+    `)
+    .run(eventId, title, nextSortOrder, userId, userId);
+  const itemId = Number(insertRes.lastInsertRowid);
+
+  const parentTransition = reconcileTodoCompletionFromChecklist(
+    spaceId,
+    parent,
+    occurrenceDate,
+    userId,
+    actorName,
+    'ITEM_ADDED'
+  );
+
+  const event = loadHydratedSingleEvent(eventId, userId);
+  const item = event?.todo_checklist_items?.find((i) => i.id === itemId) || null;
+  res.status(201).json({ item, event, parentTransition });
+});
+
+router.patch('/:spaceId/events/:eventId/todo-checklist/:itemId', (req: Request, res: Response) => {
+  const userId = req.user!.id;
+  const spaceId = Number(req.params.spaceId);
+  const eventId = Number(req.params.eventId);
+  const itemId = Number(req.params.itemId);
+  if (!getMembership(spaceId, userId)) {
+    res.status(403).json({ error: '접근 권한이 없습니다.' });
+    return;
+  }
+
+  const parent = db
+    .prepare("SELECT * FROM calendar_events WHERE id = ? AND space_id = ? AND event_status != 'CANCELLED'")
+    .get(eventId, spaceId) as any;
+  if (!parent || !parent.is_todo) {
+    res.status(404).json({ error: '할 일 일정을 찾을 수 없습니다.' });
+    return;
+  }
+
+  const existing = db
+    .prepare('SELECT id FROM calendar_todo_checklist_items WHERE id = ? AND event_id = ?')
+    .get(itemId, eventId) as any;
+  if (!existing) {
+    res.status(404).json({ error: '체크리스트 항목을 찾을 수 없습니다.' });
+    return;
+  }
+
+  const title = String(req.body?.title || '').trim().slice(0, 200);
+  if (!title) {
+    res.status(400).json({ error: '체크리스트 항목 내용은 비워둘 수 없습니다.' });
+    return;
+  }
+
+  db.prepare(`
+    UPDATE calendar_todo_checklist_items
+    SET title = ?, updated_by = ?, updated_at = CURRENT_TIMESTAMP
+    WHERE id = ? AND event_id = ?
+  `).run(title, userId, itemId, eventId);
+
+  broadcastSpaceUpdate(spaceId, 'TODO_CHECKLIST_UPDATED', { eventId, itemId, actorId: userId });
+  const event = loadHydratedSingleEvent(eventId, userId);
+  const item = event?.todo_checklist_items?.find((i) => i.id === itemId) || null;
+  res.json({ item, event });
+});
+
+router.delete('/:spaceId/events/:eventId/todo-checklist/:itemId', (req: Request, res: Response) => {
+  const userId = req.user!.id;
+  const actorName = req.user!.name;
+  const spaceId = Number(req.params.spaceId);
+  const eventId = Number(req.params.eventId);
+  const itemId = Number(req.params.itemId);
+  if (!getMembership(spaceId, userId)) {
+    res.status(403).json({ error: '접근 권한이 없습니다.' });
+    return;
+  }
+
+  const parent = db
+    .prepare("SELECT * FROM calendar_events WHERE id = ? AND space_id = ? AND event_status != 'CANCELLED'")
+    .get(eventId, spaceId) as any;
+  if (!parent || !parent.is_todo) {
+    res.status(404).json({ error: '할 일 일정을 찾을 수 없습니다.' });
+    return;
+  }
+
+  const existing = db
+    .prepare('SELECT id FROM calendar_todo_checklist_items WHERE id = ? AND event_id = ?')
+    .get(itemId, eventId) as any;
+  if (!existing) {
+    res.status(404).json({ error: '체크리스트 항목을 찾을 수 없습니다.' });
+    return;
+  }
+
+  const rawOcc = req.query?.occurrenceDate || req.body?.occurrenceDate;
+  const occurrenceDate = isValidYmd(rawOcc)
+    ? String(rawOcc).trim()
+    : String(parent.start_date || '').slice(0, 10);
+
+  db.prepare('DELETE FROM calendar_todo_checklist_items WHERE id = ? AND event_id = ?').run(itemId, eventId);
+
+  const parentTransition = reconcileTodoCompletionFromChecklist(
+    spaceId,
+    parent,
+    occurrenceDate,
+    userId,
+    actorName,
+    'ITEM_DELETED'
+  );
+
+  const event = loadHydratedSingleEvent(eventId, userId);
+  res.json({ ok: true, event, parentTransition });
+});
+
+router.post('/:spaceId/events/:eventId/todo-checklist/reorder', (req: Request, res: Response) => {
+  const userId = req.user!.id;
+  const spaceId = Number(req.params.spaceId);
+  const eventId = Number(req.params.eventId);
+  if (!getMembership(spaceId, userId)) {
+    res.status(403).json({ error: '접근 권한이 없습니다.' });
+    return;
+  }
+
+  const parent = db
+    .prepare("SELECT id, is_todo FROM calendar_events WHERE id = ? AND space_id = ? AND event_status != 'CANCELLED'")
+    .get(eventId, spaceId) as any;
+  if (!parent || !parent.is_todo) {
+    res.status(404).json({ error: '할 일 일정을 찾을 수 없습니다.' });
+    return;
+  }
+
+  const rawIds = Array.isArray(req.body?.ordered_ids) ? req.body.ordered_ids : [];
+  const orderedIds = Array.from(new Set(rawIds.map(Number).filter((id: number) => Number.isInteger(id) && id > 0)));
+  if (orderedIds.length === 0) {
+    res.status(400).json({ error: '정렬할 항목 ID가 필요합니다.' });
+    return;
+  }
+
+  const updateOrderStmt = db.prepare(
+    'UPDATE calendar_todo_checklist_items SET sort_order = ?, updated_by = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND event_id = ?'
+  );
+  db.transaction(() => {
+    orderedIds.forEach((id, idx) => {
+      updateOrderStmt.run(idx, userId, id, eventId);
+    });
+  })();
+
+  broadcastSpaceUpdate(spaceId, 'TODO_CHECKLIST_UPDATED', { eventId, actorId: userId });
+  const event = loadHydratedSingleEvent(eventId, userId);
+  res.json({ ok: true, event });
+});
+
+router.post('/:spaceId/events/:eventId/todo-checklist/:itemId/toggle', (req: Request, res: Response) => {
+  const userId = req.user!.id;
+  const actorName = req.user!.name;
+  const spaceId = Number(req.params.spaceId);
+  const eventId = Number(req.params.eventId);
+  const itemId = Number(req.params.itemId);
+  if (!getMembership(spaceId, userId)) {
+    res.status(403).json({ error: '접근 권한이 없습니다.' });
+    return;
+  }
+
+  const parent = db
+    .prepare("SELECT * FROM calendar_events WHERE id = ? AND space_id = ? AND event_status != 'CANCELLED'")
+    .get(eventId, spaceId) as any;
+  if (!parent || !parent.is_todo) {
+    res.status(404).json({ error: '할 일 일정을 찾을 수 없습니다.' });
+    return;
+  }
+
+  const existing = db
+    .prepare('SELECT id FROM calendar_todo_checklist_items WHERE id = ? AND event_id = ?')
+    .get(itemId, eventId) as any;
+  if (!existing) {
+    res.status(404).json({ error: '체크리스트 항목을 찾을 수 없습니다.' });
+    return;
+  }
+
+  const occurrenceDate = isValidYmd(req.body?.occurrenceDate)
+    ? String(req.body.occurrenceDate).trim()
+    : String(parent.start_date || '').slice(0, 10);
+  const checked = Boolean(req.body?.checked);
+  const mode = normalizeTodoCompletionMode(parent.todo_completion_mode);
+  const nowJst = getJstDateTimeStr();
+
+  if (checked) {
+    if (mode === 'SHARED') {
+      db.prepare('DELETE FROM calendar_todo_checklist_checks WHERE item_id = ? AND occurrence_date = ?').run(
+        itemId,
+        occurrenceDate
+      );
+    }
+    db.prepare(`
+      INSERT INTO calendar_todo_checklist_checks (item_id, event_id, occurrence_date, user_id, checked_at)
+      VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(item_id, occurrence_date, user_id) DO UPDATE SET checked_at = excluded.checked_at
+    `).run(itemId, eventId, occurrenceDate, userId, nowJst);
+  } else {
+    if (mode === 'SHARED') {
+      db.prepare('DELETE FROM calendar_todo_checklist_checks WHERE item_id = ? AND occurrence_date = ?').run(
+        itemId,
+        occurrenceDate
+      );
+    } else {
+      db.prepare(
+        'DELETE FROM calendar_todo_checklist_checks WHERE item_id = ? AND occurrence_date = ? AND user_id = ?'
+      ).run(itemId, occurrenceDate, userId);
+    }
+  }
+
+  const parentTransition = reconcileTodoCompletionFromChecklist(
+    spaceId,
+    parent,
+    occurrenceDate,
+    userId,
+    actorName,
+    checked ? 'CHECK' : 'UNCHECK'
+  );
+
+  const event = loadHydratedSingleEvent(eventId, userId);
+  res.json({ event, parentTransition });
 });
 
 // ==========================================

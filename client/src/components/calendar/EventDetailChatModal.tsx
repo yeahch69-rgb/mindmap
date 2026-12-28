@@ -60,6 +60,7 @@ import {
   type SharedAttachment,
 } from '../../utils/sharedAttachments';
 import { EventSubEventsSection } from './EventSubEventsSection';
+import { TodoChecklistSection } from './TodoChecklistSection';
 
 interface EventDetailChatModalProps {
   isOpen: boolean;
@@ -832,28 +833,43 @@ export const EventDetailChatModal: React.FC<EventDetailChatModalProps> = ({
             </div>
           )}
 
-          {/* Sub-events Timeline Hub */}
-          {space && (
-            <EventSubEventsSection
-              spaceId={space.id}
-              event={event}
-              autoOpenAdd={autoOpenSubEventAdd}
-              onConsumedAutoOpenAdd={onConsumedAutoOpenSubEventAdd}
-              onSubEventsChanged={(nextSubEvents) => {
-                setEvent((prev) =>
-                  prev
-                    ? {
-                        ...prev,
-                        sub_events: nextSubEvents,
-                        sub_event_count: nextSubEvents.length,
-                        sub_event_done_count: nextSubEvents.filter((s) => s.is_done).length,
-                      }
-                    : prev
-                );
-                onMutated();
-              }}
-            />
-          )}
+          {/* Todo Checklist (for Todo events) OR Sub-events Timeline Hub (for Regular events) */}
+          {space &&
+            (event.is_todo ? (
+              <TodoChecklistSection
+                spaceId={space.id}
+                event={event}
+                occurrenceDate={effectiveOccDate}
+                currentUserId={user?.id}
+                onEventUpdated={(nextEvent, parentTransition) => {
+                  setEvent(nextEvent);
+                  if (parentTransition && parentTransition !== 'UNCHANGED') {
+                    void fetchDetail();
+                  }
+                  onMutated();
+                }}
+              />
+            ) : (
+              <EventSubEventsSection
+                spaceId={space.id}
+                event={event}
+                autoOpenAdd={autoOpenSubEventAdd}
+                onConsumedAutoOpenAdd={onConsumedAutoOpenSubEventAdd}
+                onSubEventsChanged={(nextSubEvents) => {
+                  setEvent((prev) =>
+                    prev
+                      ? {
+                          ...prev,
+                          sub_events: nextSubEvents,
+                          sub_event_count: nextSubEvents.length,
+                          sub_event_done_count: nextSubEvents.filter((s) => s.is_done).length,
+                        }
+                      : prev
+                  );
+                  onMutated();
+                }}
+              />
+            ))}
 
           {/* Per-Event Chat & Activity Stream */}
           <div className="border border-ivory-300 rounded-xl overflow-hidden bg-white flex flex-col">

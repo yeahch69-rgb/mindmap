@@ -31,6 +31,7 @@ import {
   formatSnoozeUntilShort,
   formatTodoNagIntervalLabel,
   formatTodoOverdueLabel,
+  getTodoChecklistOccurrenceProgress,
   getTodoOccurrenceState,
 } from '../../utils/todoEventUtils';
 import {
@@ -68,6 +69,12 @@ interface MobileDayBottomSheetProps {
   onOpenProjectSyncDetail?: (event: CalendarEventItem) => void;
   onToggleSubEventDone?: (event: CalendarEventItem, sub: CalendarSubEventItem) => void;
   onToggleTodoComplete?: (event: CalendarEventItem, occurrenceDate: string, completed: boolean) => void;
+  onToggleTodoChecklistItem?: (
+    event: CalendarEventItem,
+    itemId: number,
+    occurrenceDate: string,
+    checked: boolean
+  ) => void;
   onSnoozeTodo?: (event: CalendarEventItem, occurrenceDate: string, preset: TodoSnoozePreset) => void;
   onOpenAnniversaryDetail: (occ: AnniversaryOccurrence) => void;
   onOpenNewEvent: (ymd: string) => void;
@@ -102,6 +109,7 @@ export const MobileDayBottomSheet: React.FC<MobileDayBottomSheetProps> = ({
   onOpenProjectSyncDetail,
   onToggleSubEventDone,
   onToggleTodoComplete,
+  onToggleTodoChecklistItem,
   onSnoozeTodo,
   onOpenAnniversaryDetail,
   onOpenNewEvent,
@@ -942,12 +950,35 @@ export const MobileDayBottomSheet: React.FC<MobileDayBottomSheetProps> = ({
                             {ev.comment_count}
                           </span>
                         )}
-                        {(ev.sub_event_count || 0) > 0 && (
-                          <span className="inline-flex items-center gap-1 text-[11px] font-bold text-forest-800 bg-forest-50 px-2 py-0.5 rounded-full">
-                            <ListChecks className="w-3 h-3" />
-                            {ev.sub_event_done_count || 0}/{ev.sub_event_count}
-                          </span>
-                        )}
+                        {(() => {
+                          if (ev.is_todo) {
+                            const clProg = getTodoChecklistOccurrenceProgress(
+                              ev,
+                              inst.startDate,
+                              currentUserId
+                            );
+                            if (clProg.totalCount === 0) return null;
+                            return (
+                              <span
+                                className={`inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-full tabular-nums ${
+                                  clProg.isAllChecked
+                                    ? 'text-emerald-800 bg-emerald-50'
+                                    : 'text-forest-800 bg-forest-50'
+                                }`}
+                              >
+                                <ListChecks className="w-3 h-3" />
+                                {clProg.checkedCount}/{clProg.totalCount}
+                              </span>
+                            );
+                          }
+                          if ((ev.sub_event_count || 0) <= 0) return null;
+                          return (
+                            <span className="inline-flex items-center gap-1 text-[11px] font-bold text-forest-800 bg-forest-50 px-2 py-0.5 rounded-full">
+                              <ListChecks className="w-3 h-3" />
+                              {ev.sub_event_done_count || 0}/{ev.sub_event_count}
+                            </span>
+                          );
+                        })()}
                         {isProposed && (
                           <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-800 bg-emerald-50 px-2 py-0.5 rounded-full">
                             <ThumbsUp className="w-3 h-3" />
@@ -998,6 +1029,76 @@ export const MobileDayBottomSheet: React.FC<MobileDayBottomSheetProps> = ({
                       )}
 
                       {(() => {
+                        if (ev.is_todo) {
+                          const clProg = getTodoChecklistOccurrenceProgress(
+                            ev,
+                            inst.startDate,
+                            currentUserId
+                          );
+                          if (clProg.totalCount === 0) return null;
+                          const isSharedMode = ev.todo_completion_mode !== 'INDIVIDUAL';
+                          return (
+                            <div
+                              onClick={(e) => e.stopPropagation()}
+                              className="mt-2 pt-2 border-t border-ivory-200 space-y-1.5"
+                            >
+                              {clProg.orderedItems.map((entry) => {
+                                const { item, checked, checkedByName } = entry;
+                                return (
+                                  <div
+                                    key={item.id}
+                                    className={`flex items-start gap-2 px-2 py-1.5 rounded-xl border text-xs transition ${
+                                      checked
+                                        ? 'bg-ivory-50/80 border-ivory-200 text-charcoal-400'
+                                        : 'bg-ivory-50/40 border-ivory-200 text-charcoal-800'
+                                    }`}
+                                  >
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        onToggleTodoChecklistItem?.(ev, item.id, inst.startDate, !checked);
+                                      }}
+                                      aria-label={
+                                        checked
+                                          ? L('체크 해제', 'チェック解除', 'Uncheck')
+                                          : L('체크 완료', 'チェック完了', 'Check')
+                                      }
+                                      className={`mt-0.5 w-4.5 h-4.5 rounded border flex items-center justify-center shrink-0 transition ${
+                                        checked
+                                          ? 'bg-emerald-600 border-emerald-700 text-white'
+                                          : 'bg-white border-charcoal-300 text-transparent'
+                                      }`}
+                                    >
+                                      <Check className="w-3 h-3 stroke-[3]" />
+                                    </button>
+                                    <div
+                                      onClick={() => {
+                                        onClose();
+                                        onOpenEventDetail(ev.id, inst.startDate);
+                                      }}
+                                      className="min-w-0 flex-1 flex flex-wrap items-center gap-1.5"
+                                    >
+                                      <span
+                                        className={`font-semibold leading-snug break-words ${
+                                          checked ? 'line-through text-charcoal-400' : 'text-charcoal-900'
+                                        }`}
+                                      >
+                                        {item.title}
+                                      </span>
+                                      {checked && isSharedMode && checkedByName && (
+                                        <span className="px-1.5 py-0 rounded-full bg-emerald-50 border border-emerald-200 text-[10px] font-bold text-emerald-800 shrink-0">
+                                          {checkedByName}
+                                        </span>
+                                      )}
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          );
+                        }
+
                         const daySubEvents = getSubEventsForInstanceDate(inst, selectedDate);
                         if (daySubEvents.length === 0) return null;
                         return (
