@@ -132,17 +132,46 @@ router.post('/test', authenticateToken, async (req: Request, res: Response) => {
     isAlarmTest
       ? {
           titleKo: '🔔 [할 일 재촉 테스트] MindSync',
-          bodyKo: `${req.user!.name}님, 할 일 마감 재촉 알람 채널(알림음·진동) 테스트입니다!`,
+          bodyKo: `${req.user!.name}님, 잠금화면 전체화면 알람·알림음·진동 테스트입니다!`,
           titleJa: '🔔 [ToDoリマインドテスト] MindSync',
-          bodyJa: `${req.user!.name}さん、ToDo期限リマインド通知チャネルのテストです！`,
+          bodyJa: `${req.user!.name}さん、ロック画面フルスクリーンアラーム・通知音・振動のテストです！`,
           titleEn: '🔔 [Todo Alarm Test] MindSync',
-          bodyEn: `${req.user!.name}, testing the Todo Overdue Alarm channel!`,
+          bodyEn: `${req.user!.name}, testing full-screen lockscreen Todo Alarm, sound, and vibration!`,
           url: '/?tab=calendar',
           tag: `mindsync-test-alarm-${Date.now()}`,
           channelId: 'mindsync_todo_alarm',
           vibrate: [300, 120, 300, 120, 500, 150, 300],
           requireInteraction: true,
           renotify: true,
+          extraData: {
+            isTest: '1',
+            alarmKey: `test-alarm-${Date.now()}`,
+            spaceName: 'MindSync',
+            spaceColor: '#2D6A4F',
+            nagIntervalMinutes: 10,
+            nagCount: 1,
+          },
+          resolveExtraDataForLanguage: (lang) =>
+            lang === 'ja'
+              ? {
+                  todoTitle: 'ToDoリマインドテスト',
+                  todoDescription: `${req.user!.name}さん、バックグラウンド反復アラーム音・振動・ロック画面フルスクリーン表示が正常に動作しています。`,
+                  deadlineDisplay: 'テストアラーム',
+                  overdueLabel: 'テスト実行',
+                }
+              : lang === 'en'
+                ? {
+                    todoTitle: 'Todo Overdue Alarm Test',
+                    todoDescription: `${req.user!.name}, background repeating sound, vibration, and full-screen lockscreen alarm are working properly.`,
+                    deadlineDisplay: 'Test Alarm',
+                    overdueLabel: 'Test Mode',
+                  }
+                : {
+                    todoTitle: '할 일 재촉 알람 테스트',
+                    todoDescription: `${req.user!.name}님, 백그라운드 반복 알람음·진동 및 잠금화면 전체화면 알람이 정상 동작합니다.`,
+                    deadlineDisplay: '테스트 알람',
+                    overdueLabel: '알람 테스트',
+                  },
         }
       : {
           titleKo: '🔔 MindSync 알림 테스트',

@@ -7,17 +7,30 @@ android {
         applicationId "com.myupdate.mind"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1
-        versionName "1.0"
+        versionCode 2
+        versionName "1.1"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
              // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
-            ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
+            ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~:!*apk'
+        }
+    }
+    signingConfigs {
+        release {
+            def ksPath = System.getenv("MINDSYNC_KEYSTORE_PATH")
+            if (ksPath != null && file(ksPath).exists()) {
+                storeFile file(ksPath)
+                storePassword System.getenv("MINDSYNC_KEYSTORE_PASSWORD") ?: ""
+                keyAlias System.getenv("MINDSYNC_KEY_ALIAS") ?: "mindsync"
+                keyPassword System.getenv("MINDSYNC_KEY_PASSWORD") ?: ""
+            }
         }
     }
     buildTypes {
         release {
+            def ksPath = System.getenv("MINDSYNC_KEYSTORE_PATH")
+            signingConfig = (ksPath != null && file(ksPath).exists()) ? signingConfigs.release : signingConfigs.debug
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
         }

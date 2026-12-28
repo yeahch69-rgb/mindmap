@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <color name="colorPrimary">#1B4332</color>
+    <color name="colorPrimaryDark">#122E22</color>
+    <color name="colorAccent">#2D6A4F</color>
     <color name="mindsync_accent">#1B4332</color>
 </resources>

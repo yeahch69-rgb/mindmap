@@ -18,14 +18,18 @@ import {
   SpaceAnniversaryRecord,
 } from './anniversaryLunar.js';
 import {
+  addDaysYmdCalendar,
+  eventOccursOnDate,
   findDueEventReminders,
   findDueSubEventReminders,
   formatOffsetTimeReminderLocalized,
   formatRelativeReminderLocalized,
+  parseReminderTimeMinutes,
   resolveStoredEventReminders,
   ymdToEpochMinutes,
 } from './sharedEventReminders.js';
 import {
+  computeOccurrenceDeadline,
   findActiveOverdueOccurrence,
   formatOverdueDurationLocalized,
   isInTodoQuietHours,
@@ -33,6 +37,8 @@ import {
   normalizeTodoNagInterval,
   parseJstDateTimeToEpochMin,
   signTodoActionToken,
+  TODO_QUIET_END_MIN,
+  TODO_QUIET_START_MIN,
 } from './sharedTodoAlarm.js';
 import { broadcastTodoAlarmToUser } from './spaceRealtime.js';
 import { JWT_SECRET } from '../middleware/auth.js';
@@ -117,6 +123,7 @@ export interface PushNotificationPayload {
   renotify?: boolean;
   actions?: PushNotificationAction[];
   extraData?: Record<string, unknown>;
+  resolveExtraDataForLanguage?: (lang: string) => Record<string, unknown>;
   channelId?: AndroidNotificationChannelId;
 }
 
@@ -229,6 +236,7 @@ export async function sendPushToUsers(userIds: number[], payload: PushNotificati
       ...(payload.extraData || {}),
     },
     resolveForLanguage: (lang) => resolveLocalizedPush(payload, lang),
+    resolveExtraDataForLanguage: payload.resolveExtraDataForLanguage,
   });
 
   const [, fcmSentCount] = await Promise.all([webPushTask, fcmTask]);
@@ -1030,11 +1038,23 @@ async function sendCalendarTodoNagAlarms(
           { action: 'todo_snooze_10m', titleKo: '⏰ 10분 미루기', titleJa: '⏰ 10分延期', titleEn: '⏰ Snooze 10m' },
         ],
         extraData: {
+          alarmKey: `todo:${Number(ev.id)}:${activeOcc.occurrenceDate}`,
           todoActionToken: actionToken,
           spaceId: Number(ev.space_id),
           eventId: Number(ev.id),
           occurrenceDate: activeOcc.occurrenceDate,
+          spaceName,
+          spaceColor: String(ev.space_color || '#1B4D3E'),
+          todoTitle: String(ev.title || '').slice(0, 140),
+          todoDescription: String(ev.description || '').slice(0, 300),
+          deadlineDisplay,
+          nagIntervalMinutes: intervalMin,
+          ignoreQuietHours: ignoreQuiet ? '1' : '0',
+          nagCount: nextNagCount,
         },
+        resolveExtraDataForLanguage: (lang) => ({
+          overdueLabel: lang === 'ja' ? overdueLabel.ja : lang === 'en' ? overdueLabel.en : overdueLabel.ko,
+        }),
       });
 
       broadcastTodoAlarmToUser(Number(ev.space_id), uid, {
@@ -1058,6 +1078,340 @@ async function sendCalendarTodoNagAlarms(
       });
     }
   }
+}
+
+export interface UpcomingLocalAlarmItem {
+  id: string;
+  alarmKey: string;
+  kind: 'todo_alarm' | 'event_reminder';
+  fireAtMs: number;
+  nagIntervalMinutes: number;
+  ignoreQuietHours: boolean;
+  title: string;
+  body: string;
+  spaceId: number;
+  eventId: number;
+  occurrenceDate: string;
+  spaceName: string;
+  spaceColor: string;
+  todoTitle: string;
+  todoDescription: string;
+  deadlineDisplay: string;
+  overdueLabel: string;
+  url: string;
+  todoActionToken?: string;
+  lang: string;
+}
+
+function adjustEpochMinOutOfQuietHours(epochMin: number, ignoreQuietHours: boolean): number {
+  if (ignoreQuietHours) return epochMin;
+  const dayBase = Math.floor(epochMin / 1440) * 1440;
+  const minOfDay = ((epochMin % 1440) + 1440) % 1440;
+  if (minOfDay >= TODO_QUIET_START_MIN) {
+    return dayBase + 1440 + TODO_QUIET_END_MIN;
+  }
+  if (minOfDay < TODO_QUIET_END_MIN) {
+    return dayBase + TODO_QUIET_END_MIN;
+  }
+  return epochMin;
+}
+
+function jstEpochMinToUtcMs(jstEpochMin: number): number {
+  return (jstEpochMin - 9 * 60) * 60_000;
+}
+
+export function getUpcomingLocalAlarmsForUser(
+  userId: number,
+  daysAhead = 14
+): UpcomingLocalAlarmItem[] {
+  const userRow = db
+    .prepare("SELECT COALESCE(language, 'ko') as language, COALESCE(push_enabled, 1) as push_enabled FROM users WHERE id = ?")
+    .get(userId) as { language?: string; push_enabled?: number } | undefined;
+  if (!userRow || !userRow.push_enabled) return [];
+
+  const lang = userRow.language === 'ja' || userRow.language === 'en' ? userRow.language : 'ko';
+  const now = new Date();
+  const todayJst = getJstDateStr(now);
+  const nowHHMM = getJstTimeStr(now);
+  const todayBaseMin = ymdToEpochMinutes(todayJst);
+  const nowMinOfDay = parseMinutes(nowHHMM);
+  if (todayBaseMin === null || nowMinOfDay === null) return [];
+
+  const nowEpochMin = todayBaseMin + nowMinOfDay;
+  const horizonEpochMin = nowEpochMin + Math.max(1, Math.min(30, daysAhead)) * 1440;
+  const secret = getTodoActionSecret();
+  const byId = new Map<string, UpcomingLocalAlarmItem>();
+
+  const putAlarm = (item: UpcomingLocalAlarmItem) => {
+    const existing = byId.get(item.id);
+    if (!existing || item.fireAtMs < existing.fireAtMs) {
+      byId.set(item.id, item);
+    }
+  };
+
+  // 1. Upcoming & currently overdue incomplete Todo alarms
+  const todoEvents = db
+    .prepare(`
+      SELECT e.*, s.name as space_name, s.color as space_color
+      FROM calendar_events e
+      INNER JOIN collab_spaces s ON s.id = e.space_id
+      INNER JOIN collab_space_members m ON m.space_id = e.space_id AND m.user_id = ?
+      WHERE e.event_status = 'CONFIRMED'
+        AND COALESCE(e.is_todo, 0) = 1
+        AND COALESCE(e.todo_nag_interval_minutes, 0) > 0
+    `)
+    .all(userId) as any[];
+
+  const isTodoCompletedForOccurrence = (ev: any, occDate: string): boolean => {
+    const mode = normalizeTodoCompletionMode(ev.todo_completion_mode);
+    if (mode === 'SHARED') {
+      return Boolean(
+        db
+          .prepare('SELECT 1 FROM calendar_todo_completions WHERE event_id = ? AND occurrence_date = ? LIMIT 1')
+          .get(Number(ev.id), occDate)
+      );
+    }
+    return Boolean(
+      db
+        .prepare('SELECT 1 FROM calendar_todo_completions WHERE event_id = ? AND occurrence_date = ? AND user_id = ? LIMIT 1')
+        .get(Number(ev.id), occDate, userId)
+    );
+  };
+
+  for (const ev of todoEvents) {
+    const intervalMin = normalizeTodoNagInterval(ev.todo_nag_interval_minutes);
+    if (!intervalMin) continue;
+    const targetIds = getTodoTargetUserIds(ev);
+    if (!targetIds.includes(userId)) continue;
+
+    const ignoreQuiet = Boolean(ev.todo_nag_ignore_quiet_hours);
+    const spaceName = String(ev.space_name || 'Shared Space');
+    const spaceColor = String(ev.space_color || '#1B4D3E');
+    const todoTitle = String(ev.title || '').slice(0, 140);
+    const shortTitle = truncateText(ev.title, 34);
+    const todoDescription = String(ev.description || '').slice(0, 300);
+
+    const buildTodoItem = (
+      occDate: string,
+      deadlineDisplay: string,
+      fireEpochMin: number,
+      overdueMinsAtFire: number
+    ): UpcomingLocalAlarmItem => {
+      const alarmKey = `todo:${Number(ev.id)}:${occDate}`;
+      const overdue = formatOverdueDurationLocalized(Math.max(0, overdueMinsAtFire));
+      const overdueLabel = lang === 'ja' ? overdue.ja : lang === 'en' ? overdue.en : overdue.ko;
+      const title =
+        lang === 'ja'
+          ? `🔔 [ToDoリマインド] ${spaceName}`
+          : lang === 'en'
+            ? `🔔 [Todo Reminder] ${spaceName}`
+            : `🔔 [할 일 재촉] ${spaceName}`;
+      const body =
+        lang === 'ja'
+          ? `☑️ ${shortTitle}・${overdueLabel}（期限 ${deadlineDisplay}）`
+          : lang === 'en'
+            ? `☑️ ${shortTitle} · ${overdueLabel} (Due ${deadlineDisplay})`
+            : `☑️ ${shortTitle} · ${overdueLabel} (마감 ${deadlineDisplay})`;
+      const actionToken = signTodoActionToken(
+        { uid: userId, sid: Number(ev.space_id), eid: Number(ev.id), occ: occDate },
+        secret,
+        21 * 24 * 3600
+      );
+      return {
+        id: alarmKey,
+        alarmKey,
+        kind: 'todo_alarm',
+        fireAtMs: jstEpochMinToUtcMs(fireEpochMin),
+        nagIntervalMinutes: intervalMin,
+        ignoreQuietHours: ignoreQuiet,
+        title,
+        body,
+        spaceId: Number(ev.space_id),
+        eventId: Number(ev.id),
+        occurrenceDate: occDate,
+        spaceName,
+        spaceColor,
+        todoTitle,
+        todoDescription,
+        deadlineDisplay,
+        overdueLabel,
+        url: `/?tab=calendar&space=${ev.space_id}&event=${ev.id}&date=${occDate}`,
+        todoActionToken: actionToken,
+        lang,
+      };
+    };
+
+    // 1a. Active overdue occurrence (if any) -> schedule next nag or snooze expiry
+    const activeOcc = findActiveOverdueOccurrence(ev, nowEpochMin, todayJst);
+    if (activeOcc && !isTodoCompletedForOccurrence(ev, activeOcc.occurrenceDate)) {
+      const snoozeRow = db
+        .prepare('SELECT snoozed_until FROM calendar_todo_snoozes WHERE event_id = ? AND occurrence_date = ? AND user_id = ?')
+        .get(Number(ev.id), activeOcc.occurrenceDate, userId) as { snoozed_until?: string } | undefined;
+      const logRow = db
+        .prepare('SELECT last_sent_at FROM calendar_todo_nag_logs WHERE event_id = ? AND occurrence_date = ? AND user_id = ?')
+        .get(Number(ev.id), activeOcc.occurrenceDate, userId) as { last_sent_at?: string } | undefined;
+
+      const snoozeEpoch = parseJstDateTimeToEpochMin(snoozeRow?.snoozed_until);
+      const lastEpoch = parseJstDateTimeToEpochMin(logRow?.last_sent_at);
+
+      let nextFireMin: number;
+      if (snoozeEpoch !== null && snoozeEpoch > nowEpochMin) {
+        nextFireMin = adjustEpochMinOutOfQuietHours(snoozeEpoch, ignoreQuiet);
+      } else if (lastEpoch !== null) {
+        nextFireMin = adjustEpochMinOutOfQuietHours(Math.max(nowEpochMin + 1, lastEpoch + intervalMin), ignoreQuiet);
+      } else {
+        nextFireMin = adjustEpochMinOutOfQuietHours(nowEpochMin + 1, ignoreQuiet);
+      }
+
+      if (nextFireMin <= horizonEpochMin) {
+        const deadlineDisplay = `${activeOcc.deadlineDate} ${activeOcc.deadlineTime}`;
+        const overdueAtFire = Math.max(0, nextFireMin - activeOcc.deadlineEpochMin);
+        putAlarm(buildTodoItem(activeOcc.occurrenceDate, deadlineDisplay, nextFireMin, overdueAtFire));
+      }
+    }
+
+    // 1b. Upcoming occurrences within daysAhead
+    for (let d = 0; d <= daysAhead; d++) {
+      const occDate = addDaysYmdCalendar(todayJst, d);
+      if (!occDate || !eventOccursOnDate(ev, occDate)) continue;
+      const deadline = computeOccurrenceDeadline(ev, occDate);
+      if (!deadline) continue;
+      if (deadline.deadlineEpochMin <= nowEpochMin || deadline.deadlineEpochMin > horizonEpochMin) continue;
+      if (isTodoCompletedForOccurrence(ev, occDate)) continue;
+
+      const fireEpochMin = adjustEpochMinOutOfQuietHours(deadline.deadlineEpochMin, ignoreQuiet);
+      if (fireEpochMin > horizonEpochMin) continue;
+      const deadlineDisplay = `${deadline.deadlineDate} ${deadline.deadlineTime}`;
+      const overdueAtFire = Math.max(0, fireEpochMin - deadline.deadlineEpochMin);
+      putAlarm(buildTodoItem(occDate, deadlineDisplay, fireEpochMin, overdueAtFire));
+    }
+  }
+
+  // 2. Upcoming confirmed calendar event reminders within daysAhead
+  const reminderEvents = db
+    .prepare(`
+      SELECT e.id, e.space_id, e.title, e.start_date, e.start_time, e.is_all_day,
+             e.attendee_ids_json, e.recurrence_type, e.recurrence_until,
+             e.reminder_minutes, e.reminders_json,
+             s.name as space_name, s.color as space_color
+      FROM calendar_events e
+      INNER JOIN collab_spaces s ON s.id = e.space_id
+      INNER JOIN collab_space_members m ON m.space_id = e.space_id AND m.user_id = ?
+      WHERE e.event_status = 'CONFIRMED'
+        AND (
+          (e.reminders_json IS NOT NULL AND trim(e.reminders_json) NOT IN ('', '[]'))
+          OR e.reminder_minutes IS NOT NULL
+        )
+    `)
+    .all(userId) as any[];
+
+  for (const ev of reminderEvents) {
+    const reminders = resolveStoredEventReminders(ev.reminders_json, ev.reminder_minutes);
+    if (reminders.length === 0) continue;
+
+    let attendeeIds: number[] = [];
+    try {
+      const parsed = JSON.parse(ev.attendee_ids_json || '[]');
+      if (Array.isArray(parsed)) {
+        attendeeIds = parsed.map(Number).filter((id) => Number.isInteger(id) && id > 0);
+      }
+    } catch {}
+    if (!attendeeIds.includes(userId)) continue;
+
+    const eventTimeMin = ev.is_all_day ? 9 * 60 : (parseMinutes(ev.start_time) ?? 9 * 60);
+    const spaceName = String(ev.space_name || 'Shared Space');
+    const spaceColor = String(ev.space_color || '#1B4D3E');
+    const shortTitle = truncateText(ev.title, 36);
+    const timeLabel = ev.is_all_day
+      ? lang === 'ja' ? '終日' : lang === 'en' ? 'All Day' : '종일'
+      : (ev.start_time || '09:00');
+
+    for (const r of reminders) {
+      if (r.type === 'ABSOLUTE') {
+        const absBase = ymdToEpochMinutes(r.date);
+        const absTime = parseReminderTimeMinutes(r.time);
+        if (absBase === null || absTime === null) continue;
+        const fireMin = absBase + absTime;
+        if (fireMin <= nowEpochMin || fireMin > horizonEpochMin) continue;
+        const label = lang === 'ja' ? '指定通知' : lang === 'en' ? 'Reminder' : '지정 알림';
+        const id = `evrem:${Number(ev.id)}:abs:${r.date}:${r.time}`;
+        putAlarm({
+          id,
+          alarmKey: id,
+          kind: 'event_reminder',
+          fireAtMs: jstEpochMinToUtcMs(fireMin),
+          nagIntervalMinutes: 0,
+          ignoreQuietHours: true,
+          title: `📅 ${spaceName}`,
+          body: `⏰ [${label}] ${shortTitle} (${r.date} ${timeLabel})`,
+          spaceId: Number(ev.space_id),
+          eventId: Number(ev.id),
+          occurrenceDate: r.date,
+          spaceName,
+          spaceColor,
+          todoTitle: shortTitle,
+          todoDescription: '',
+          deadlineDisplay: `${r.date} ${timeLabel}`,
+          overdueLabel: label,
+          url: `/?tab=calendar&space=${ev.space_id}&event=${ev.id}`,
+          lang,
+        });
+        continue;
+      }
+
+      const maxScanDays = r.type === 'OFFSET_TIME' ? daysAhead + Math.min(30, r.daysBefore) : daysAhead + 2;
+      for (let d = 0; d <= maxScanDays; d++) {
+        const occDate = addDaysYmdCalendar(todayJst, d);
+        if (!occDate || !eventOccursOnDate(ev, occDate)) continue;
+        const occBase = ymdToEpochMinutes(occDate);
+        if (occBase === null) continue;
+
+        let fireMin: number;
+        let labelObj: { ko: string; ja: string; en: string };
+        let keySuffix: string;
+        if (r.type === 'RELATIVE') {
+          fireMin = occBase + eventTimeMin - r.minutes;
+          labelObj = formatRelativeReminderLocalized(r.minutes);
+          keySuffix = `R${r.minutes}`;
+        } else {
+          const tMin = parseReminderTimeMinutes(r.time);
+          if (tMin === null) continue;
+          fireMin = occBase - r.daysBefore * 1440 + tMin;
+          labelObj = formatOffsetTimeReminderLocalized(r.daysBefore, r.time);
+          keySuffix = `O${r.daysBefore}T${r.time}`;
+        }
+
+        if (fireMin <= nowEpochMin || fireMin > horizonEpochMin) continue;
+        const label = lang === 'ja' ? labelObj.ja : lang === 'en' ? labelObj.en : labelObj.ko;
+        const id = `evrem:${Number(ev.id)}:${occDate}:${keySuffix}`;
+        putAlarm({
+          id,
+          alarmKey: id,
+          kind: 'event_reminder',
+          fireAtMs: jstEpochMinToUtcMs(fireMin),
+          nagIntervalMinutes: 0,
+          ignoreQuietHours: true,
+          title: `📅 ${spaceName}`,
+          body: `⏰ [${label}] ${shortTitle} (${occDate} ${timeLabel})`,
+          spaceId: Number(ev.space_id),
+          eventId: Number(ev.id),
+          occurrenceDate: occDate,
+          spaceName,
+          spaceColor,
+          todoTitle: shortTitle,
+          todoDescription: '',
+          deadlineDisplay: `${occDate} ${timeLabel}`,
+          overdueLabel: label,
+          url: `/?tab=calendar&space=${ev.space_id}&event=${ev.id}`,
+          lang,
+        });
+      }
+    }
+  }
+
+  return Array.from(byId.values())
+    .sort((a, b) => a.fireAtMs - b.fireAtMs)
+    .slice(0, 60);
 }
 
 export function buildAnniversaryPushPayload(params: {

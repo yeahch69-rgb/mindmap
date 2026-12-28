@@ -1,0 +1,11 @@
+{
+  "versionCode": 2,
+  "versionName": "1.1",
+  "apkUrl": "/downloads/MindSync-v1.1.apk",
+  "sha256": "6cd4954d9129c2d9a491f1c5c9b203e9f658a753cc08ea0c2a61616c8ee5cc12",
+  "sizeBytes": 12969577,
+  "releasedAt": "2026-12-28",
+  "notesKo": "잠금화면 전체화면 재촉 알람, 로컬 정밀 알람 이중화, 뒤로가기·파일/PNG 저장·외부 링크·상태바 다크모드·외부 공유 받기·카메라 직촬영·앱 내 APK 자동 업데이트 지원",
+  "notesJa": "ロック画面フルスクリーンアラーム、ローカル正確アラーム、戻る操作・ファイル/PNG保存・外部リンク・ダークモードステータスバー・共有連携・カメラ撮影・アプリ内APK更新対応",
+  "notesEn": "Full-screen lockscreen todo alarms, local exact alarm fallback, native back/file/PNG save, dark-mode system bars, Share Target, direct camera capture, and in-app APK updater"
+}

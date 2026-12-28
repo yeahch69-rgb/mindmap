@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  AlarmClock,
   AlertCircle,
   BatteryCharging,
   Bell,
@@ -10,6 +11,7 @@ import {
   Cloud,
   Download,
   Globe,
+  Maximize2,
   Minus,
   Monitor,
   Moon,
@@ -40,9 +42,22 @@ import {
   unsubscribeCurrentPush,
 } from '../../utils/pushSync';
 import {
+  AndroidAlarmPermissionsStatus,
+  AndroidAppVersionInfo,
+  downloadAndInstallAndroidApk,
+  fetchLatestAndroidApkRelease,
+  getAndroidAlarmPermissionsStatus,
+  getAndroidAppVersion,
   isNativeAndroidApp,
+  NativeApkUpdateProgress,
   openAndroidBatteryOptimizationSettings,
+  openAndroidExactAlarmSettings,
+  openAndroidFullScreenIntentSettings,
+  openAndroidInstallUnknownAppsSettings,
   openAndroidNotificationChannelSettings,
+  RemoteApkReleaseInfo,
+  subscribeAndroidApkUpdateProgress,
+  triggerAndroidLocalTestAlarm,
 } from '../../utils/nativeBridge';
 import {
   getTodoAlarmSoundPreset,
@@ -105,6 +120,19 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   const [alarmPreset, setAlarmPreset] = useState<TodoAlarmSoundPreset>(getTodoAlarmSoundPreset);
   const [alarmVolume, setAlarmVolume] = useState<number>(getTodoAlarmSoundVolume);
   const isNativeAndroid = isNativeAndroidApp();
+  const [androidAlarmPerms, setAndroidAlarmPerms] =
+    useState<AndroidAlarmPermissionsStatus | null>(null);
+
+  // In-App Android APK Self-Updater states
+  const [appVersion, setAppVersion] = useState<AndroidAppVersionInfo | null>(null);
+  const [latestApk, setLatestApk] = useState<RemoteApkReleaseInfo | null>(null);
+  const [isCheckingUpdate, setIsCheckingUpdate] = useState(false);
+  const [isUpdatingApk, setIsUpdatingApk] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<NativeApkUpdateProgress | null>(null);
+  const [updateFeedback, setUpdateFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(
+    null
+  );
+  const [needsInstallPerm, setNeedsInstallPerm] = useState(false);
 
   // Cloud sync states
   const [cloudSync, setCloudSync] = useState<{
@@ -123,6 +151,10 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   );
   const isIos =
     typeof navigator !== 'undefined' && /iPhone|iPad|iPod/i.test(navigator.userAgent || '');
+  const isAndroidBrowser =
+    !isNativeAndroid &&
+    typeof navigator !== 'undefined' &&
+    /Android/i.test(navigator.userAgent || '');
   const isMobileViewport = viewportWidth < FONT_SCALE_MOBILE_BREAKPOINT;
 
   useEffect(() => {
@@ -130,6 +162,164 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
   }, []);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    let active = true;
+    const refreshNativeStatus = () => {
+      if (isNativeAndroid) {
+        void getAndroidAlarmPermissionsStatus().then((st) => {
+          if (active && st) setAndroidAlarmPerms(st);
+        });
+        void getAndroidAppVersion().then((ver) => {
+          if (active) {
+            setAppVersion(ver);
+            if (ver) setNeedsInstallPerm(!ver.canInstallPackages);
+          }
+        });
+      }
+    };
+    const refreshLatestRelease = () => {
+      if (isNativeAndroid || isAndroidBrowser) {
+        setIsCheckingUpdate(true);
+        void fetchLatestAndroidApkRelease()
+          .then((rel) => {
+            if (active) setLatestApk(rel);
+          })
+          .finally(() => {
+            if (active) setIsCheckingUpdate(false);
+          });
+      }
+    };
+
+    refreshNativeStatus();
+    refreshLatestRelease();
+
+    const unsubProgress = isNativeAndroid
+      ? subscribeAndroidApkUpdateProgress((prog) => {
+          if (!active) return;
+          setUpdateProgress(prog);
+          if (prog.stage === 'installing') {
+            setIsUpdatingApk(false);
+            setUpdateFeedback({
+              type: 'ok',
+              text: L(
+                '설치 화면이 열렸습니다. [업데이트]를 누르면 설치 완료 후 앱이 자동으로 재기동됩니다.',
+                'インストール画面が開きました。「アップデート」を押すと完了後に自動再起動します。',
+                'Installer opened. Tap Update — the app will relaunch automatically once installed.'
+              ),
+            });
+          } else if (prog.stage === 'error') {
+            setIsUpdatingApk(false);
+            setUpdateFeedback({
+              type: 'err',
+              text:
+                prog.error ||
+                L(
+                  'APK 다운로드 중 오류가 발생했습니다.',
+                  'APKのダウンロードに失敗しました。',
+                  'Failed to download APK update.'
+                ),
+            });
+          }
+        })
+      : () => {};
+
+    const onFocus = () => refreshNativeStatus();
+    const onVis = () => {
+      if (document.visibilityState === 'visible') refreshNativeStatus();
+    };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      active = false;
+      unsubProgress();
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, [isOpen, isNativeAndroid, isAndroidBrowser, L]);
+
+  const handleCheckApkUpdate = async () => {
+    setIsCheckingUpdate(true);
+    setUpdateFeedback(null);
+    try {
+      const [ver, rel] = await Promise.all([
+        isNativeAndroid ? getAndroidAppVersion() : Promise.resolve(null),
+        fetchLatestAndroidApkRelease(),
+      ]);
+      if (isNativeAndroid) {
+        setAppVersion(ver);
+        if (ver) setNeedsInstallPerm(!ver.canInstallPackages);
+      }
+      setLatestApk(rel);
+      if (!rel) {
+        setUpdateFeedback({
+          type: 'err',
+          text: L(
+            '서버에서 최신 APK 버전 정보를 불러오지 못했습니다.',
+            '最新APK情報の取得に失敗しました。',
+            'Could not fetch latest APK version info.'
+          ),
+        });
+      } else if (ver && rel.versionCode <= ver.versionCode) {
+        setUpdateFeedback({
+          type: 'ok',
+          text: L(
+            `현재 최신 버전(v${ver.versionName})을 사용 중입니다.`,
+            `現在最新バージョン(v${ver.versionName})です。`,
+            `You are on the latest version (v${ver.versionName}).`
+          ),
+        });
+      }
+    } finally {
+      setIsCheckingUpdate(false);
+    }
+  };
+
+  const handleStartApkUpdate = async () => {
+    if (!latestApk?.apkUrl || isUpdatingApk) return;
+    setUpdateFeedback(null);
+    setUpdateProgress(null);
+
+    // Fallback for older v1.0 APK that predates the native in-app installer
+    if (!appVersion) {
+      window.open(latestApk.apkUrl, '_blank', 'noopener');
+      return;
+    }
+
+    setIsUpdatingApk(true);
+    const res = await downloadAndInstallAndroidApk(latestApk.apkUrl, latestApk.sha256);
+    if (res.needsInstallPermission) {
+      setIsUpdatingApk(false);
+      setNeedsInstallPerm(true);
+      setUpdateFeedback({
+        type: 'err',
+        text: L(
+          '먼저 [앱 설치 권한 허용하기]를 켜고 돌아온 뒤 다시 눌러주세요.',
+          '先に「アプリインストール許可」をONにして戻ってから再度お試しください。',
+          'Please enable "Install unknown apps" permission first, then tap Update again.'
+        ),
+      });
+      return;
+    }
+    if (!res.ok) {
+      setIsUpdatingApk(false);
+      if (res.error === 'UNSUPPORTED_OLD_APK') {
+        window.open(latestApk.apkUrl, '_blank', 'noopener');
+        return;
+      }
+      setUpdateFeedback({
+        type: 'err',
+        text:
+          res.error ||
+          L(
+            'APK 업데이트를 시작하지 못했습니다.',
+            'APKアップデートを開始できませんでした。',
+            'Failed to start APK update.'
+          ),
+      });
+    }
+  };
 
   useEffect(() => {
     if (!isOpen || !user) return;
@@ -712,13 +902,167 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
             </div>
 
             {isNativeAndroid ? (
-              <p className="text-[11px] text-charcoal-600">
-                {L(
-                  'MindSync Android 앱으로 실행 중입니다. 백그라운드 FCM 푸시와 OS 알림음 커스텀을 지원합니다.',
-                  'MindSync Androidアプリで起動中です。バックグラウンドFCM通知とOS通知音カスタムに対応しています。',
-                  'Running in MindSync Android App with background FCM push and custom OS notification channels.'
+              <div className="space-y-2.5">
+                <p className="text-[11px] text-charcoal-600">
+                  {L(
+                    'MindSync Android 앱으로 실행 중입니다. 새 APK 버전이 나오면 아래에서 바로 다운로드·업데이트하고 자동으로 재기동할 수 있습니다.',
+                    'MindSync Androidアプリで起動中です。新しいAPKバージョンはここから直接ダウンロード・更新して自動再起動できます。',
+                    'Running in MindSync Android App. Download, install, and auto-relaunch new APK updates right here.'
+                  )}
+                </p>
+
+                {/* Installed vs Latest Version Info */}
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                  <span className="px-2 py-0.5 rounded-full bg-white text-charcoal-700 border border-ivory-300 font-bold">
+                    {L('현재 버전: ', '現在: ', 'Installed: ')}
+                    v{appVersion?.versionName || '1.0'}
+                    {appVersion ? ` (${appVersion.versionCode})` : ''}
+                  </span>
+                  {latestApk && (
+                    <span
+                      className={`px-2 py-0.5 rounded-full font-bold border ${
+                        !appVersion || latestApk.versionCode > appVersion.versionCode
+                          ? 'bg-rose-50 text-rose-800 border-rose-200'
+                          : 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                      }`}
+                    >
+                      {!appVersion || latestApk.versionCode > appVersion.versionCode
+                        ? L(
+                            `새 버전 v${latestApk.versionName} 있음`,
+                            `新バージョン v${latestApk.versionName} あり`,
+                            `Update v${latestApk.versionName} available`
+                          )
+                        : L(
+                            `최신 버전 (v${latestApk.versionName})`,
+                            `最新 (v${latestApk.versionName})`,
+                            `Up to date (v${latestApk.versionName})`
+                          )}
+                    </span>
+                  )}
+                </div>
+
+                {/* Optional Release Notes when an update is available */}
+                {latestApk && (!appVersion || latestApk.versionCode > appVersion.versionCode) && (
+                  <p className="text-[11px] text-charcoal-700 bg-white/80 border border-ivory-200 rounded-lg px-2.5 py-1.5 leading-relaxed">
+                    {L(
+                      latestApk.notesKo || '',
+                      latestApk.notesJa || latestApk.notesKo || '',
+                      latestApk.notesEn || latestApk.notesKo || ''
+                    )}
+                  </p>
                 )}
-              </p>
+
+                {/* Download Progress Bar */}
+                {isUpdatingApk && updateProgress && (
+                  <div className="space-y-1 bg-white border border-forest-200 rounded-xl p-2.5">
+                    <div className="flex items-center justify-between text-[11px] font-bold text-forest-900">
+                      <span>
+                        {updateProgress.stage === 'verifying'
+                          ? L('무결성 확인 중...', '整合性チェック中...', 'Verifying APK...')
+                          : updateProgress.stage === 'installing'
+                            ? L('설치 화면 여는 중...', 'インストーラー起動中...', 'Opening installer...')
+                            : L('새 APK 다운로드 중...', '新しいAPKをダウンロード中...', 'Downloading APK...')}
+                      </span>
+                      <span className="tabular-nums">
+                        {updateProgress.percent >= 0 ? `${updateProgress.percent}%` : '...'}
+                      </span>
+                    </div>
+                    <div className="w-full h-2 rounded-full bg-ivory-200 overflow-hidden">
+                      <div
+                        className="h-full bg-forest-700 transition-all duration-200"
+                        style={{
+                          width: `${
+                            updateProgress.percent >= 0
+                              ? Math.min(100, Math.max(4, updateProgress.percent))
+                              : 35
+                          }%`,
+                        }}
+                      />
+                    </div>
+                    {updateProgress.downloadedBytes > 0 && (
+                      <div className="text-[10px] text-charcoal-500 tabular-nums">
+                        {(updateProgress.downloadedBytes / (1024 * 1024)).toFixed(1)} MB
+                        {updateProgress.totalBytes > 0
+                          ? ` / ${(updateProgress.totalBytes / (1024 * 1024)).toFixed(1)} MB`
+                          : ''}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {updateFeedback && (
+                  <div
+                    className={`px-3 py-2 rounded-xl text-xs font-semibold flex items-start gap-2 ${
+                      updateFeedback.type === 'ok'
+                        ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                        : 'bg-rose-50 text-rose-800 border border-rose-200'
+                    }`}
+                  >
+                    {updateFeedback.type === 'ok' ? (
+                      <Check className="w-4 h-4 shrink-0 mt-0.5" />
+                    ) : (
+                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                    )}
+                    <span>{updateFeedback.text}</span>
+                  </div>
+                )}
+
+                {/* Action Buttons */}
+                <div className="flex flex-wrap items-center gap-2">
+                  {needsInstallPerm && appVersion && (
+                    <button
+                      type="button"
+                      onClick={() => void openAndroidInstallUnknownAppsSettings()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold transition"
+                    >
+                      <Shield className="w-3.5 h-3.5" />
+                      {L('앱 설치 권한 허용하기', 'インストール権限を許可', 'Allow App Installs')}
+                    </button>
+                  )}
+
+                  {latestApk && (!appVersion || latestApk.versionCode > appVersion.versionCode) ? (
+                    <button
+                      type="button"
+                      disabled={isUpdatingApk}
+                      onClick={() => void handleStartApkUpdate()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-forest-800 hover:bg-forest-900 text-white text-xs font-bold transition disabled:opacity-50"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      {L(
+                        `v${latestApk.versionName} 다운로드 및 업데이트`,
+                        `v${latestApk.versionName} をダウンロード・更新`,
+                        `Download & Update v${latestApk.versionName}`
+                      )}
+                    </button>
+                  ) : (
+                    latestApk && (
+                      <button
+                        type="button"
+                        disabled={isUpdatingApk}
+                        onClick={() => void handleStartApkUpdate()}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-ivory-300 hover:bg-ivory-100 text-charcoal-700 text-xs font-bold transition disabled:opacity-50"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        {L(
+                          `v${latestApk.versionName} 다시 설치`,
+                          `v${latestApk.versionName} を再インストール`,
+                          `Reinstall v${latestApk.versionName}`
+                        )}
+                      </button>
+                    )
+                  )}
+
+                  <button
+                    type="button"
+                    disabled={isCheckingUpdate || isUpdatingApk}
+                    onClick={() => void handleCheckApkUpdate()}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white border border-ivory-300 hover:bg-ivory-100 text-charcoal-700 text-xs font-bold transition disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${isCheckingUpdate ? 'animate-spin' : ''}`} />
+                    {L('업데이트 확인', '更新を確認', 'Check Updates')}
+                  </button>
+                </div>
+              </div>
             ) : isStandalone ? (
               <p className="text-[11px] text-charcoal-600">
                 {L(
@@ -761,6 +1105,27 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                   'Use your browser address bar install icon or menu -> Install App.'
                 )}
               </p>
+            )}
+
+            {/* Android Web Browser direct APK install helper */}
+            {isAndroidBrowser && latestApk && (
+              <div className="pt-2 border-t border-ivory-200 flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] text-charcoal-600">
+                  {L(
+                    `백그라운드 알람·잠금화면 알림용 Android 전용 앱 (v${latestApk.versionName})`,
+                    `バックグラウンドアラーム対応 Android専用アプリ (v${latestApk.versionName})`,
+                    `Android Native APK with lockscreen alarms (v${latestApk.versionName})`
+                  )}
+                </span>
+                <a
+                  href={latestApk.apkUrl}
+                  download={`MindSync-v${latestApk.versionName}.apk`}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-forest-800 hover:bg-forest-900 text-white text-xs font-bold transition shrink-0"
+                >
+                  <Smartphone className="w-3.5 h-3.5" />
+                  {L('Android APK 다운로드', 'Android APK ダウンロード', 'Download Android APK')}
+                </a>
+              </div>
             )}
           </div>
 
@@ -879,24 +1244,80 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
               </button>
             </div>
 
-            {/* Android Native Notification Channel Custom Sound & Battery Controls */}
+            {/* Android Native Notification Channel Custom Sound, Permissions & Full-Screen Alarm Controls */}
             {isNativeAndroid && (
-              <div className="pt-2.5 border-t border-ivory-200 space-y-2">
+              <div className="pt-2.5 border-t border-ivory-200 space-y-2.5">
                 <div className="text-[11px] font-bold text-charcoal-800 flex items-center gap-1.5">
                   <Smartphone className="w-3.5 h-3.5 text-forest-700" />
                   {L(
-                    '안드로이드 백그라운드 알림음 · 채널 설정',
-                    'Androidバックグラウンド通知音・チャネル設定',
-                    'Android Background Notification Channels'
+                    '안드로이드 백그라운드 알람 · 권한 · 알림음 설정',
+                    'Androidバックグラウンドアラーム・権限・通知音設定',
+                    'Android Background Alarm, Permissions & Sounds'
                   )}
                 </div>
                 <p className="text-[11px] text-charcoal-500">
                   {L(
-                    '아래 버튼을 누르면 기기의 채널 설정이 열려 휴대폰에 있는 원하는 벨소리·MP3로 자유롭게 변경할 수 있습니다.',
-                    '下のボタンから端末の通知チャネル設定を開き、好みの着信音・MP3に変更できます。',
-                    'Open Android channel settings to pick any ringtone or MP3 on your device.'
+                    '잠금화면 전체화면 알람·정밀 로컬 알람·배터리 예외를 허용하면 앱이 종료되거나 오프라인 상태에서도 모닝콜처럼 정확히 울립니다.',
+                    '全画面アラーム・正確なアラーム・バッテリー最適化除外を許可すると、アプリ終了時やオフラインでも確実に鳴ります。',
+                    'Grant full-screen, exact alarm, and battery permissions for reliable lockscreen and offline alarms.'
                   )}
                 </p>
+
+                {/* P0 Permissions Row */}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => void openAndroidFullScreenIntentSettings()}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-bold transition ${
+                      androidAlarmPerms?.fullScreenIntentGranted
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100'
+                        : 'bg-white border-rose-300 text-rose-800 hover:bg-rose-50'
+                    }`}
+                  >
+                    {androidAlarmPerms?.fullScreenIntentGranted ? (
+                      <Check className="w-3.5 h-3.5 text-emerald-600" />
+                    ) : (
+                      <Maximize2 className="w-3.5 h-3.5 text-rose-600" />
+                    )}
+                    {L('잠금화면 전체화면 알람', 'ロック画面全画面アラーム', 'Lockscreen Full-Screen')}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => void openAndroidExactAlarmSettings()}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-bold transition ${
+                      androidAlarmPerms?.exactAlarmGranted
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100'
+                        : 'bg-white border-amber-300 text-amber-900 hover:bg-amber-50'
+                    }`}
+                  >
+                    {androidAlarmPerms?.exactAlarmGranted ? (
+                      <Check className="w-3.5 h-3.5 text-emerald-600" />
+                    ) : (
+                      <AlarmClock className="w-3.5 h-3.5 text-amber-700" />
+                    )}
+                    {L('정밀 로컬 알람 허용', '正確なアラーム許可', 'Exact Local Alarm')}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => void openAndroidBatteryOptimizationSettings()}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-bold transition ${
+                      androidAlarmPerms?.batteryOptimizationIgnored
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100'
+                        : 'bg-white border-amber-300 text-amber-900 hover:bg-amber-50'
+                    }`}
+                  >
+                    {androidAlarmPerms?.batteryOptimizationIgnored ? (
+                      <Check className="w-3.5 h-3.5 text-emerald-600" />
+                    ) : (
+                      <BatteryCharging className="w-3.5 h-3.5 text-amber-700" />
+                    )}
+                    {L('배터리 최적화 예외', 'バッテリー最適化除外', 'Battery Unrestricted')}
+                  </button>
+                </div>
+
+                {/* Channel Custom Sound & Instant Full-Screen Preview */}
                 <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
@@ -916,11 +1337,16 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => void openAndroidBatteryOptimizationSettings()}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white border border-amber-300 hover:bg-amber-50 text-amber-900 text-[11px] font-bold transition"
+                    onClick={() =>
+                      void triggerAndroidLocalTestAlarm({
+                        lang: language,
+                        userName: user.name,
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold transition"
                   >
-                    <BatteryCharging className="w-3.5 h-3.5 text-amber-700" />
-                    {L('배터리 최적화 예외', 'バッテリー最適化除外', 'Battery Unrestricted')}
+                    <Maximize2 className="w-3.5 h-3.5" />
+                    {L('전체화면 알람 미리보기', '全画面アラーム試聴', 'Preview Full-Screen Alarm')}
                   </button>
                 </div>
               </div>

@@ -1,4 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import { syncNativeSystemBars } from '../utils/nativeBridge';
 
 export type ThemeMode = 'light' | 'dark' | 'system';
 export type ResolvedTheme = 'light' | 'dark';
@@ -37,6 +38,7 @@ export function applyResolvedTheme(mode: ThemeMode): ResolvedTheme {
       metaTheme.setAttribute('content', resolved === 'dark' ? DARK_THEME_COLOR : LIGHT_THEME_COLOR);
     }
   }
+  syncNativeSystemBars(resolved === 'dark');
   return resolved;
 }
 

@@ -34,6 +34,7 @@ import {
 import { api } from '../../api/client';
 import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
+import { triggerHaptic } from '../../utils/nativeBridge';
 import {
   CalendarEventItem,
   CalendarSubEventItem,
@@ -1650,9 +1651,7 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
       window.addEventListener('pointerup', restoreSelection);
       window.addEventListener('pointercancel', restoreSelection);
       window.addEventListener('blur', restoreSelection);
-      try {
-        navigator.vibrate?.(25);
-      } catch {}
+      triggerHaptic('medium');
       onTrigger();
     }, 450);
   };

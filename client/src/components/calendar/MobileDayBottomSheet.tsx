@@ -26,6 +26,7 @@ import {
   X,
 } from 'lucide-react';
 import { useLanguage } from '../../context/LanguageContext';
+import { triggerHaptic } from '../../utils/nativeBridge';
 import { CalendarEventItem, CalendarSubEventItem, CollabSpace, TodoSnoozePreset } from '../../types/spaces';
 import {
   formatSnoozeUntilShort,
@@ -680,9 +681,7 @@ export const MobileDayBottomSheet: React.FC<MobileDayBottomSheetProps> = ({
                       if (!cur || cur.touchId !== session.touchId) return;
                       cur.dragging = true;
                       cardDragTriggeredRef.current = true;
-                      try {
-                        navigator.vibrate?.(30);
-                      } catch {}
+                      triggerHaptic('medium');
                       callbacksRef.current.onClose();
                       callbacksRef.current.onStartCardDragMove(ev, cur.lastX, cur.lastY, 'touch');
                     }, 360);
@@ -703,9 +702,7 @@ export const MobileDayBottomSheet: React.FC<MobileDayBottomSheetProps> = ({
                       const dragY = cur ? cur.lastY : startY;
                       cardHoldStartRef.current = null;
                       cardDragTriggeredRef.current = true;
-                      try {
-                        navigator.vibrate?.(30);
-                      } catch {}
+                      triggerHaptic('medium');
                       callbacksRef.current.onClose();
                       callbacksRef.current.onStartCardDragMove(ev, dragX, dragY, 'pointer');
                     }, 360);

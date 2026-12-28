@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  Camera,
   ChevronLeft,
   ChevronRight,
   Download,
@@ -14,8 +15,10 @@ import {
   X,
   ZoomIn,
 } from 'lucide-react';
+import { getStoredToken } from '../../api/client';
 import { useLanguage } from '../../context/LanguageContext';
 import { useModalBackHandler } from '../../utils/modalHistory';
+import { downloadNativeFile, isNativeAndroidApp } from '../../utils/nativeBridge';
 import {
   formatAttachmentSize,
   getAttachmentDownloadUrl,
@@ -111,6 +114,17 @@ export const AttachmentLightbox: React.FC<AttachmentLightboxProps> = ({
           <a
             href={downloadUrl}
             download={current.original_name}
+            onClick={(e) => {
+              if (isNativeAndroidApp()) {
+                e.preventDefault();
+                void downloadNativeFile(
+                  downloadUrl,
+                  current.original_name,
+                  current.mime_type,
+                  getStoredToken()
+                );
+              }
+            }}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-xs font-medium text-white transition-colors"
             title={L('다운로드', 'ダウンロード', 'Download')}
           >
@@ -291,6 +305,17 @@ export const AttachmentGallery: React.FC<AttachmentGalleryProps> = ({
                 <a
                   href={getAttachmentDownloadUrl(file)}
                   download={file.original_name}
+                  onClick={(e) => {
+                    if (isNativeAndroidApp()) {
+                      e.preventDefault();
+                      void downloadNativeFile(
+                        getAttachmentDownloadUrl(file),
+                        file.original_name,
+                        file.mime_type,
+                        getStoredToken()
+                      );
+                    }
+                  }}
                   className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 bg-white hover:bg-emerald-50 hover:border-emerald-300 text-slate-700 hover:text-emerald-700 text-[11px] font-medium transition-colors"
                   title={L('다운로드', 'ダウンロード', 'Download')}
                 >
@@ -394,6 +419,8 @@ export const AttachmentPicker: React.FC<AttachmentPickerProps> = ({
 }) => {
   const { L } = useLanguage();
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const cameraInputRef = useRef<HTMLInputElement | null>(null);
+  const isNativeAndroid = isNativeAndroidApp();
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState<{ done: number; total: number } | null>(null);
   const [errorMsg, setErrorMsg] = useState('');
@@ -505,6 +532,18 @@ export const AttachmentPicker: React.FC<AttachmentPickerProps> = ({
         disabled={disabled || uploading}
       />
 
+      {isNativeAndroid && (
+        <input
+          ref={cameraInputRef}
+          type="file"
+          accept="image/*"
+          capture="environment"
+          onChange={(e) => void handleFileSelect(e)}
+          className="hidden"
+          disabled={disabled || uploading}
+        />
+      )}
+
       <div className="flex items-center gap-2 flex-wrap">
         <button
           type="button"
@@ -536,6 +575,21 @@ export const AttachmentPicker: React.FC<AttachmentPickerProps> = ({
               : label || L('사진/파일 첨부', '写真・ファイル添付', 'Attach files')}
           </span>
         </button>
+
+        {isNativeAndroid && (
+          <button
+            type="button"
+            onClick={() => cameraInputRef.current?.click()}
+            disabled={disabled || uploading || attachments.length >= SHARED_ATTACHMENT_MAX_FILES}
+            className={`inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 hover:text-emerald-700 hover:border-emerald-300 transition-colors disabled:opacity-50 ${
+              compact ? 'px-2 py-1 text-[11px] font-medium' : 'px-2.5 py-1.5 text-xs font-medium'
+            }`}
+            title={L('카메라로 바로 촬영', 'カメラで直接撮影', 'Take photo with camera')}
+          >
+            <Camera className="w-3.5 h-3.5" />
+            <span>{L('카메라', 'カメラ', 'Camera')}</span>
+          </button>
+        )}
 
         {!buttonOnly && !compact && (
           <span className="text-[11px] text-slate-400">

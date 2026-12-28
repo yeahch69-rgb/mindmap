@@ -82,6 +82,20 @@
     <script>
       if ('serviceWorker' in navigator) {
         window.addEventListener('load', function () {
+          var isNativeCap = Boolean(
+            window.Capacitor &&
+            typeof window.Capacitor.isNativePlatform === 'function' &&
+            window.Capacitor.isNativePlatform()
+          );
+          if (isNativeCap) {
+            navigator.serviceWorker
+              .getRegistrations()
+              .then(function (regs) {
+                regs.forEach(function (r) { r.unregister(); });
+              })
+              .catch(function () {});
+            return;
+          }
           navigator.serviceWorker
             .register('/sw.js')
             .then(function (reg) {

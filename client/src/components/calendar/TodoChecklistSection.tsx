@@ -14,6 +14,7 @@ import { useLanguage } from '../../context/LanguageContext';
 import { useContentTranslation } from '../../hooks/useContentTranslation';
 import { CalendarEventItem } from '../../types/spaces';
 import { getTodoChecklistOccurrenceProgress } from '../../utils/todoEventUtils';
+import { triggerHaptic } from '../../utils/nativeBridge';
 import { TranslateButton } from '../common/TranslateButton';
 
 interface TodoChecklistSectionProps {
@@ -72,6 +73,7 @@ export const TodoChecklistSection: React.FC<TodoChecklistSectionProps> = ({
         { title: trimmed, occurrenceDate }
       );
       setNewTitle('');
+      triggerHaptic('light');
       if (res.event) {
         onEventUpdated(res.event, res.parentTransition);
       }
@@ -90,12 +92,16 @@ export const TodoChecklistSection: React.FC<TodoChecklistSectionProps> = ({
   const handleToggle = async (itemId: number, nextChecked: boolean) => {
     if (togglingId !== null) return;
     setError('');
+    triggerHaptic('light');
     try {
       setTogglingId(itemId);
       const res = await api.post<{ event: CalendarEventItem; parentTransition?: string }>(
         `/spaces/${spaceId}/events/${event.id}/todo-checklist/${itemId}/toggle`,
         { occurrenceDate, checked: nextChecked }
       );
+      if (res.parentTransition === 'auto_completed') {
+        triggerHaptic('success');
+      }
       if (res.event) {
         onEventUpdated(res.event, res.parentTransition);
       }

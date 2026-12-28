@@ -2,7 +2,12 @@ import React, { createContext, useCallback, useContext, useEffect, useState } fr
 import { api, getStoredToken, setStoredToken } from '../api/client';
 import { AuthUser } from '../types';
 import { ensurePushSubscriptionSynced } from '../utils/pushSync';
-import { installNativePushListeners, isNativeAndroidApp } from '../utils/nativeBridge';
+import {
+  clearNativeLocalAlarms,
+  installNativePushListeners,
+  isNativeAndroidApp,
+  stopNativeForegroundAlarm,
+} from '../utils/nativeBridge';
 
 export const FONT_SCALE_MOBILE_BREAKPOINT = 1024;
 const FONT_PERCENT_STORAGE_KEYS = {
@@ -217,6 +222,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const logout = () => {
+    stopNativeForegroundAlarm();
+    void clearNativeLocalAlarms();
     setStoredToken(null);
     setCachedUser(null);
     setUser(null);

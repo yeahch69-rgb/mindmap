@@ -18,6 +18,11 @@ import {
   startTodoAlarmSound,
   stopTodoAlarmSound,
 } from '../../utils/todoAlarmAudio';
+import {
+  cancelNativeLocalAlarm,
+  scheduleNativeLocalAlarmsSync,
+  syncNativeLocalAlarmsFromServer,
+} from '../../utils/nativeBridge';
 import { formatTodoNagIntervalLabel, formatTodoOverdueLabel } from '../../utils/todoEventUtils';
 import { Modal } from '../common/Modal';
 import { Button } from '../common/Button';
@@ -84,19 +89,25 @@ export const TodoAlarmModalHost: React.FC<TodoAlarmModalHostProps> = ({
     }
 
     void fetchDueAlarms();
+    void syncNativeLocalAlarmsFromServer();
     const timer = window.setInterval(() => {
       void fetchDueAlarms();
     }, 30_000);
+    const localSyncTimer = window.setInterval(() => {
+      void syncNativeLocalAlarmsFromServer();
+    }, 5 * 60_000);
 
     const onVisibility = () => {
       if (document.visibilityState === 'visible') {
         void fetchDueAlarms();
+        scheduleNativeLocalAlarmsSync(300);
       }
     };
     document.addEventListener('visibilitychange', onVisibility);
 
     return () => {
       window.clearInterval(timer);
+      window.clearInterval(localSyncTimer);
       document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [user, fetchDueAlarms]);
@@ -118,10 +129,12 @@ export const TodoAlarmModalHost: React.FC<TodoAlarmModalHostProps> = ({
       });
       startTodoAlarmSound();
       setSoundPlaying(true);
+      scheduleNativeLocalAlarmsSync(500);
     };
 
     const onSpaceUpdated = () => {
       void fetchDueAlarms();
+      scheduleNativeLocalAlarmsSync(500);
     };
 
     window.addEventListener('pj-todo-alarm-due', onTodoAlarmDue);
@@ -130,6 +143,7 @@ export const TodoAlarmModalHost: React.FC<TodoAlarmModalHostProps> = ({
     const onSwMessage = (event: MessageEvent) => {
       if (event.data?.type === 'TODO_ALARM_UPDATED') {
         void fetchDueAlarms();
+        scheduleNativeLocalAlarmsSync(400);
         onMutated?.();
       }
     };
@@ -167,6 +181,8 @@ export const TodoAlarmModalHost: React.FC<TodoAlarmModalHostProps> = ({
         occurrenceDate: alarm.occurrence_date,
         completed: true,
       });
+      void cancelNativeLocalAlarm(`todo:${alarm.event_id}:${alarm.occurrence_date}`);
+      scheduleNativeLocalAlarmsSync(400);
       removeAlarmLocally(alarm.event_id, alarm.occurrence_date);
       onMutated?.();
     } finally {
@@ -182,6 +198,7 @@ export const TodoAlarmModalHost: React.FC<TodoAlarmModalHostProps> = ({
         occurrenceDate: alarm.occurrence_date,
         preset,
       });
+      scheduleNativeLocalAlarmsSync(300);
       removeAlarmLocally(alarm.event_id, alarm.occurrence_date);
       onMutated?.();
     } finally {

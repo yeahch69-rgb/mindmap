@@ -12,6 +12,7 @@ import { getJstDateStr, getJstDateTimeStr, getJstTimeStr } from '../utils/jstTim
 import {
   getDueTodoAlarmsForUser,
   getTodoActionSecret,
+  getUpcomingLocalAlarmsForUser,
   PushNotificationPayload,
   sendPushToUsers,
 } from '../utils/webPush.js';
@@ -25,6 +26,7 @@ import {
   computeSnoozeUntilJst,
   normalizeTodoCompletionMode,
   normalizeTodoNagInterval,
+  parseJstDateTimeToEpochMin,
   verifyTodoActionToken,
 } from '../utils/sharedTodoAlarm.js';
 import {
@@ -1317,14 +1319,21 @@ router.post('/todo-quick-action', (req: Request, res: Response) => {
     return;
   }
 
-  if (action === 'snooze_10m') {
+  if (action === 'snooze_10m' || action === 'snooze_30m' || action === 'snooze_60m' || action === 'snooze_tomorrow_9am') {
     const todayBaseMin = ymdToEpochMinutes(todayJst);
     const nowMinOfDay = parseReminderTimeMinutes(nowHHMM);
     if (todayBaseMin === null || nowMinOfDay === null) {
       res.status(500).json({ error: '시각 계산 오류' });
       return;
     }
-    const snoozedUntil = computeSnoozeUntilJst({ preset: '10m' }, todayBaseMin + nowMinOfDay, todayJst);
+    const presetMap: Record<string, string> = {
+      snooze_10m: '10m',
+      snooze_30m: '30m',
+      snooze_60m: '60m',
+      snooze_tomorrow_9am: 'tomorrow_9am',
+    };
+    const preset = presetMap[action] || '10m';
+    const snoozedUntil = computeSnoozeUntilJst({ preset }, todayBaseMin + nowMinOfDay, todayJst);
     db.prepare(`
       INSERT INTO calendar_todo_snoozes (event_id, occurrence_date, user_id, snoozed_until, updated_at)
       VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
@@ -1332,8 +1341,11 @@ router.post('/todo-quick-action', (req: Request, res: Response) => {
       DO UPDATE SET snoozed_until = excluded.snoozed_until, updated_at = CURRENT_TIMESTAMP
     `).run(eid, occ, uid, snoozedUntil);
 
+    const snoozedEpochMin = parseJstDateTimeToEpochMin(snoozedUntil);
+    const snoozedUntilMs = snoozedEpochMin !== null ? (snoozedEpochMin - 9 * 60) * 60_000 : null;
+
     broadcastSpaceUpdate(sid, 'todo_snoozed', { eventId: eid, occurrenceDate: occ, userId: uid, snoozedUntil });
-    res.json({ ok: true, action: 'snooze_10m', snoozed_until: snoozedUntil });
+    res.json({ ok: true, action, snoozed_until: snoozedUntil, snoozed_until_ms: snoozedUntilMs });
     return;
   }
 
@@ -2161,6 +2173,13 @@ router.get('/all/events', (req: Request, res: Response) => {
 router.get('/todo-alarms/due', (req: Request, res: Response) => {
   const alarms = getDueTodoAlarmsForUser(req.user!.id);
   res.json({ alarms });
+});
+
+router.get('/todo-alarms/upcoming', (req: Request, res: Response) => {
+  const rawDays = Number(req.query?.days);
+  const days = Number.isFinite(rawDays) ? Math.min(30, Math.max(1, Math.round(rawDays))) : 14;
+  const alarms = getUpcomingLocalAlarmsForUser(req.user!.id, days);
+  res.json({ serverNowMs: Date.now(), alarms });
 });
 
 router.get('/:spaceId/events', (req: Request, res: Response) => {

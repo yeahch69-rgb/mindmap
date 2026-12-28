@@ -17,4 +17,4 @@ android/local.properties
 *.keystore
 *.jks
 *.apk
-!client/public/downloads/MindSync-v1.0.apk
+!client/public/downloads/*.apk

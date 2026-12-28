@@ -9,6 +9,7 @@ export interface FcmPushDispatchInput {
   tag: string;
   extraData?: Record<string, unknown>;
   resolveForLanguage: (lang: string) => { title: string; body: string };
+  resolveExtraDataForLanguage?: (lang: string) => Record<string, unknown>;
 }
 
 export function isFcmConfigured(): boolean {
@@ -59,39 +60,60 @@ export async function sendFcmPushToUsers(
 
   await Promise.all(
     rows.map(async (row) => {
-      const resolved = input.resolveForLanguage(row.language);
+      const lang = row.language === 'ja' || row.language === 'en' ? row.language : 'ko';
+      const resolved = input.resolveForLanguage(lang);
+      const localizedExtra = input.resolveExtraDataForLanguage
+        ? input.resolveExtraDataForLanguage(lang)
+        : {};
       const dataPayload = stringifyDataMap({
+        type: isAlarm ? 'todo_alarm' : 'general',
+        title: resolved.title || 'MindSync',
+        body: resolved.body || '',
+        lang,
         url: input.url,
         tag: input.tag,
         channelId: input.channelId,
         ...(input.extraData || {}),
+        ...localizedExtra,
       });
 
-      const fcmMessage = {
-        message: {
-          token: row.token,
-          notification: {
-            title: resolved.title || 'MindSync',
-            body: resolved.body || '',
-          },
-          data: dataPayload,
-          android: {
-            priority: 'HIGH',
-            ttl: isAlarm ? '1800s' : '86400s',
-            notification: {
-              channel_id: input.channelId,
-              sound: isAlarm ? 'todo_alarm_chime' : 'general_chime',
-              tag: input.tag,
-              notification_priority: isAlarm ? 'PRIORITY_MAX' : 'PRIORITY_HIGH',
-              visibility: 'PUBLIC',
-              default_vibrate_timings: false,
-              vibrate_timings: isAlarm
-                ? ['0s', '0.3s', '0.12s', '0.3s', '0.12s', '0.5s', '0.15s', '0.3s']
-                : ['0s', '0.14s', '0.08s', '0.14s'],
+      // For todo alarms on Android, send a Data-Only high-priority FCM payload so
+      // MindSyncMessagingService.onMessageReceived() ALWAYS runs even when the app
+      // is killed or screen is locked, enabling looping sound + FullScreenIntent UI + quick actions.
+      const fcmMessage = isAlarm
+        ? {
+            message: {
+              token: row.token,
+              data: dataPayload,
+              android: {
+                priority: 'HIGH',
+                ttl: '1800s',
+              },
             },
-          },
-        },
-      };
+          }
+        : {
+            message: {
+              token: row.token,
+              notification: {
+                title: resolved.title || 'MindSync',
+                body: resolved.body || '',
+              },
+              data: dataPayload,
+              android: {
+                priority: 'HIGH',
+                ttl: '86400s',
+                notification: {
+                  channel_id: input.channelId,
+                  sound: 'general_chime',
+                  tag: input.tag,
+                  notification_priority: 'PRIORITY_HIGH',
+                  visibility: 'PUBLIC',
+                  default_vibrate_timings: false,
+                  vibrate_timings: ['0s', '0.14s', '0.08s', '0.14s'],
+                },
+              },
+            },
+          };
 
       try {
         const res = await fetch(endpoint, {

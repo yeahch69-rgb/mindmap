@@ -20,7 +20,15 @@ import { SharedCalendarPage } from './components/calendar/SharedCalendarPage';
 import { TodoAlarmModalHost } from './components/calendar/TodoAlarmModalHost';
 import { SharedThoughtsPage } from './components/thoughts/SharedThoughtsPage';
 import { ProjectJournal } from './pages/ProjectJournal';
+import { NativeShareModal } from './components/common/NativeShareModal';
+import { NativeForceUpdateGate } from './components/common/NativeForceUpdateGate';
 import { CollabSpace, MainNavTab, MyPendingJoinRequest, ProjectJumpFocusTarget, SpaceSelection } from './types/spaces';
+import {
+  consumePendingNativeOpenUrl,
+  consumePendingNativeShare,
+  installNativeBackButtonHandler,
+  NativeSharePayload,
+} from './utils/nativeBridge';
 
 const ACTIVE_TAB_KEY = 'pj_active_tab';
 const ACTIVE_SPACE_KEY = 'pj_active_space_id';
@@ -148,6 +156,7 @@ const AppShell: React.FC = () => {
 
   const [deferredInstallPrompt, setDeferredInstallPrompt] =
     useState<BeforeInstallPromptEvent | null>(null);
+  const [nativeSharePayload, setNativeSharePayload] = useState<NativeSharePayload | null>(null);
 
   const setActiveTab = useCallback((tab: MainNavTab) => {
     setActiveTabState(tab);
@@ -410,40 +419,105 @@ const AppShell: React.FC = () => {
     };
   }, []);
 
-  // Service Worker Push Notification Click Navigation
-  useEffect(() => {
-    if (!('serviceWorker' in navigator)) return;
-    const onSwMessage = (event: MessageEvent) => {
-      if (event.data?.type === 'MINDMAP_OPEN_PROJECT' && event.data?.url) {
-        try {
-          const parsedUrl = new URL(event.data.url, window.location.origin);
-          const pid = Number(parsedUrl.searchParams.get('project'));
-          const tab = parsedUrl.searchParams.get('tab');
-          const space = Number(parsedUrl.searchParams.get('space'));
-          const evId = Number(parsedUrl.searchParams.get('event'));
-          const thId = Number(parsedUrl.searchParams.get('thought'));
-          const focusDate = parsedUrl.searchParams.get('date');
+  // Unified zero-reload SPA jump for Service Worker push clicks, Android FCM taps, and TodoAlarmActivity deep links
+  const navigateFromInternalUrl = useCallback(
+    (rawUrl: string): boolean => {
+      if (!rawUrl) return false;
+      try {
+        const parsedUrl = new URL(rawUrl, window.location.origin);
+        const pid = Number(parsedUrl.searchParams.get('project'));
+        const tab = parsedUrl.searchParams.get('tab');
+        const space = Number(parsedUrl.searchParams.get('space'));
+        const evId = Number(parsedUrl.searchParams.get('event'));
+        const thId = Number(parsedUrl.searchParams.get('thought'));
+        const focusDate = parsedUrl.searchParams.get('date');
 
-          if (tab === 'calendar' || tab === 'thoughts') {
-            setActiveTab(tab);
-            if (Number.isFinite(space) && space > 0) setActiveSpaceId(space);
-            if (focusDate && /^\d{4}-\d{2}-\d{2}$/.test(focusDate)) setCalendarFocusDate(focusDate);
-            if (Number.isFinite(evId) && evId > 0) setCalendarFocusEventId(evId);
-            if (Number.isFinite(thId) && thId > 0) setThoughtFocusId(thId);
-          } else if (Number.isFinite(pid) && pid > 0) {
-            setActiveTab('mindmap');
-            setInitialProjectId(pid);
-          }
-        } catch {
-          // ignore invalid url
+        if (tab === 'calendar' || tab === 'thoughts') {
+          setActiveTab(tab);
+          if (Number.isFinite(space) && space > 0) setActiveSpaceId(space);
+          if (focusDate && /^\d{4}-\d{2}-\d{2}$/.test(focusDate)) setCalendarFocusDate(focusDate);
+          if (Number.isFinite(evId) && evId > 0) setCalendarFocusEventId(evId);
+          if (Number.isFinite(thId) && thId > 0) setThoughtFocusId(thId);
+          return true;
         }
+        if (Number.isFinite(pid) && pid > 0) {
+          setActiveTab('mindmap');
+          setInitialProjectId(pid);
+          return true;
+        }
+        if (parsedUrl.pathname === '/' && !parsedUrl.search) {
+          return true;
+        }
+      } catch {
+        // ignore invalid url
+      }
+      return false;
+    },
+    [setActiveTab, setActiveSpaceId]
+  );
+
+  // Service Worker + Native Android Zero-Reload Push/Alarm Navigation
+  useEffect(() => {
+    const onNativeNavigate = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ url?: string }>).detail;
+      if (detail?.url && navigateFromInternalUrl(detail.url)) {
+        ev.preventDefault();
       }
     };
-    navigator.serviceWorker.addEventListener('message', onSwMessage);
-    return () => {
-      navigator.serviceWorker.removeEventListener('message', onSwMessage);
+    window.addEventListener('pj-native-navigate', onNativeNavigate);
+
+    void consumePendingNativeOpenUrl().then((pendingUrl) => {
+      if (pendingUrl) {
+        navigateFromInternalUrl(pendingUrl);
+      }
+    });
+
+    const onSwMessage = (event: MessageEvent) => {
+      if (event.data?.type === 'MINDMAP_OPEN_PROJECT' && event.data?.url) {
+        navigateFromInternalUrl(String(event.data.url));
+      }
     };
-  }, [setActiveTab, setActiveSpaceId]);
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('message', onSwMessage);
+    }
+
+    return () => {
+      window.removeEventListener('pj-native-navigate', onNativeNavigate);
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.removeEventListener('message', onSwMessage);
+      }
+    };
+  }, [navigateFromInternalUrl]);
+
+  // Android Hardware Back Button (Modal -> Project Detail -> Double-tap Exit Toast)
+  useEffect(() => {
+    return installNativeBackButtonHandler({
+      getExitToastMessage: () =>
+        L(
+          '한 번 더 누르면 MindSync가 종료됩니다.',
+          'もう一度押すとMindSyncを終了します。',
+          'Press back again to exit MindSync.'
+        ),
+    });
+  }, [L]);
+
+  // Android Share Target (ACTION_SEND / ACTION_SEND_MULTIPLE)
+  useEffect(() => {
+    if (!user) return;
+    const onNativeShare = (ev: Event) => {
+      const detail = (ev as CustomEvent<NativeSharePayload>).detail;
+      if (detail) setNativeSharePayload(detail);
+    };
+    window.addEventListener('pj-native-share-received', onNativeShare);
+
+    void consumePendingNativeShare().then((pending) => {
+      if (pending) setNativeSharePayload(pending);
+    });
+
+    return () => {
+      window.removeEventListener('pj-native-share-received', onNativeShare);
+    };
+  }, [user]);
 
   const handleInstallPwa = useCallback(async (): Promise<boolean> => {
     if (!deferredInstallPrompt) return false;
@@ -939,6 +1013,23 @@ const AppShell: React.FC = () => {
           void loadSpaces();
         }}
       />
+
+      <NativeShareModal
+        payload={nativeSharePayload}
+        spaces={spaces}
+        defaultSpaceId={activeSpace?.id ?? lastIndividualSpaceId ?? spaces[0]?.id ?? null}
+        onClose={() => setNativeSharePayload(null)}
+        onSavedToThoughts={(spaceId) => {
+          setActiveSpaceId(spaceId);
+          setActiveTab('thoughts');
+          setRealtimeTick((t) => t + 1);
+          void loadSpaces();
+        }}
+        onSavedToInbox={() => {
+          setActiveTab('mindmap');
+          setRealtimeTick((t) => t + 1);
+        }}
+      />
     </div>
   );
 };
@@ -947,9 +1038,11 @@ export function App() {
   return (
     <ThemeProvider>
       <LanguageProvider>
-        <AuthProvider>
-          <AppShell />
-        </AuthProvider>
+        <NativeForceUpdateGate>
+          <AuthProvider>
+            <AppShell />
+          </AuthProvider>
+        </NativeForceUpdateGate>
       </LanguageProvider>
     </ThemeProvider>
   );

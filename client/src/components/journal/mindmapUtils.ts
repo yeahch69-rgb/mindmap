@@ -1,4 +1,5 @@
 import { EntryType, FreeMapEdge, JournalEntry, JournalIdea, JournalProject, PortSide, TurnState } from './types';
+import { isNativeAndroidApp, saveNativeDataUrlImage } from '../../utils/nativeBridge';
 
 export const PORT_SIDES: PortSide[] = ['top', 'right', 'bottom', 'left'];
 export const ROOT_SUBTOPIC_KEY = 'root-subtopic';
@@ -1078,9 +1079,14 @@ export function downloadMindMapAsPng(
   ctx.restore();
 
   const url = canvas.toDataURL('image/png');
+  const finalName = filename.endsWith('.png') ? filename : `${filename}.png`;
+  if (isNativeAndroidApp()) {
+    void saveNativeDataUrlImage(url, finalName);
+    return;
+  }
   const a = document.createElement('a');
   a.href = url;
-  a.download = filename.endsWith('.png') ? filename : `${filename}.png`;
+  a.download = finalName;
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);

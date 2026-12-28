@@ -241,6 +241,27 @@ export function hasOpenModal(): boolean {
 }
 
 /**
+ * Closes the topmost registered modal/sheet/overlay.
+ * Returns true if a modal was closed, false if no modal was open.
+ */
+export function closeTopModal(): boolean {
+  if (liveStack.length === 0) return false;
+  if (hasActiveModalHistoryEntry()) {
+    window.history.back();
+    return true;
+  }
+  const top = liveStack[liveStack.length - 1];
+  liveStack = liveStack.slice(0, -1);
+  scheduleReconcile();
+  try {
+    top.onClose();
+  } catch {
+    // ignore modal close handler error
+  }
+  return true;
+}
+
+/**
  * Returns true if the current browser history entry is owned by a modal/overlay.
  */
 export function hasActiveModalHistoryEntry(): boolean {
