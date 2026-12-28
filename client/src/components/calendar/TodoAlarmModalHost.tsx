@@ -231,8 +231,8 @@ export const TodoAlarmModalHost: React.FC<TodoAlarmModalHostProps> = ({
         </div>
       }
     >
-      <div className="space-y-3">
-        <div className="space-y-2.5 max-h-[60vh] overflow-y-auto">
+      <div className="space-y-3 pb-2 safe-bottom">
+        <div className="space-y-2.5">
           {ringingAlarms.map((alarm) => {
             const rowKey = `${alarm.event_id}:${alarm.occurrence_date}`;
             const isBusy = busyKey === rowKey;
