@@ -140,6 +140,7 @@ interface CalendarMonthPaneProps {
   shiftBadgesByDate?: Record<string, CompactShiftBadge>;
   spacesById?: Map<number, CollabSpace>;
   showSpaceBadge?: boolean;
+  showSpaceDot?: boolean;
   weekdays: string[];
   todayStr: string;
   selectedDate: string;
@@ -177,6 +178,7 @@ const CalendarMonthPane = React.memo<CalendarMonthPaneProps>(
     shiftBadgesByDate,
     spacesById,
     showSpaceBadge = false,
+    showSpaceDot = true,
     weekdays,
     todayStr,
     selectedDate,
@@ -496,7 +498,7 @@ const CalendarMonthPane = React.memo<CalendarMonthPaneProps>(
                                   todoState?.isOverdue ? 'ring-1 ring-rose-500' : ''
                                 }`}
                               >
-                                {evSpace && !bar.continuesBefore && (
+                                {showSpaceDot && evSpace && !bar.continuesBefore && (
                                   <span
                                     className="w-1.5 h-1.5 rounded-full shrink-0 ring-1 ring-white/85"
                                     style={{ backgroundColor: evSpace.color }}
@@ -646,6 +648,45 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
     },
     [user?.id]
   );
+  const [showSpaceDot, setShowSpaceDot] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('pj_calendar_show_space_dot') !== '0';
+    } catch {
+      return true;
+    }
+  });
+  const handleToggleShowSpaceDot = useCallback(() => {
+    setShowSpaceDot((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('pj_calendar_show_space_dot', next ? '1' : '0');
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
+  const toolbarRef = useRef<HTMLDivElement | null>(null);
+  const [showStickyMonthBar, setShowStickyMonthBar] = useState(false);
+  useEffect(() => {
+    if (!hasContext) {
+      setShowStickyMonthBar(false);
+      return;
+    }
+    const updateSticky = () => {
+      const el = toolbarRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      setShowStickyMonthBar(rect.bottom <= 52);
+    };
+    updateSticky();
+    window.addEventListener('scroll', updateSticky, { passive: true });
+    window.addEventListener('resize', updateSticky, { passive: true });
+    return () => {
+      window.removeEventListener('scroll', updateSticky);
+      window.removeEventListener('resize', updateSticky);
+    };
+  }, [hasContext]);
   const [detailAnniversary, setDetailAnniversary] = useState<{
     anniversary: SpaceAnniversary;
     occurrence: AnniversaryOccurrence | null;
@@ -2083,6 +2124,85 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
 
   return (
     <div className="space-y-3 pb-20 lg:pb-6">
+      {/* Auto-appearing Sticky Mini Month Bar (zero layout height so scrolling never jumps) */}
+      <div
+        aria-hidden={!showStickyMonthBar}
+        className="sticky top-[49px] z-20 h-0 overflow-visible pointer-events-none"
+      >
+        <div
+          className={`pt-1.5 transition-all duration-200 ${
+            showStickyMonthBar
+              ? 'opacity-100 translate-y-0 pointer-events-auto'
+              : 'opacity-0 -translate-y-2 pointer-events-none'
+          }`}
+        >
+          <div className="bg-white/95 backdrop-blur border border-ivory-300 rounded-xl px-2.5 sm:px-3 py-1 shadow-sm flex items-center justify-between gap-2">
+            <button
+              type="button"
+              tabIndex={showStickyMonthBar ? 0 : -1}
+              onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
+              className="flex items-center gap-1.5 min-w-0 max-w-[34%] text-left hover:opacity-80 transition"
+              title={L('상단으로 이동', '上部へ戻る', 'Scroll to top')}
+            >
+              {isAllSpaces ? (
+                <span className="w-2.5 h-2.5 rounded-full shrink-0 bg-gradient-to-tr from-forest-700 via-sky-600 to-rose-500" />
+              ) : (
+                <span
+                  className="w-2.5 h-2.5 rounded-full shrink-0"
+                  style={{ backgroundColor: activeSpace!.color }}
+                />
+              )}
+              <span className="text-[11px] font-bold text-charcoal-600 truncate">
+                {isAllSpaces ? L('전체', 'すべて', 'All') : activeSpace!.name}
+              </span>
+            </button>
+
+            <div className="flex items-center gap-0.5 bg-ivory-100 rounded-lg p-0.5 border border-ivory-200 shrink-0">
+              <button
+                type="button"
+                tabIndex={showStickyMonthBar ? 0 : -1}
+                onClick={goPrevMonth}
+                className="p-1 rounded-md hover:bg-white text-charcoal-700 transition"
+                title={L('이전 달', '前月', 'Previous month')}
+              >
+                <ChevronLeft className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                tabIndex={showStickyMonthBar ? 0 : -1}
+                onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
+                className="px-2 text-xs sm:text-sm font-bold text-charcoal-900 tabular-nums whitespace-nowrap"
+                title={L('상단으로 이동', '上部へ戻る', 'Scroll to top')}
+              >
+                {language === 'en'
+                  ? `${headerYM.year}-${String(headerYM.month0 + 1).padStart(2, '0')}`
+                  : language === 'ja'
+                    ? `${headerYM.year}年 ${headerYM.month0 + 1}月`
+                    : `${headerYM.year}년 ${headerYM.month0 + 1}월`}
+              </button>
+              <button
+                type="button"
+                tabIndex={showStickyMonthBar ? 0 : -1}
+                onClick={goNextMonth}
+                className="p-1 rounded-md hover:bg-white text-charcoal-700 transition"
+                title={L('다음 달', '翌月', 'Next month')}
+              >
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <button
+              type="button"
+              tabIndex={showStickyMonthBar ? 0 : -1}
+              onClick={goToday}
+              className="px-2 py-1 rounded-lg bg-white hover:bg-ivory-100 border border-ivory-300 text-[11px] font-bold text-charcoal-700 shrink-0 transition"
+            >
+              {L('오늘', '今日', 'Today')}
+            </button>
+          </div>
+        </div>
+      </div>
+
       {/* Toast feedback */}
       {toastMsg && (
         <div className="fixed bottom-20 lg:bottom-6 left-4 right-4 sm:left-auto sm:max-w-sm z-50 px-4 py-2.5 rounded-xl bg-charcoal-900 text-white text-xs font-bold shadow-xl flex items-center gap-2 break-words">
@@ -2092,8 +2212,9 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
 
       {/* Top Toolbar */}
       <div
+        ref={toolbarRef}
         data-tour="calendar-space-month-bar"
-        className="bg-white rounded-2xl border border-ivory-300 px-3 sm:px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 shadow-2xs"
+        className="!mt-0 bg-white rounded-2xl border border-ivory-300 px-3 sm:px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 shadow-2xs"
       >
         {/* Left: Space Switcher (especially handy on mobile/tablet!) + Month controls */}
         <div className="flex flex-wrap items-center gap-2 min-w-0">
@@ -2165,8 +2286,36 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
           </button>
         </div>
 
-        {/* Right: Actions (Linked Project(s), Feed Bell, Space Settings, Add Event) */}
+        {/* Right: Actions (Space Dot Toggle in All view, Linked Project(s), Feed Bell, Space Settings, Add Event) */}
         <div className="flex items-center gap-1.5 flex-wrap">
+          {isAllSpaces && (
+            <button
+              type="button"
+              role="switch"
+              aria-checked={showSpaceDot}
+              onClick={handleToggleShowSpaceDot}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-bold border transition ${
+                showSpaceDot
+                  ? 'bg-forest-50 hover:bg-forest-100 text-forest-900 border-forest-300'
+                  : 'bg-ivory-100 hover:bg-ivory-200 text-charcoal-500 border-ivory-300'
+              }`}
+              title={L(
+                '전체 보기에서 일정 앞 스페이스 대표색 점 표시 켜기/끄기',
+                '全体表示で予定の前のスペース色ドットを表示/非表示',
+                'Toggle space color dot on events in All Spaces view'
+              )}
+            >
+              <span
+                className={`w-2.5 h-2.5 rounded-full shrink-0 transition ${
+                  showSpaceDot
+                    ? 'bg-gradient-to-tr from-forest-700 via-sky-600 to-rose-500 ring-1 ring-white/80'
+                    : 'border-2 border-dashed border-charcoal-400 bg-transparent'
+                }`}
+              />
+              <span>{L('스페이스 점', 'スペース点', 'Space Dot')}</span>
+            </button>
+          )}
+
           {!isAllSpaces && activeSpace && (
             <LinkedProjectsHeaderControl
               space={activeSpace}
@@ -2378,6 +2527,7 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
                 shiftBadgesByDate={shiftBadgesByDate}
                 spacesById={spacesById}
                 showSpaceBadge={isAllSpaces}
+                showSpaceDot={showSpaceDot}
                 weekdays={weekdays}
                 todayStr={todayStr}
                 selectedDate={selectedDate}
@@ -2403,6 +2553,7 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
                 shiftBadgesByDate={shiftBadgesByDate}
                 spacesById={spacesById}
                 showSpaceBadge={isAllSpaces}
+                showSpaceDot={showSpaceDot}
                 weekdays={weekdays}
                 todayStr={todayStr}
                 selectedDate={selectedDate}
@@ -2451,6 +2602,7 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
                 shiftBadgesByDate={shiftBadgesByDate}
                 spacesById={spacesById}
                 showSpaceBadge={isAllSpaces}
+                showSpaceDot={showSpaceDot}
                 weekdays={weekdays}
                 todayStr={todayStr}
                 selectedDate={selectedDate}
