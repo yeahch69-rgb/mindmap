@@ -1,7 +1,7 @@
 {
   "id": "/",
-  "name": "프로젝트 마인드맵",
-  "short_name": "마인드맵",
+  "name": "MindSync",
+  "short_name": "MindSync",
   "description": "중장기 프로젝트의 의도·대화·턴·마인드맵 트래커",
   "start_url": "/",
   "scope": "/",

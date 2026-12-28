@@ -5,9 +5,9 @@ import { Language } from '../types';
 const LANG_KEY = 'pj_language';
 
 const APP_TITLES: Record<Language, string> = {
-  ko: '프로젝트 마인드맵 (Project Mindmap)',
-  ja: 'プロジェクトマインドマップ (Project Mindmap)',
-  en: 'Project Mindmap',
+  ko: 'MindSync',
+  ja: 'MindSync',
+  en: 'MindSync',
 };
 
 function detectInitialLanguage(): Language {

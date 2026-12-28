@@ -1,4 +1,10 @@
 import { api } from '../api/client';
+import {
+  getNativeNotificationPermission,
+  isNativeAndroidApp,
+  syncNativeAndroidPush,
+  unregisterNativeAndroidPush,
+} from './nativeBridge';
 
 function urlB64ToUint8Array(base64String: string): Uint8Array {
   const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
@@ -12,12 +18,23 @@ function urlB64ToUint8Array(base64String: string): Uint8Array {
 }
 
 export function isPushSupported(): boolean {
+  if (isNativeAndroidApp()) return true;
   return (
     typeof window !== 'undefined' &&
     'serviceWorker' in navigator &&
     'PushManager' in window &&
     'Notification' in window
   );
+}
+
+export async function getCurrentPushPermissionState(): Promise<string> {
+  if (isNativeAndroidApp()) {
+    return getNativeNotificationPermission();
+  }
+  if (typeof Notification !== 'undefined') {
+    return Notification.permission;
+  }
+  return 'unsupported';
 }
 
 function getDeviceInfo(): string {
@@ -32,6 +49,10 @@ function getDeviceInfo(): string {
 export async function ensurePushSubscriptionSynced(
   requestPermissionIfDefault = false
 ): Promise<{ ok: boolean; reason?: 'unsupported' | 'denied' | 'default' | 'no-vapid' | 'error' }> {
+  if (isNativeAndroidApp()) {
+    return syncNativeAndroidPush(requestPermissionIfDefault);
+  }
+
   try {
     if (!isPushSupported()) {
       return { ok: false, reason: 'unsupported' };
@@ -82,6 +103,11 @@ export async function ensurePushSubscriptionSynced(
 }
 
 export async function unsubscribeCurrentPush(): Promise<void> {
+  if (isNativeAndroidApp()) {
+    await unregisterNativeAndroidPush();
+    return;
+  }
+
   try {
     let endpoint: string | undefined;
     if ('serviceWorker' in navigator) {

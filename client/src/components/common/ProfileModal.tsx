@@ -1,8 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import {
   AlertCircle,
+  BatteryCharging,
   Bell,
   BellOff,
+  BellRing,
   CalendarDays,
   Check,
   Cloud,
@@ -19,6 +21,7 @@ import {
   Smartphone,
   Sun,
   User,
+  Volume2,
   X,
 } from 'lucide-react';
 import { api } from '../../api/client';
@@ -32,9 +35,24 @@ import { useLanguage } from '../../context/LanguageContext';
 import { ThemeMode, useTheme } from '../../context/ThemeContext';
 import {
   ensurePushSubscriptionSynced,
+  getCurrentPushPermissionState,
   isPushSupported,
   unsubscribeCurrentPush,
 } from '../../utils/pushSync';
+import {
+  isNativeAndroidApp,
+  openAndroidBatteryOptimizationSettings,
+  openAndroidNotificationChannelSettings,
+} from '../../utils/nativeBridge';
+import {
+  getTodoAlarmSoundPreset,
+  getTodoAlarmSoundVolume,
+  previewTodoAlarmSound,
+  setTodoAlarmSoundPreset,
+  setTodoAlarmSoundVolume,
+  TODO_ALARM_SOUND_PRESETS,
+  TodoAlarmSoundPreset,
+} from '../../utils/todoAlarmAudio';
 import { useModalBackHandler } from '../../utils/modalHistory';
 
 export interface BeforeInstallPromptEvent extends Event {
@@ -83,6 +101,11 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
     null
   );
 
+  // Foreground alarm sound settings (works on Web/PWA & Android APK)
+  const [alarmPreset, setAlarmPreset] = useState<TodoAlarmSoundPreset>(getTodoAlarmSoundPreset);
+  const [alarmVolume, setAlarmVolume] = useState<number>(getTodoAlarmSoundVolume);
+  const isNativeAndroid = isNativeAndroidApp();
+
   // Cloud sync states
   const [cloudSync, setCloudSync] = useState<{
     enabled: boolean;
@@ -114,19 +137,18 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
     setDesktopPercent(parseFontScalePercent(user.fontSize));
     setMobilePercent(parseFontScalePercent(user.mobileFontSize || user.fontSize));
     setPushEnabled(user.pushEnabled !== false);
+    setAlarmPreset(getTodoAlarmSoundPreset());
+    setAlarmVolume(getTodoAlarmSoundVolume());
     setSaveMessage(null);
     setPushFeedback(null);
 
     const standalone =
+      isNativeAndroid ||
       window.matchMedia('(display-mode: standalone)').matches ||
       Boolean((navigator as unknown as { standalone?: boolean }).standalone);
     setIsStandalone(standalone);
 
-    if (typeof Notification !== 'undefined') {
-      setPermissionState(Notification.permission);
-    } else {
-      setPermissionState('unsupported');
-    }
+    void getCurrentPushPermissionState().then((perm) => setPermissionState(perm));
 
     api
       .get<{ subscribedCount: number; pushEnabled: boolean }>('/push/status')
@@ -208,17 +230,21 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
     setPushFeedback(null);
     try {
       const result = await ensurePushSubscriptionSynced(true);
-      if (typeof Notification !== 'undefined') {
-        setPermissionState(Notification.permission);
-      }
+      setPermissionState(await getCurrentPushPermissionState());
       if (!result.ok) {
         const msg =
           result.reason === 'denied'
-            ? L(
-                '브라우저 알림 권한이 차단되어 있습니다. 주소창 왼쪽 자물쇠 아이콘에서 알림을 허용해주세요.',
-                'ブラウザの通知権限がブロックされています。URLバー左側のアイコンから通知を許可してください。',
-                'Browser notifications are blocked. Allow notifications from your browser site settings.'
-              )
+            ? isNativeAndroid
+              ? L(
+                  '안드로이드 앱 알림 권한이 차단되어 있습니다. 기기 설정에서 MindSync 알림을 허용해주세요.',
+                  'Androidの通知権限がブロックされています。端末設定でMindSyncの通知を許可してください。',
+                  'Android notification permission is blocked. Enable MindSync notifications in system settings.'
+                )
+              : L(
+                  '브라우저 알림 권한이 차단되어 있습니다. 주소창 왼쪽 자물쇠 아이콘에서 알림을 허용해주세요.',
+                  'ブラウザの通知権限がブロックされています。URLバー左側のアイコンから通知を許可してください。',
+                  'Browser notifications are blocked. Allow notifications from your browser site settings.'
+                )
             : result.reason === 'unsupported'
               ? L(
                   '현재 환경에서는 웹 푸시를 지원하지 않습니다. (iOS는 "홈 화면에 추가" 후 앱에서 실행해주세요)',
@@ -279,21 +305,19 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
     }
   };
 
-  const handleSendTestPush = async () => {
+  const handleSendTestPush = async (channel: 'general' | 'alarm' = 'general') => {
     setIsPushBusy(true);
     setPushFeedback(null);
     try {
       const synced = await ensurePushSubscriptionSynced(true);
-      if (typeof Notification !== 'undefined') {
-        setPermissionState(Notification.permission);
-      }
+      setPermissionState(await getCurrentPushPermissionState());
       if (!synced.ok) {
         setPushFeedback({
           type: 'err',
           text: L(
-            '먼저 브라우저 알림 권한을 허용해야 테스트 알림을 보낼 수 있습니다.',
-            '先にブラウザの通知許可が必要です。',
-            'Please allow browser notifications first.'
+            '먼저 알림 권한을 허용해야 테스트 알림을 보낼 수 있습니다.',
+            '先に通知許可が必要です。',
+            'Please allow notifications first.'
           ),
         });
         return;
@@ -304,7 +328,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
         setPushEnabled(true);
       }
 
-      const res = await api.post<{ success: boolean; sent: number }>('/push/test');
+      const res = await api.post<{ success: boolean; sent: number }>('/push/test', { channel });
       const status = await api
         .get<{ subscribedCount: number; pushEnabled: boolean }>('/push/status')
         .catch(() => null);
@@ -313,11 +337,18 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
       if (res.sent > 0) {
         setPushFeedback({
           type: 'ok',
-          text: L(
-            `테스트 푸시 알림을 ${res.sent}개 기기로 전송했습니다.`,
-            `テスト通知を ${res.sent} 台の端末に送信しました。`,
-            `Sent test notification to ${res.sent} device(s).`
-          ),
+          text:
+            channel === 'alarm'
+              ? L(
+                  `재촉 알람 채널 테스트를 ${res.sent}개 기기로 전송했습니다.`,
+                  `リマインドチャネルのテストを ${res.sent} 台に送信しました。`,
+                  `Sent todo alarm channel test to ${res.sent} device(s).`
+                )
+              : L(
+                  `테스트 푸시 알림을 ${res.sent}개 기기로 전송했습니다.`,
+                  `テスト通知を ${res.sent} 台の端末に送信しました。`,
+                  `Sent test notification to ${res.sent} device(s).`
+                ),
         });
       } else {
         setPushFeedback({
@@ -659,24 +690,36 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
 
           <hr className="border-ivory-200" />
 
-          {/* Section 2: PWA Install */}
+          {/* Section 2: App / PWA Status */}
           <div className="p-3.5 rounded-xl bg-ivory-50 border border-ivory-200 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Download className="w-4 h-4 text-forest-800 shrink-0" />
                 <span className="text-xs font-bold text-charcoal-900">
-                  {L('PWA 앱 설치', 'PWAアプリインストール', 'Install as App (PWA)')}
+                  {isNativeAndroid
+                    ? L('MindSync Android 앱', 'MindSync Androidアプリ', 'MindSync Android App')
+                    : L('PWA 앱 설치', 'PWAアプリインストール', 'Install as App (PWA)')}
                 </span>
               </div>
               {isStandalone && (
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[11px] font-bold">
                   <Check className="w-3 h-3" />
-                  {L('앱 모드로 실행 중', 'アプリモード起動中', 'Installed')}
+                  {isNativeAndroid
+                    ? L('네이티브 앱 실행 중', 'ネイティブアプリ起動中', 'Native App')
+                    : L('앱 모드로 실행 중', 'アプリモード起動中', 'Installed')}
                 </span>
               )}
             </div>
 
-            {isStandalone ? (
+            {isNativeAndroid ? (
+              <p className="text-[11px] text-charcoal-600">
+                {L(
+                  'MindSync Android 앱으로 실행 중입니다. 백그라운드 FCM 푸시와 OS 알림음 커스텀을 지원합니다.',
+                  'MindSync Androidアプリで起動中です。バックグラウンドFCM通知とOS通知音カスタムに対応しています。',
+                  'Running in MindSync Android App with background FCM push and custom OS notification channels.'
+                )}
+              </p>
+            ) : isStandalone ? (
               <p className="text-[11px] text-charcoal-600">
                 {L(
                   '홈 화면 / 데스크톱 앱으로 설치되어 실행 중입니다.',
@@ -721,7 +764,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
             )}
           </div>
 
-          {/* Section 3: Web Push Notifications */}
+          {/* Section 3: Push Notifications & Custom Alarm Sounds */}
           <div className="p-3.5 rounded-xl bg-ivory-50 border border-ivory-200 space-y-3">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
@@ -732,13 +775,13 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                 )}
                 <div>
                   <div className="text-xs font-bold text-charcoal-900">
-                    {L('푸시 알림 설정', 'プッシュ通知設定', 'Push Notifications')}
+                    {L('푸시 알림 · 알림음 설정', 'プッシュ通知・通知音設定', 'Push Notifications & Sounds')}
                   </div>
                   <p className="text-[11px] text-charcoal-500">
                     {L(
-                      '협업 프로젝트 턴 넘김, 새 대화·아이디어, 방치 리마인드를 실시간으로 받습니다.',
-                      'コラボ相手からのターン引継ぎ、新規記録・アイデア、放置リマインドを通知します。',
-                      'Receive alerts for turn passes, new logs/ideas, and overdue reminders.'
+                      '협업 턴 넘김, 새 일정·대화, 할일 마감 재촉 알림을 실시간으로 받습니다.',
+                      'ターン引継ぎ、新規予定・メッセージ、ToDo期限リマインドを受信します。',
+                      'Receive alerts for turn passes, new events/logs, and todo reminders.'
                     )}
                   </p>
                 </div>
@@ -755,7 +798,9 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                       : 'bg-white text-charcoal-600 border-ivory-300'
                 }`}
               >
-                {L('브라우저 권한: ', '通知権限: ', 'Permission: ')}
+                {isNativeAndroid
+                  ? L('앱 알림 권한: ', 'アプリ通知権限: ', 'App Permission: ')
+                  : L('브라우저 권한: ', '通知権限: ', 'Permission: ')}
                 {permissionState === 'granted'
                   ? L('허용됨', '許可済み', 'Granted')
                   : permissionState === 'denied'
@@ -816,12 +861,133 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
               <button
                 type="button"
                 disabled={isPushBusy || !pushSupported}
-                onClick={() => void handleSendTestPush()}
+                onClick={() => void handleSendTestPush('general')}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-forest-300 text-forest-900 hover:bg-forest-50 text-xs font-bold transition disabled:opacity-50"
               >
                 <Send className="w-3.5 h-3.5" />
-                {L('테스트 푸시 알림 보내기', 'テスト通知を送信', 'Send Test Push')}
+                {L('일반 알림 테스트', '通常通知テスト', 'Test General')}
               </button>
+
+              <button
+                type="button"
+                disabled={isPushBusy || !pushSupported}
+                onClick={() => void handleSendTestPush('alarm')}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-rose-300 text-rose-800 hover:bg-rose-50 text-xs font-bold transition disabled:opacity-50"
+              >
+                <BellRing className="w-3.5 h-3.5" />
+                {L('재촉 알람 테스트', 'リマインドテスト', 'Test Alarm')}
+              </button>
+            </div>
+
+            {/* Android Native Notification Channel Custom Sound & Battery Controls */}
+            {isNativeAndroid && (
+              <div className="pt-2.5 border-t border-ivory-200 space-y-2">
+                <div className="text-[11px] font-bold text-charcoal-800 flex items-center gap-1.5">
+                  <Smartphone className="w-3.5 h-3.5 text-forest-700" />
+                  {L(
+                    '안드로이드 백그라운드 알림음 · 채널 설정',
+                    'Androidバックグラウンド通知音・チャネル設定',
+                    'Android Background Notification Channels'
+                  )}
+                </div>
+                <p className="text-[11px] text-charcoal-500">
+                  {L(
+                    '아래 버튼을 누르면 기기의 채널 설정이 열려 휴대폰에 있는 원하는 벨소리·MP3로 자유롭게 변경할 수 있습니다.',
+                    '下のボタンから端末の通知チャネル設定を開き、好みの着信音・MP3に変更できます。',
+                    'Open Android channel settings to pick any ringtone or MP3 on your device.'
+                  )}
+                </p>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => void openAndroidNotificationChannelSettings('mindsync_general')}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white border border-ivory-300 hover:bg-ivory-100 text-charcoal-800 text-[11px] font-bold transition"
+                  >
+                    <Bell className="w-3.5 h-3.5 text-forest-700" />
+                    {L('일반 알림음 변경', '通常通知音を変更', 'General Sound')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void openAndroidNotificationChannelSettings('mindsync_todo_alarm')}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white border border-rose-300 hover:bg-rose-50 text-rose-800 text-[11px] font-bold transition"
+                  >
+                    <BellRing className="w-3.5 h-3.5 text-rose-600" />
+                    {L('재촉 알람음 변경', 'リマインド音を変更', 'Todo Alarm Sound')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void openAndroidBatteryOptimizationSettings()}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white border border-amber-300 hover:bg-amber-50 text-amber-900 text-[11px] font-bold transition"
+                  >
+                    <BatteryCharging className="w-3.5 h-3.5 text-amber-700" />
+                    {L('배터리 최적화 예외', 'バッテリー最適化除外', 'Battery Unrestricted')}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* In-App Foreground Todo Overdue Alarm Sound Presets (All Platforms) */}
+            <div className="pt-2.5 border-t border-ivory-200 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-bold text-charcoal-800 flex items-center gap-1.5">
+                  <Volume2 className="w-3.5 h-3.5 text-forest-700" />
+                  {L('앱 내 재촉 알람창 소리', 'アプリ内リマインド音', 'In-App Todo Alarm Sound')}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => previewTodoAlarmSound(alarmPreset, alarmVolume)}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white border border-forest-300 text-forest-800 hover:bg-forest-50 text-[11px] font-bold transition"
+                >
+                  <Volume2 className="w-3 h-3" />
+                  {L('미리듣기', '試聴', 'Preview')}
+                </button>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {TODO_ALARM_SOUND_PRESETS.map((p) => {
+                  const active = alarmPreset === p.id;
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => {
+                        setAlarmPreset(p.id);
+                        setTodoAlarmSoundPreset(p.id);
+                        previewTodoAlarmSound(p.id, alarmVolume);
+                      }}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition ${
+                        active
+                          ? 'bg-forest-800 text-white border-forest-900'
+                          : 'bg-white text-charcoal-700 border-ivory-300 hover:bg-ivory-100'
+                      }`}
+                    >
+                      {L(p.labelKo, p.labelJa, p.labelEn)}
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="flex items-center gap-2 pt-0.5">
+                <span className="text-[11px] font-semibold text-charcoal-500 shrink-0">
+                  {L('음량', '音量', 'Volume')}
+                </span>
+                <input
+                  type="range"
+                  min={10}
+                  max={100}
+                  step={5}
+                  value={Math.round(alarmVolume * 100)}
+                  onChange={(e) => {
+                    const v = Number(e.target.value) / 100;
+                    setAlarmVolume(v);
+                    setTodoAlarmSoundVolume(v);
+                  }}
+                  onMouseUp={() => previewTodoAlarmSound(alarmPreset, alarmVolume)}
+                  onTouchEnd={() => previewTodoAlarmSound(alarmPreset, alarmVolume)}
+                  className="flex-1 accent-forest-700"
+                />
+                <span className="text-[11px] font-bold text-forest-800 tabular-nums w-9 text-right">
+                  {Math.round(alarmVolume * 100)}%
+                </span>
+              </div>
             </div>
           </div>
 

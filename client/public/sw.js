@@ -81,7 +81,7 @@ self.addEventListener('push', (event) => {
       ...(Array.isArray(data.actions) && data.actions.length > 0 ? { actions: data.actions } : {}),
     };
 
-    event.waitUntil(self.registration.showNotification(data.title || '프로젝트 마인드맵', options));
+    event.waitUntil(self.registration.showNotification(data.title || 'MindSync', options));
   } catch (err) {
     console.error('Push event error:', err);
   }

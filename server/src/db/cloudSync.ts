@@ -161,6 +161,43 @@ async function getGoogleAccessToken(sa: ServiceAccountConfig): Promise<string> {
   return tokenData.access_token;
 }
 
+export function getFirebaseServiceAccountConfig(): ServiceAccountConfig | null {
+  const fromCloudSync = loadServiceAccountConfig();
+  if (fromCloudSync) return fromCloudSync;
+
+  // Allow FCM to use Firebase credentials even if DISABLE_CLOUD_SYNC=true
+  let parsedJson: any = null;
+  const rawJsonEnv = process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim();
+  const base64Env = process.env.FIREBASE_SERVICE_ACCOUNT_BASE64?.trim();
+  const filePathEnv = process.env.FIREBASE_SERVICE_ACCOUNT_PATH?.trim();
+  try {
+    if (rawJsonEnv) {
+      parsedJson = JSON.parse(rawJsonEnv);
+    } else if (base64Env) {
+      parsedJson = JSON.parse(Buffer.from(base64Env, 'base64').toString('utf8'));
+    } else if (filePathEnv && fs.existsSync(filePathEnv)) {
+      parsedJson = JSON.parse(fs.readFileSync(filePathEnv, 'utf8'));
+    }
+  } catch {
+    return null;
+  }
+
+  const projectId = String(parsedJson?.project_id || process.env.FIREBASE_PROJECT_ID || '').trim();
+  const clientEmail = String(parsedJson?.client_email || process.env.FIREBASE_CLIENT_EMAIL || '').trim();
+  const privateKey = normalizePrivateKey(
+    String(parsedJson?.private_key || process.env.FIREBASE_PRIVATE_KEY || '')
+  );
+  if (!projectId || !clientEmail || !privateKey) return null;
+  return { projectId, clientEmail, privateKey };
+}
+
+export async function getFirebaseOAuthAccessToken(): Promise<{ projectId: string; accessToken: string } | null> {
+  const sa = getFirebaseServiceAccountConfig();
+  if (!sa) return null;
+  const accessToken = await getGoogleAccessToken(sa);
+  return { projectId: sa.projectId, accessToken };
+}
+
 function getFirestoreDocUrl(projectId: string, docId: string): string {
   return `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
     projectId

@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>MindSync — 오프라인</title>
+    <style>
+      :root { color-scheme: light dark; }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 24px;
+        font-family: -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+        background: #F8F7F4;
+        color: #1A1E1C;
+      }
+      @media (prefers-color-scheme: dark) {
+        body { background: #111614; color: #EDF2EE; }
+        .card { background: #1A211E; border-color: #313F39; }
+        .muted { color: #9BA8A1; }
+      }
+      .card {
+        max-width: 360px;
+        width: 100%;
+        background: #FFFFFF;
+        border: 1px solid #E2DED5;
+        border-radius: 20px;
+        padding: 28px 24px;
+        text-align: center;
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.08);
+      }
+      .logo {
+        width: 56px;
+        height: 56px;
+        margin: 0 auto 14px;
+        border-radius: 16px;
+        background: #1B4332;
+        color: #FFFFFF;
+        font-size: 26px;
+        font-weight: 800;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      h1 { margin: 0 0 8px; font-size: 19px; }
+      .muted { margin: 0 0 20px; font-size: 14px; line-height: 1.55; color: #676D6A; }
+      button {
+        width: 100%;
+        padding: 12px 16px;
+        border: 0;
+        border-radius: 12px;
+        background: #1B4332;
+        color: #FFFFFF;
+        font-size: 15px;
+        font-weight: 700;
+        cursor: pointer;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="card">
+      <div class="logo">M</div>
+      <h1>MindSync에 연결할 수 없습니다</h1>
+      <p class="muted">
+        네트워크 연결 상태를 확인한 뒤 다시 시도해 주세요.<br />
+        서버가 절전 상태에서 깨어나는 중이라면 몇 초 후 연결됩니다.
+      </p>
+      <button type="button" onclick="window.location.replace('https://project-mindmap.onrender.com/')">
+        다시 연결하기
+      </button>
+    </div>
+  </body>
+</html>

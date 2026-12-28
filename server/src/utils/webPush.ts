@@ -2,6 +2,7 @@ import https from 'node:https';
 import webpush from 'web-push';
 import { db } from '../db/database.js';
 import { scheduleCloudBackup } from '../db/cloudSync.js';
+import { AndroidNotificationChannelId, sendFcmPushToUsers } from './fcmPush.js';
 import {
   getJstDateStr,
   getJstDateStrWithDayOffset,
@@ -116,6 +117,7 @@ export interface PushNotificationPayload {
   renotify?: boolean;
   actions?: PushNotificationAction[];
   extraData?: Record<string, unknown>;
+  channelId?: AndroidNotificationChannelId;
 }
 
 export function getTodoActionSecret(): string {
@@ -156,60 +158,81 @@ export async function sendPushToUsers(userIds: number[], payload: PushNotificati
     `)
     .all(...uniqueIds) as Array<{ id: number; endpoint: string; p256dh: string; auth: string; language: string }>;
 
-  if (subs.length === 0) return 0;
+  const targetUrl = payload.url || (payload.projectId ? `/?project=${payload.projectId}` : '/');
+  const tag = payload.tag || 'mindsync-alert';
+  const channelId: AndroidNotificationChannelId =
+    payload.channelId ||
+    (payload.requireInteraction || tag.includes('todo-nag')
+      ? 'mindsync_todo_alarm'
+      : 'mindsync_general');
 
-  let sentCount = 0;
-  await Promise.all(
-    subs.map(async (sub) => {
-      const resolved = resolveLocalizedPush(payload, sub.language);
-      const resolvedActions =
-        Array.isArray(payload.actions) && payload.actions.length > 0
-          ? payload.actions.map((a) => ({
-              action: a.action,
-              title:
-                sub.language === 'ja'
-                  ? a.titleJa
-                  : sub.language === 'en'
-                    ? a.titleEn
-                    : a.titleKo,
-            }))
-          : undefined;
-      const bodyStr = JSON.stringify({
-        title: resolved.title,
-        body: resolved.body,
-        icon: '/icons/icon-192.png',
-        badge: '/icons/icon-192.png',
-        vibrate: payload.vibrate,
-        requireInteraction: payload.requireInteraction,
-        renotify: payload.renotify,
-        actions: resolvedActions,
-        data: {
-          url: payload.url || (payload.projectId ? `/?project=${payload.projectId}` : '/'),
-          projectId: payload.projectId,
-          tag: payload.tag || 'mindmap-alert',
-          ...(payload.extraData || {}),
-        },
-      });
-      try {
-        await webpush.sendNotification(
-          {
-            endpoint: sub.endpoint,
-            keys: { p256dh: sub.p256dh, auth: sub.auth },
-          },
-          bodyStr,
-          PUSH_REQUEST_OPTIONS
-        );
-        sentCount += 1;
-      } catch (err: any) {
-        const statusCode = err?.statusCode;
-        if (statusCode === 404 || statusCode === 410) {
-          db.prepare('DELETE FROM push_subscriptions WHERE id = ?').run(sub.id);
-        }
-      }
-    })
-  );
+  let webSentCount = 0;
+  const webPushTask =
+    subs.length > 0
+      ? Promise.all(
+          subs.map(async (sub) => {
+            const resolved = resolveLocalizedPush(payload, sub.language);
+            const resolvedActions =
+              Array.isArray(payload.actions) && payload.actions.length > 0
+                ? payload.actions.map((a) => ({
+                    action: a.action,
+                    title:
+                      sub.language === 'ja'
+                        ? a.titleJa
+                        : sub.language === 'en'
+                          ? a.titleEn
+                          : a.titleKo,
+                  }))
+                : undefined;
+            const bodyStr = JSON.stringify({
+              title: resolved.title,
+              body: resolved.body,
+              icon: '/icons/icon-192.png',
+              badge: '/icons/icon-192.png',
+              vibrate: payload.vibrate,
+              requireInteraction: payload.requireInteraction,
+              renotify: payload.renotify,
+              actions: resolvedActions,
+              data: {
+                url: targetUrl,
+                projectId: payload.projectId,
+                tag,
+                ...(payload.extraData || {}),
+              },
+            });
+            try {
+              await webpush.sendNotification(
+                {
+                  endpoint: sub.endpoint,
+                  keys: { p256dh: sub.p256dh, auth: sub.auth },
+                },
+                bodyStr,
+                PUSH_REQUEST_OPTIONS
+              );
+              webSentCount += 1;
+            } catch (err: any) {
+              const statusCode = err?.statusCode;
+              if (statusCode === 404 || statusCode === 410) {
+                db.prepare('DELETE FROM push_subscriptions WHERE id = ?').run(sub.id);
+              }
+            }
+          })
+        )
+      : Promise.resolve();
 
-  return sentCount;
+  const fcmTask = sendFcmPushToUsers(uniqueIds, {
+    channelId,
+    url: targetUrl,
+    tag,
+    extraData: {
+      ...(payload.projectId ? { projectId: payload.projectId } : {}),
+      ...(payload.extraData || {}),
+    },
+    resolveForLanguage: (lang) => resolveLocalizedPush(payload, lang),
+  });
+
+  const [, fcmSentCount] = await Promise.all([webPushTask, fcmTask]);
+  return webSentCount + fcmSentCount;
 }
 
 function diffJstDays(fromYmd: string, toYmd: string): number {
@@ -998,6 +1021,7 @@ async function sendCalendarTodoNagAlarms(
         bodyEn: `☑️ ${shortTitle} · ${overdueLabel.en} (Due ${deadlineDisplay})`,
         url: `/?tab=calendar&space=${ev.space_id}&event=${ev.id}&date=${activeOcc.occurrenceDate}`,
         tag: `space-todo-nag-${ev.id}-${activeOcc.occurrenceDate}`,
+        channelId: 'mindsync_todo_alarm',
         vibrate: [300, 120, 300, 120, 500, 150, 300],
         requireInteraction: true,
         renotify: true,

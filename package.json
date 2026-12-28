@@ -9,9 +9,18 @@
     "dev": "concurrently -n \"SERVER,CLIENT\" -c \"green,blue\" \"npm run server\" \"npm run client\"",
     "install:all": "npm install && npm install --prefix server && npm install --prefix client",
     "build": "npm run build --prefix client && npm run build --prefix server",
-    "start": "npm run start --prefix server"
+    "start": "npm run start --prefix server",
+    "android:sync": "npx cap sync android",
+    "android:apk": "npx cap sync android && ./android/gradlew -p android assembleDebug"
   },
   "devDependencies": {
+    "@capacitor/cli": "^7.6.11",
     "concurrently": "^9.1.2"
+  },
+  "dependencies": {
+    "@capacitor/android": "^7.6.11",
+    "@capacitor/app": "^7.1.2",
+    "@capacitor/core": "^7.6.11",
+    "@capacitor/push-notifications": "^7.0.7"
   }
 }

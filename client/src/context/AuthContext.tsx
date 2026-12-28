@@ -2,6 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useState } fr
 import { api, getStoredToken, setStoredToken } from '../api/client';
 import { AuthUser } from '../types';
 import { ensurePushSubscriptionSynced } from '../utils/pushSync';
+import { installNativePushListeners, isNativeAndroidApp } from '../utils/nativeBridge';
 
 export const FONT_SCALE_MOBILE_BREAKPOINT = 1024;
 const FONT_PERCENT_STORAGE_KEYS = {
@@ -140,7 +141,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setUser(res.user);
       syncAndApplyUserFontScale(res.user);
       if (res.user.pushEnabled !== false) {
-        void ensurePushSubscriptionSynced(false);
+        void ensurePushSubscriptionSynced(isNativeAndroidApp());
       }
     } catch (err: any) {
       // Clear session only on explicit 401 Unauthorized; keep cached login on transient offline/5xx
@@ -156,6 +157,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   useEffect(() => {
+    installNativePushListeners();
     void checkSession();
   }, [checkSession]);
 
@@ -186,7 +188,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setIsSessionSynced(true);
     syncAndApplyUserFontScale(res.user);
     if (res.user.pushEnabled !== false) {
-      void ensurePushSubscriptionSynced(false);
+      void ensurePushSubscriptionSynced(isNativeAndroidApp());
     }
   };
 
@@ -198,7 +200,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setIsSessionSynced(true);
     syncAndApplyUserFontScale(res.user);
     if (res.user.pushEnabled !== false) {
-      void ensurePushSubscriptionSynced(false);
+      void ensurePushSubscriptionSynced(isNativeAndroidApp());
     }
   };
 
@@ -210,7 +212,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setIsSessionSynced(true);
     syncAndApplyUserFontScale(res.user);
     if (res.user.pushEnabled !== false) {
-      void ensurePushSubscriptionSynced(false);
+      void ensurePushSubscriptionSynced(isNativeAndroidApp());
     }
   };
 

@@ -9,3 +9,11 @@ server/uploads/
 *.db-shm
 .env
 .DS_Store
+android/.gradle/
+android/build/
+android/app/build/
+android/app/google-services.json
+android/local.properties
+*.keystore
+*.jks
+*.apk
