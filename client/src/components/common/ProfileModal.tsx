@@ -1455,13 +1455,13 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                           onClick={() =>
                             updateCategoryPref(meta.id, { enabled: !pref.enabled }, true)
                           }
-                          className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                          className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full p-[3px] transition-colors duration-200 ease-out ${
                             pref.enabled ? 'bg-forest-700' : 'bg-charcoal-300'
                           }`}
                         >
                           <span
-                            className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
-                              pref.enabled ? 'translate-x-4.5' : 'translate-x-0.5'
+                            className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-xs transition-transform duration-200 ease-out ${
+                              pref.enabled ? 'translate-x-4' : 'translate-x-0'
                             }`}
                           />
                         </button>
@@ -1608,13 +1608,13 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                                       });
                                     }
                                   }}
-                                  className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                                  className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full p-[3px] transition-colors duration-200 ease-out ${
                                     pref.vibrate ? 'bg-forest-700' : 'bg-charcoal-300'
                                   }`}
                                 >
                                   <span
-                                    className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
-                                      pref.vibrate ? 'translate-x-4.5' : 'translate-x-0.5'
+                                    className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-xs transition-transform duration-200 ease-out ${
+                                      pref.vibrate ? 'translate-x-4' : 'translate-x-0'
                                     }`}
                                   />
                                 </button>

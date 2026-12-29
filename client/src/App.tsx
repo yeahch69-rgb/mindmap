@@ -94,12 +94,8 @@ const AppShell: React.FC = () => {
     try {
       const urlSpace = Number(new URLSearchParams(window.location.search).get('space'));
       if (Number.isFinite(urlSpace) && urlSpace > 0) return urlSpace;
-      const saved = localStorage.getItem(ACTIVE_SPACE_KEY);
-      if (saved === 'all') return 'all';
-      const parsed = saved ? Number(saved) : NaN;
-      if (Number.isFinite(parsed) && parsed > 0) return parsed;
     } catch {}
-    return null;
+    return 'all';
   });
   const [lastIndividualSpaceId, setLastIndividualSpaceId] = useState<number | null>(() => {
     try {
@@ -164,6 +160,19 @@ const AppShell: React.FC = () => {
       localStorage.setItem(ACTIVE_TAB_KEY, tab);
     } catch {}
   }, []);
+
+  const handleSelectNavTab = useCallback(
+    (tab: MainNavTab) => {
+      if (tab === 'calendar' && activeTab !== 'calendar' && spaces.length >= 2) {
+        setSpaceSelectionState('all');
+        try {
+          localStorage.setItem(ACTIVE_SPACE_KEY, 'all');
+        } catch {}
+      }
+      setActiveTab(tab);
+    },
+    [activeTab, spaces.length, setActiveTab]
+  );
 
   const setActiveSpaceId = useCallback((selection: SpaceSelection | null) => {
     setSpaceSelectionState(selection);
@@ -834,7 +843,7 @@ const AppShell: React.FC = () => {
       <div className="flex-1 flex min-w-0">
         <DesktopSidebar
           activeTab={activeTab}
-          onSelectTab={setActiveTab}
+          onSelectTab={handleSelectNavTab}
           collapsed={sidebarCollapsed}
           onToggleCollapse={toggleSidebar}
           spaces={spaces}
@@ -930,7 +939,7 @@ const AppShell: React.FC = () => {
       {/* Tablet / Mobile Fixed Bottom Quick-Access Panel */}
       <MobileBottomNav
         activeTab={activeTab}
-        onSelectTab={setActiveTab}
+        onSelectTab={handleSelectNavTab}
         unreadCount={totalUnread}
         proposedCount={totalProposed}
       />

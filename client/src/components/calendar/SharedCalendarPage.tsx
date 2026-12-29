@@ -2126,16 +2126,16 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
       {/* Auto-appearing Sticky Mini Month Bar (zero layout height so scrolling never jumps) */}
       <div
         aria-hidden={!showStickyMonthBar}
-        className="sticky top-[49px] z-20 h-0 overflow-visible pointer-events-none"
+        className="sticky top-12 z-20 h-0 overflow-visible pointer-events-none -mx-2 sm:-mx-3 lg:-mx-5"
       >
         <div
-          className={`pt-1.5 transition-all duration-200 ${
+          className={`transition-all duration-200 ${
             showStickyMonthBar
               ? 'opacity-100 translate-y-0 pointer-events-auto'
               : 'opacity-0 -translate-y-2 pointer-events-none'
           }`}
         >
-          <div className="bg-white/95 backdrop-blur border border-ivory-300 rounded-xl px-2.5 sm:px-3 py-1 shadow-sm flex items-center justify-between gap-2">
+          <div className="bg-white/95 backdrop-blur border-b border-ivory-300 px-3 sm:px-5 py-1.5 shadow-xs flex items-center justify-between gap-2">
             <button
               type="button"
               tabIndex={showStickyMonthBar ? 0 : -1}
