@@ -41,6 +41,7 @@ public final class AlarmAudioPlayer {
      * and the 10% minimum scales proportionally down to 0.08.
      */
     private static final float MASTER_VOLUME_SCALE = 0.80f;
+    private static final float DEFAULT_VOLUME = 0.20f;
 
     public static final class CategoryPref {
         public final boolean enabled;
@@ -80,7 +81,7 @@ public final class AlarmAudioPlayer {
     public static void saveSoundPrefs(Context context, String preset, float volume) {
         if (context == null) return;
         String safePreset = normalizePreset(preset, "chime");
-        float safeVolume = clampVolume(volume, 0.85f);
+        float safeVolume = clampVolume(volume, DEFAULT_VOLUME);
         SharedPreferences prefs = context.getApplicationContext()
             .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         prefs.edit()
@@ -101,7 +102,7 @@ public final class AlarmAudioPlayer {
             JSONObject todoObj = parsed.optJSONObject("todo_alarm");
             if (todoObj != null) {
                 editor.putString(KEY_PRESET, normalizePreset(todoObj.optString("soundPreset", "chime"), "chime"));
-                editor.putFloat(KEY_VOLUME, clampVolume((float) todoObj.optDouble("volume", 0.85), 0.85f));
+                editor.putFloat(KEY_VOLUME, clampVolume((float) todoObj.optDouble("volume", DEFAULT_VOLUME), DEFAULT_VOLUME));
             }
             editor.apply();
         } catch (Exception e) {
@@ -113,17 +114,17 @@ public final class AlarmAudioPlayer {
         String cat = category != null ? category.trim().toLowerCase() : "";
         switch (cat) {
             case "todo_alarm":
-                return new CategoryPref(true, "chime", 0.85f, true, "strong");
+                return new CategoryPref(true, "chime", DEFAULT_VOLUME, true, "strong");
             case "calendar_reminder":
             case "mindmap_deadline":
-                return new CategoryPref(true, "default", 0.80f, true, "medium");
+                return new CategoryPref(true, "default", DEFAULT_VOLUME, true, "medium");
             case "mindmap_activity":
             case "membership_sync":
-                return new CategoryPref(true, "default", 0.75f, true, "weak");
+                return new CategoryPref(true, "default", DEFAULT_VOLUME, true, "weak");
             case "calendar_activity":
             case "thoughts_activity":
             default:
-                return new CategoryPref(true, "default", 0.75f, true, "medium");
+                return new CategoryPref(true, "default", DEFAULT_VOLUME, true, "medium");
         }
     }
 
@@ -217,7 +218,7 @@ public final class AlarmAudioPlayer {
     }
 
     public static float clampVolume(float v) {
-        return clampVolume(v, 0.85f);
+        return clampVolume(v, DEFAULT_VOLUME);
     }
 
     private static int getRawResForPreset(String preset) {
@@ -298,7 +299,7 @@ public final class AlarmAudioPlayer {
             true,
             pref.vibrate,
             pref.vibrationStrength,
-            AudioAttributes.USAGE_ALARM,
+            AudioAttributes.USAGE_NOTIFICATION,
             true,
             maxDurationMs,
             onAutoStop
@@ -318,7 +319,7 @@ public final class AlarmAudioPlayer {
             true,
             pref.vibrate,
             pref.vibrationStrength,
-            AudioAttributes.USAGE_ALARM,
+            AudioAttributes.USAGE_NOTIFICATION,
             true,
             maxDurationMs > 0 ? maxDurationMs : 60_000L,
             null
@@ -399,10 +400,9 @@ public final class AlarmAudioPlayer {
         }
 
         Uri soundUri = allowSound ? resolveSoundUriForPreset(appCtx, category, preset) : null;
-        // Use USAGE_ALARM across all categories (preview & live) so every notification shares the
-        // exact same output loudness curve as todo_alarm. Ringer mode (silent/vibrate) is already
-        // respected above for real non-preview alerts.
-        int usage = AudioAttributes.USAGE_ALARM;
+        // Use USAGE_NOTIFICATION across all categories (preview & live) so every notification
+        // follows Android's device Notification volume stream consistently.
+        int usage = AudioAttributes.USAGE_NOTIFICATION;
 
         startPlayback(
             appCtx,
@@ -440,7 +440,7 @@ public final class AlarmAudioPlayer {
 
             float scaledVolume = Math.max(
                 0.01f,
-                Math.min(1.0f, clampVolume(volume, 0.85f) * MASTER_VOLUME_SCALE)
+                Math.min(1.0f, clampVolume(volume, DEFAULT_VOLUME) * MASTER_VOLUME_SCALE)
             );
 
             if (primaryUri != null) {
@@ -610,7 +610,7 @@ public final class AlarmAudioPlayer {
                     .build();
                 am.requestAudioFocus(audioFocusRequest);
             } else {
-                am.requestAudioFocus(null, AudioManager.STREAM_ALARM, focusGain);
+                am.requestAudioFocus(null, AudioManager.STREAM_NOTIFICATION, focusGain);
             }
         } catch (Exception ignored) {}
     }

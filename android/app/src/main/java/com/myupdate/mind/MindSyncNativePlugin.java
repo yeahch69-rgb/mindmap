@@ -158,7 +158,7 @@ public class MindSyncNativePlugin extends Plugin {
                 ContentResolver.SCHEME_ANDROID_RESOURCE + "://" + pkg + "/raw/todo_alarm_chime"
             );
             AudioAttributes alarmAudio = new AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                .setUsage(AudioAttributes.USAGE_NOTIFICATION)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                 .build();
 
@@ -373,8 +373,8 @@ public class MindSyncNativePlugin extends Plugin {
     @PluginMethod
     public void setAlarmSoundPrefs(PluginCall call) {
         String preset = call.getString("preset", "chime");
-        Float volume = call.getFloat("volume", 0.85f);
-        AlarmAudioPlayer.saveSoundPrefs(getContext(), preset, volume != null ? volume : 0.85f);
+        Float volume = call.getFloat("volume", 0.20f);
+        AlarmAudioPlayer.saveSoundPrefs(getContext(), preset, volume != null ? volume : 0.20f);
         JSObject ret = new JSObject();
         ret.put("ok", true);
         call.resolve(ret);

@@ -1,11 +1,11 @@
 {
-  "versionCode": 5,
-  "versionName": "1.4",
-  "apkUrl": "/downloads/MindSync-v1.4.apk",
-  "sha256": "8029589fd4208527d985a86f24517326d5fb8c2d1071d9fd115a3678d3e595ba",
-  "sizeBytes": 7925053,
+  "versionCode": 6,
+  "versionName": "1.5",
+  "apkUrl": "/downloads/MindSync-v1.5.apk",
+  "sha256": "ae0703b74c8e0a22f52e7d862ebf6847453baffa9df3a256c30c7e74fbb62257",
+  "sizeBytes": 7436681,
   "releasedAt": "2026-12-29",
-  "notesKo": "1) 모든 푸시·재촉·카테고리 알림 테스트가 정상 동작하도록 중복 FCM 서비스 충돌 제거, 헤드업 알림 채널 개선 및 서버 진단 강화  2) 모든 알림음 볼륨 기준을 할 일 재촉 알람과 동일하게 통일하고 기존 80% 크기를 100% 기준으로 전체 스케일(10%~100%) 재조정",
-  "notesJa": "1) すべてのプッシュ・リマインド・カテゴリ通知テストが正常動作するよう重複FCMサービス競合の解消・ヘッドアップ通知チャンネル改善・サーバー診断を強化  2) 全通知音の音量をToDoリマインド基準に統一し、従来の80%音量を100%として全体レンジ（10%〜100%）を調整",
-  "notesEn": "1) Fixed all push, todo alarm, and category/item notification tests by removing duplicate Capacitor FCM service conflict, upgrading heads-up notification channel, and adding FCM diagnostics  2) Unified all alert volumes onto the Todo Alarm scale, rescaled so 100% matches previous 80% loudness across 10%–100%"
+  "notesKo": "모든 알림 및 재촉 알람이 안드로이드 기기의 알림(Notification) 볼륨을 따르도록 변경하고, 앱 내 모든 알림의 기본 볼륨을 20%로 통일",
+  "notesJa": "すべての通知・ToDoリマインドがAndroid端末の通知（Notification）音量に従うよう変更し、アプリ内全通知のデフォルト音量を20%に統一",
+  "notesEn": "Switched all notifications and Todo alarms to follow Android's Notification volume stream and unified all default in-app notification volumes to 20%"
 }
