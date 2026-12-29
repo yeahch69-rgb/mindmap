@@ -1,14 +1,22 @@
 import React, { useEffect, useState } from 'react';
-import { Calendar, CheckCircle2, Clock, MapPin, Sparkles } from 'lucide-react';
+import { Calendar, CheckCircle2, CheckSquare, Clock, MapPin, Sparkles } from 'lucide-react';
 import { api } from '../../api/client';
 import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
-import { CalendarEventItem, CollabSpace, SharedThought } from '../../types/spaces';
+import { CalendarEventItem, CollabSpace, SharedThought, TodoCompletionMode } from '../../types/spaces';
 import { getJstTodayStr } from '../../utils/dateTime';
+import { syncNativeLocalAlarmsFromServer } from '../../utils/nativeBridge';
 import { Modal } from '../common/Modal';
 import { Button } from '../common/Button';
 import { EventColorControls } from '../calendar/EventColorControls';
+import {
+  buildFinalTodoChecklistItems,
+  TodoChecklistDraft,
+  TodoEventOptionsSection,
+} from '../calendar/TodoEventOptionsSection';
 import { SpaceMemberPicker } from '../spaces/SpaceMemberPicker';
+
+type ProposalRegisterMode = 'PROPOSED' | 'CONFIRMED' | 'TODO';
 
 interface ProposeDateModalProps {
   isOpen: boolean;
@@ -44,9 +52,17 @@ export const ProposeDateModal: React.FC<ProposeDateModalProps> = ({
   const [location, setLocation] = useState('');
   const [note, setNote] = useState('');
   const [attendeeIds, setAttendeeIds] = useState<number[]>([]);
-  const [confirmImmediately, setConfirmImmediately] = useState(false);
+  const [registerMode, setRegisterMode] = useState<ProposalRegisterMode>('PROPOSED');
+  const [todoCompletionMode, setTodoCompletionMode] = useState<TodoCompletionMode>('SHARED');
+  const [todoNagInterval, setTodoNagInterval] = useState<number | null>(15);
+  const [todoNagIgnoreQuietHours, setTodoNagIgnoreQuietHours] = useState(false);
+  const [checklistDrafts, setChecklistDrafts] = useState<TodoChecklistDraft[]>([]);
+  const [checklistInput, setChecklistInput] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+
+  const isTodo = registerMode === 'TODO';
+  const confirmImmediately = registerMode !== 'PROPOSED';
 
   useEffect(() => {
     if (!isOpen || !thought) return;
@@ -64,8 +80,28 @@ export const ProposeDateModal: React.FC<ProposeDateModalProps> = ({
     setNote('');
     const myId = user ? Number(user.id) : 0;
     setAttendeeIds(myId && space.members.some((m) => Number(m.user_id) === myId) ? [myId] : []);
-    setConfirmImmediately(false);
+    setRegisterMode('PROPOSED');
+    setTodoCompletionMode('SHARED');
+    setTodoNagInterval(15);
+    setTodoNagIgnoreQuietHours(false);
+    // Pre-populate todo checklist drafts if the source thought already has checklist items
+    const initialDrafts: TodoChecklistDraft[] = (thought.checklist_items || [])
+      .map((item, idx) => ({
+        key: `thought-chk-${item.id}-${idx}`,
+        title: String(item.content || '').trim(),
+      }))
+      .filter((d) => d.title.length > 0);
+    setChecklistDrafts(initialDrafts);
+    setChecklistInput('');
   }, [isOpen, thought?.id, space.id, user?.id]);
+
+  const handleSelectMode = (nextMode: ProposalRegisterMode) => {
+    setRegisterMode(nextMode);
+    if (nextMode === 'TODO' && registerMode !== 'TODO') {
+      setIsAllDay(false);
+      if (todoNagInterval === null) setTodoNagInterval(15);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -77,6 +113,9 @@ export const ProposeDateModal: React.FC<ProposeDateModalProps> = ({
     setError('');
     try {
       setSaving(true);
+      const finalChecklistItems = isTodo
+        ? buildFinalTodoChecklistItems(checklistDrafts, checklistInput)
+        : [];
       const res = await api.post<{ event: CalendarEventItem }>(
         `/spaces/${space.id}/thoughts/${thought.id}/propose-date`,
         {
@@ -94,8 +133,16 @@ export const ProposeDateModal: React.FC<ProposeDateModalProps> = ({
           note: note.trim(),
           attendee_ids: attendeeIds,
           confirmImmediately,
+          is_todo: isTodo,
+          todo_completion_mode: todoCompletionMode,
+          todo_nag_interval_minutes: isTodo ? todoNagInterval : null,
+          todo_nag_ignore_quiet_hours: isTodo ? todoNagIgnoreQuietHours : false,
+          ...(isTodo ? { todo_checklist_items: finalChecklistItems } : {}),
         }
       );
+      if (isTodo) {
+        void syncNativeLocalAlarmsFromServer();
+      }
       onProposed(res.event);
       onClose();
     } catch (err: any) {
@@ -112,7 +159,11 @@ export const ProposeDateModal: React.FC<ProposeDateModalProps> = ({
       size="3xl"
       title={
         <div className="flex items-center gap-2">
-          <Sparkles className="w-4 h-4 text-amber-600" />
+          {isTodo ? (
+            <CheckSquare className="w-4 h-4 text-rose-700" />
+          ) : (
+            <Sparkles className="w-4 h-4 text-amber-600" />
+          )}
           <span>{L('캘린더 날짜 제안', 'カレンダー日程提案', 'Propose Calendar Date')}</span>
         </div>
       }
@@ -134,20 +185,20 @@ export const ProposeDateModal: React.FC<ProposeDateModalProps> = ({
             <p className="text-xs text-forest-900 line-clamp-2">{thought.content}</p>
           </div>
 
-          {/* Proposed vs Immediate Confirm Toggle */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          {/* Proposed vs Immediate Confirm vs Todo Event Toggle */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
             <button
               type="button"
-              onClick={() => setConfirmImmediately(false)}
+              onClick={() => handleSelectMode('PROPOSED')}
               className={`p-2.5 rounded-xl border text-left transition ${
-                !confirmImmediately
+                registerMode === 'PROPOSED'
                   ? 'bg-amber-50 border-amber-400 ring-2 ring-amber-200'
                   : 'bg-white border-ivory-300 hover:bg-ivory-50'
               }`}
             >
               <div className="text-xs font-bold text-amber-950 flex items-center gap-1.5">
-                <Sparkles className="w-3.5 h-3.5 text-amber-700" />
-                {L('제안 일정으로 등록 (추천)', '提案（仮）で登録', 'Propose (Tentative)')}
+                <Sparkles className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                <span>{L('제안 일정으로 등록 (추천)', '提案（仮）で登録', 'Propose (Tentative)')}</span>
               </div>
               <div className="text-[10px] text-charcoal-500 mt-0.5">
                 {L(
@@ -160,16 +211,16 @@ export const ProposeDateModal: React.FC<ProposeDateModalProps> = ({
 
             <button
               type="button"
-              onClick={() => setConfirmImmediately(true)}
+              onClick={() => handleSelectMode('CONFIRMED')}
               className={`p-2.5 rounded-xl border text-left transition ${
-                confirmImmediately
+                registerMode === 'CONFIRMED'
                   ? 'bg-forest-50 border-forest-600 ring-2 ring-forest-200'
                   : 'bg-white border-ivory-300 hover:bg-ivory-50'
               }`}
             >
               <div className="text-xs font-bold text-forest-950 flex items-center gap-1.5">
-                <CheckCircle2 className="w-3.5 h-3.5 text-forest-700" />
-                {L('정식 일정으로 즉시 등록', '確定予定として即登録', 'Confirm Immediately')}
+                <CheckCircle2 className="w-3.5 h-3.5 text-forest-700 shrink-0" />
+                <span>{L('정식 일정으로 즉시 등록', '確定予定として即登録', 'Confirm Immediately')}</span>
               </div>
               <div className="text-[10px] text-charcoal-500 mt-0.5">
                 {L(
@@ -179,7 +230,45 @@ export const ProposeDateModal: React.FC<ProposeDateModalProps> = ({
                 )}
               </div>
             </button>
+
+            <button
+              type="button"
+              onClick={() => handleSelectMode('TODO')}
+              className={`p-2.5 rounded-xl border text-left transition ${
+                registerMode === 'TODO'
+                  ? 'bg-rose-50 border-rose-500 ring-2 ring-rose-200'
+                  : 'bg-white border-ivory-300 hover:bg-ivory-50'
+              }`}
+            >
+              <div className="text-xs font-bold text-rose-950 flex items-center gap-1.5">
+                <CheckSquare className="w-3.5 h-3.5 text-rose-700 shrink-0" />
+                <span>{L('할 일 일정으로 즉시 등록', 'ToDo予定として即登録', 'Todo Event Immediately')}</span>
+              </div>
+              <div className="text-[10px] text-charcoal-500 mt-0.5">
+                {L(
+                  '조율 없이 마감·체크리스트·재촉 알람이 있는 할 일 일정으로 바로 등록',
+                  '承認なしで期限・チェックリスト・リマインド付きToDoとして即登録',
+                  'Add directly as a Todo event with deadline, checklist & nag alarm'
+                )}
+              </div>
+            </button>
           </div>
+
+          {isTodo && (
+            <TodoEventOptionsSection
+              isAllDay={isAllDay}
+              todoCompletionMode={todoCompletionMode}
+              onChangeCompletionMode={setTodoCompletionMode}
+              todoNagInterval={todoNagInterval}
+              onChangeNagInterval={setTodoNagInterval}
+              todoNagIgnoreQuietHours={todoNagIgnoreQuietHours}
+              onChangeIgnoreQuietHours={setTodoNagIgnoreQuietHours}
+              checklistDrafts={checklistDrafts}
+              onChangeChecklistDrafts={setChecklistDrafts}
+              checklistInput={checklistInput}
+              onChangeChecklistInput={setChecklistInput}
+            />
+          )}
 
           <div>
             <label className="block text-xs font-bold text-charcoal-700 mb-1">
@@ -198,7 +287,11 @@ export const ProposeDateModal: React.FC<ProposeDateModalProps> = ({
             <div className="flex items-center justify-between">
               <span className="text-xs font-bold text-charcoal-800 flex items-center gap-1.5">
                 <Calendar className="w-3.5 h-3.5 text-forest-700" />
-                {L('제안 날짜 / 시간', '提案日時', 'Proposed Date & Time')}
+                {isTodo
+                  ? L('마감 날짜 / 시간', '期限日時', 'Deadline Date & Time')
+                  : confirmImmediately
+                    ? L('일정 날짜 / 시간', '予定日時', 'Event Date & Time')
+                    : L('제안 날짜 / 시간', '提案日時', 'Proposed Date & Time')}
               </span>
               <label className="inline-flex items-center gap-1.5 text-xs font-bold text-charcoal-700 cursor-pointer">
                 <input
@@ -332,10 +425,16 @@ export const ProposeDateModal: React.FC<ProposeDateModalProps> = ({
               {L('취소', 'キャンセル', 'Cancel')}
             </Button>
             <Button type="submit" disabled={saving}>
-              <Sparkles className="w-3.5 h-3.5 mr-1" />
-              {confirmImmediately
-                ? L('정식 일정 등록', '確定予定登録', 'Confirm on Calendar')
-                : L('날짜 제안', '日程提案', 'Propose Date')}
+              {isTodo ? (
+                <CheckSquare className="w-3.5 h-3.5 mr-1" />
+              ) : (
+                <Sparkles className="w-3.5 h-3.5 mr-1" />
+              )}
+              {isTodo
+                ? L('할 일 일정 등록', 'ToDo予定登録', 'Add Todo Event')
+                : confirmImmediately
+                  ? L('정식 일정 등록', '確定予定登録', 'Confirm on Calendar')
+                  : L('날짜 제안', '日程提案', 'Propose Date')}
             </Button>
           </div>
         </form>

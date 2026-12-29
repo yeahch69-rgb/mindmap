@@ -60,6 +60,7 @@ import { LinkedProjectsHeaderControl } from '../spaces/LinkedProjectsHeaderContr
 import { SpaceOriginBadge } from '../spaces/SpaceOriginBadge';
 import { AttachmentGallery, AttachmentPicker } from '../common/SharedAttachmentUI';
 import { deleteDraftSharedAttachment, type SharedAttachment } from '../../utils/sharedAttachments';
+import { TimelineCardActionsMenu } from '../journal/TimelineCardActionsMenu';
 
 type MainFilter = 'ALL' | 'IMPORTANT' | 'NOTE' | 'IDEA' | 'CHECKLIST' | 'SCHEDULE' | 'ARCHIVED';
 type SubStatusFilter = 'ALL' | 'NEW' | 'DISCUSSING' | 'RESOLVED' | 'PROPOSED' | 'SCHEDULED';
@@ -458,8 +459,8 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
     }
   };
 
-  const handleCardToggleArchive = async (e: React.MouseEvent, thought: SharedThought) => {
-    e.stopPropagation();
+  const handleCardToggleArchive = async (thought: SharedThought, e?: React.MouseEvent) => {
+    e?.stopPropagation();
     const targetSpaceId = thought.space_id || activeSpace?.id;
     if (!targetSpaceId) return;
     const isArchived = thought.status === 'ARCHIVED';
@@ -476,8 +477,8 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
     );
   };
 
-  const handleCardTogglePin = async (e: React.MouseEvent, thought: SharedThought) => {
-    e.stopPropagation();
+  const handleCardTogglePin = async (thought: SharedThought, e?: React.MouseEvent) => {
+    e?.stopPropagation();
     const targetSpaceId = thought.space_id || activeSpace?.id;
     if (!targetSpaceId) return;
     const res = await api.patch<{ thought: SharedThought }>(
@@ -496,15 +497,15 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
     );
   };
 
-  const handleOpenEditModal = (e: React.MouseEvent, thought: SharedThought) => {
-    e.stopPropagation();
+  const handleOpenEditModal = (thought: SharedThought, e?: React.MouseEvent) => {
+    e?.stopPropagation();
     setDetailInitialEditMode(true);
     setDetailThoughtSpaceId(thought.space_id);
     setDetailThoughtId(thought.id);
   };
 
-  const handleCardDelete = async (e: React.MouseEvent, thought: SharedThought) => {
-    e.stopPropagation();
+  const handleCardDelete = async (thought: SharedThought, e?: React.MouseEvent) => {
+    e?.stopPropagation();
     const targetSpaceId = thought.space_id || activeSpace?.id;
     if (!targetSpaceId) return;
     const ok = window.confirm(
@@ -1276,6 +1277,20 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
                           {L('중요', '重要', 'Important')}
                         </span>
                       )}
+                      {t.is_pinned && (
+                        <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[10px] font-bold border bg-amber-100 text-amber-900 border-amber-300">
+                          <Pin className="w-2.5 h-2.5 text-amber-700 shrink-0" />
+                          {L('고정', '固定', 'Pinned')}
+                        </span>
+                      )}
+                      {hasCustomNotif && (
+                        <span
+                          className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[10px] font-bold border bg-forest-50 text-forest-800 border-forest-200"
+                          title={L('개인 푸시 알림 켜짐', '個人プッシュ通知オン', 'Custom alerts on')}
+                        >
+                          <BellRing className="w-2.5 h-2.5 shrink-0" />
+                        </span>
+                      )}
                       {isArchived ? (
                         <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${st.cls}`}>
                           {st.label}
@@ -1302,67 +1317,61 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
                       </span>
                     </div>
 
-                    <div className="flex items-center gap-0.5 shrink-0">
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setNotifPrefsThought(t);
-                        }}
-                        className={`p-1 rounded-lg transition ${
-                          hasCustomNotif
-                            ? 'bg-forest-100 text-forest-800 hover:bg-forest-200'
-                            : 'text-charcoal-400 hover:text-forest-700 hover:bg-ivory-100'
-                        }`}
-                        title={L('이 메모의 내 푸시 알림 설정', 'このメモの個人通知設定', 'Push alert settings for this memo')}
-                        aria-label={L('알림 설정', '通知設定', 'Notification settings')}
-                      >
-                        {hasCustomNotif ? <BellRing className="w-3.5 h-3.5" /> : <Bell className="w-3.5 h-3.5" />}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={(e) => void handleCardToggleArchive(e, t)}
-                        className={`p-1 rounded-lg transition ${
-                          isArchived
-                            ? 'bg-emerald-100 text-emerald-800 hover:bg-emerald-200'
-                            : 'text-charcoal-400 hover:text-charcoal-700 hover:bg-ivory-100'
-                        }`}
-                        title={isArchived ? L('보관함에서 복원', 'アーカイブから復元', 'Restore from Archive') : L('보관함으로 이동', 'アーカイブへ移動', 'Move to Archive')}
-                        aria-label={isArchived ? L('복원', '復元', 'Restore') : L('보관', 'アーカイブ', 'Archive')}
-                      >
-                        {isArchived ? <ArchiveRestore className="w-3.5 h-3.5" /> : <Archive className="w-3.5 h-3.5" />}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={(e) => void handleCardTogglePin(e, t)}
-                        className={`p-1 rounded-lg transition ${
-                          t.is_pinned
-                            ? 'bg-amber-100 text-amber-800 hover:bg-amber-200'
-                            : 'text-charcoal-400 hover:text-amber-700 hover:bg-amber-50'
-                        }`}
-                        title={t.is_pinned ? L('고정 해제', 'ピン解除', 'Unpin') : L('상단 고정', 'ピン留め', 'Pin')}
-                        aria-label={L('고정', 'ピン留め', 'Pin')}
-                      >
-                        <Pin className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={(e) => handleOpenEditModal(e, t)}
-                        className="p-1 rounded-lg text-charcoal-400 hover:text-forest-800 hover:bg-ivory-100 transition"
-                        title={L('수정', '編集', 'Edit')}
-                        aria-label={L('수정', '編集', 'Edit')}
-                      >
-                        <Edit2 className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={(e) => void handleCardDelete(e, t)}
-                        className="p-1 rounded-lg text-charcoal-400 hover:text-rose-700 hover:bg-rose-50 transition"
-                        title={L('삭제', '削除', 'Delete')}
-                        aria-label={L('삭제', '削除', 'Delete')}
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                    <div className="shrink-0">
+                      <TimelineCardActionsMenu
+                        items={[
+                          {
+                            key: 'notif',
+                            label: L('개인 푸시 알림 설정', '個人プッシュ通知設定', 'Push Alert Settings'),
+                            icon: hasCustomNotif ? (
+                              <BellRing className="w-4 h-4 text-forest-700" />
+                            ) : (
+                              <Bell className="w-4 h-4" />
+                            ),
+                            active: hasCustomNotif,
+                            tone: 'emerald',
+                            onClick: () => setNotifPrefsThought(t),
+                          },
+                          {
+                            key: 'pin',
+                            label: t.is_pinned
+                              ? L('상단 고정 해제', 'ピン留め解除', 'Unpin')
+                              : L('상단 고정', 'ピン留め', 'Pin to Top'),
+                            icon: <Pin className="w-4 h-4" />,
+                            active: t.is_pinned,
+                            tone: 'amber',
+                            onClick: () => void handleCardTogglePin(t),
+                          },
+                          {
+                            key: 'archive',
+                            label: isArchived
+                              ? L('보관함에서 복원', 'アーカイブから復元', 'Restore from Archive')
+                              : L('보관함으로 이동', 'アーカイブへ移動', 'Move to Archive'),
+                            icon: isArchived ? (
+                              <ArchiveRestore className="w-4 h-4" />
+                            ) : (
+                              <Archive className="w-4 h-4" />
+                            ),
+                            active: isArchived,
+                            tone: 'emerald',
+                            onClick: () => void handleCardToggleArchive(t),
+                          },
+                          {
+                            key: 'edit',
+                            label: L('수정', '編集', 'Edit'),
+                            icon: <Edit2 className="w-4 h-4" />,
+                            onClick: () => handleOpenEditModal(t),
+                          },
+                          {
+                            key: 'delete',
+                            label: L('삭제', '削除', 'Delete'),
+                            icon: <Trash2 className="w-4 h-4" />,
+                            tone: 'danger',
+                            dividerBefore: true,
+                            onClick: () => void handleCardDelete(t),
+                          },
+                        ]}
+                      />
                     </div>
                   </div>
 
@@ -1732,9 +1741,11 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
             void loadThoughts();
             onSpacesNeedRefresh();
             showToast(
-              ev.event_status === 'CONFIRMED'
-                ? L(`${ev.start_date} 정식 일정으로 등록했습니다!`, `${ev.start_date} に確定予定として登録しました！`, `Confirmed on ${ev.start_date}!`)
-                : L(`${ev.start_date} 날짜 제안을 캘린더에 올렸습니다!`, `${ev.start_date} の日程提案をカレンダーに追加しました！`, `Proposed ${ev.start_date} on Calendar!`)
+              ev.is_todo
+                ? L(`${ev.start_date} 할 일 일정으로 등록했습니다!`, `${ev.start_date} にToDo予定として登録しました！`, `Added as Todo event on ${ev.start_date}!`)
+                : ev.event_status === 'CONFIRMED'
+                  ? L(`${ev.start_date} 정식 일정으로 등록했습니다!`, `${ev.start_date} に確定予定として登録しました！`, `Confirmed on ${ev.start_date}!`)
+                  : L(`${ev.start_date} 날짜 제안을 캘린더에 올렸습니다!`, `${ev.start_date} の日程提案をカレンダーに追加しました！`, `Proposed ${ev.start_date} on Calendar!`)
             );
           }}
         />

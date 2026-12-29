@@ -1,13 +1,19 @@
 import React, { useEffect, useState } from 'react';
-import { Calendar, CheckCircle2, Clock, Hash, Lightbulb, MapPin, RefreshCw, Sparkles } from 'lucide-react';
+import { Calendar, CheckCircle2, CheckSquare, Clock, Hash, Lightbulb, MapPin, RefreshCw, Sparkles } from 'lucide-react';
 import { api } from '../../api/client';
 import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
-import { CalendarEventItem, CollabSpace, SharedThought } from '../../types/spaces';
+import { CalendarEventItem, CollabSpace, SharedThought, TodoCompletionMode } from '../../types/spaces';
 import { getJstTodayStr } from '../../utils/dateTime';
+import { syncNativeLocalAlarmsFromServer } from '../../utils/nativeBridge';
 import { Modal } from '../common/Modal';
 import { Button } from '../common/Button';
 import { EventColorControls } from '../calendar/EventColorControls';
+import {
+  buildFinalTodoChecklistItems,
+  TodoChecklistDraft,
+  TodoEventOptionsSection,
+} from '../calendar/TodoEventOptionsSection';
 import { SpaceMemberPicker } from './SpaceMemberPicker';
 
 export interface MindmapSendSource {
@@ -63,6 +69,12 @@ export const SendFromMindmapModal: React.FC<SendFromMindmapModalProps> = ({
   const [location, setLocation] = useState('');
   const [attendeeIds, setAttendeeIds] = useState<number[]>([]);
   const [confirmImmediately, setConfirmImmediately] = useState(true);
+  const [isTodo, setIsTodo] = useState(false);
+  const [todoCompletionMode, setTodoCompletionMode] = useState<TodoCompletionMode>('SHARED');
+  const [todoNagInterval, setTodoNagInterval] = useState<number | null>(15);
+  const [todoNagIgnoreQuietHours, setTodoNagIgnoreQuietHours] = useState(false);
+  const [checklistDrafts, setChecklistDrafts] = useState<TodoChecklistDraft[]>([]);
+  const [checklistInput, setChecklistInput] = useState('');
 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -100,6 +112,12 @@ export const SendFromMindmapModal: React.FC<SendFromMindmapModalProps> = ({
     setEndTime('11:00');
     setLocation('');
     setConfirmImmediately(true);
+    setIsTodo(false);
+    setTodoCompletionMode('SHARED');
+    setTodoNagInterval(15);
+    setTodoNagIgnoreQuietHours(false);
+    setChecklistDrafts([]);
+    setChecklistInput('');
 
     const sp = spaces.find((s) => s.id === sid) || spaces[0];
     setAttendeeIds(computeDefaultAttendees(sp));
@@ -143,6 +161,9 @@ export const SendFromMindmapModal: React.FC<SendFromMindmapModalProps> = ({
           setError(L('일정 제목을 입력해 주세요.', '予定タイトルを入力してください。', 'Please enter an event title.'));
           return;
         }
+        const finalChecklistItems = isTodo
+          ? buildFinalTodoChecklistItems(checklistDrafts, checklistInput)
+          : [];
         const res = await api.post<{ event: CalendarEventItem }>('/spaces/from-mindmap/event', {
           spaceId,
           sourceType: source.sourceType,
@@ -160,8 +181,16 @@ export const SendFromMindmapModal: React.FC<SendFromMindmapModalProps> = ({
           text_color: textColor,
           location: location.trim(),
           attendee_ids: attendeeIds,
-          confirmImmediately,
+          confirmImmediately: isTodo ? true : confirmImmediately,
+          is_todo: isTodo,
+          todo_completion_mode: todoCompletionMode,
+          todo_nag_interval_minutes: isTodo ? todoNagInterval : null,
+          todo_nag_ignore_quiet_hours: isTodo ? todoNagIgnoreQuietHours : false,
+          ...(isTodo ? { todo_checklist_items: finalChecklistItems } : {}),
         });
+        if (isTodo) {
+          void syncNativeLocalAlarmsFromServer();
+        }
         onSentEvent(spaceId, res.event);
         onClose();
       }
@@ -292,38 +321,83 @@ export const SendFromMindmapModal: React.FC<SendFromMindmapModalProps> = ({
             </div>
           ) : (
             <div className="space-y-3">
-              {/* Confirmed vs Proposed */}
-              <div className="grid grid-cols-2 gap-2">
+              {/* Confirmed vs Proposed vs Todo */}
+              <div className="grid grid-cols-3 gap-2">
                 <button
                   type="button"
-                  onClick={() => setConfirmImmediately(true)}
-                  className={`py-1.5 px-2.5 rounded-lg text-xs font-bold border inline-flex items-center justify-center gap-1 ${
-                    confirmImmediately
+                  onClick={() => {
+                    setConfirmImmediately(true);
+                    setIsTodo(false);
+                  }}
+                  className={`py-2 px-2 rounded-lg text-xs font-bold border inline-flex items-center justify-center gap-1 transition ${
+                    confirmImmediately && !isTodo
                       ? 'bg-forest-50 text-forest-950 border-forest-600'
-                      : 'bg-white text-charcoal-600 border-ivory-300'
+                      : 'bg-white text-charcoal-600 border-ivory-300 hover:bg-ivory-50'
                   }`}
                 >
-                  <CheckCircle2 className="w-3.5 h-3.5 text-forest-700" />
-                  {L('정식 일정', '確定予定', 'Confirmed')}
+                  <CheckCircle2 className="w-3.5 h-3.5 text-forest-700 shrink-0" />
+                  <span>{L('정식 일정', '確定予定', 'Confirmed')}</span>
                 </button>
                 <button
                   type="button"
-                  onClick={() => setConfirmImmediately(false)}
-                  className={`py-1.5 px-2.5 rounded-lg text-xs font-bold border inline-flex items-center justify-center gap-1 ${
-                    !confirmImmediately
+                  onClick={() => {
+                    setConfirmImmediately(false);
+                    setIsTodo(false);
+                  }}
+                  className={`py-2 px-2 rounded-lg text-xs font-bold border inline-flex items-center justify-center gap-1 transition ${
+                    !confirmImmediately && !isTodo
                       ? 'bg-amber-50 text-amber-950 border-amber-500'
-                      : 'bg-white text-charcoal-600 border-ivory-300'
+                      : 'bg-white text-charcoal-600 border-ivory-300 hover:bg-ivory-50'
                   }`}
                 >
-                  <Sparkles className="w-3.5 h-3.5 text-amber-700" />
-                  {L('제안 일정', '提案予定', 'Proposed')}
+                  <Sparkles className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                  <span>{L('제안 일정', '提案予定', 'Proposed')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConfirmImmediately(true);
+                    if (!isTodo) {
+                      setIsTodo(true);
+                      setIsAllDay(false);
+                      if (todoNagInterval === null) setTodoNagInterval(15);
+                    }
+                  }}
+                  className={`py-2 px-2 rounded-lg text-xs font-bold border inline-flex items-center justify-center gap-1 transition ${
+                    isTodo
+                      ? 'bg-rose-700 text-white border-rose-800'
+                      : 'bg-white text-charcoal-600 border-ivory-300 hover:bg-ivory-50'
+                  }`}
+                >
+                  <CheckSquare className="w-3.5 h-3.5 shrink-0" />
+                  <span>{L('할 일 일정', 'ToDo予定', 'Todo Event')}</span>
                 </button>
               </div>
+
+              {isTodo && (
+                <TodoEventOptionsSection
+                  isAllDay={isAllDay}
+                  todoCompletionMode={todoCompletionMode}
+                  onChangeCompletionMode={setTodoCompletionMode}
+                  todoNagInterval={todoNagInterval}
+                  onChangeNagInterval={setTodoNagInterval}
+                  todoNagIgnoreQuietHours={todoNagIgnoreQuietHours}
+                  onChangeIgnoreQuietHours={setTodoNagIgnoreQuietHours}
+                  checklistDrafts={checklistDrafts}
+                  onChangeChecklistDrafts={setChecklistDrafts}
+                  checklistInput={checklistInput}
+                  onChangeChecklistInput={setChecklistInput}
+                />
+              )}
 
               {/* Date & Time */}
               <div className="p-3 rounded-xl bg-ivory-50 border border-ivory-200 space-y-2.5">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-charcoal-800">{L('날짜 · 시간', '日時', 'Date & Time')}</span>
+                  <span className="text-xs font-bold text-charcoal-800">
+                    {isTodo
+                      ? L('마감 날짜 · 시간', '期限日時', 'Deadline Date & Time')
+                      : L('날짜 · 시간', '日時', 'Date & Time')}
+                  </span>
                   <label className="inline-flex items-center gap-1.5 text-xs font-bold text-charcoal-700 cursor-pointer">
                     <input
                       type="checkbox"
@@ -440,7 +514,9 @@ export const SendFromMindmapModal: React.FC<SendFromMindmapModalProps> = ({
             <Button type="submit" disabled={saving || spaces.length === 0}>
               {dest === 'thought'
                 ? L('공유 메모장으로 보내기', '共有メモ帳へ送信', 'Send to Thought Pad')
-                : L('공유 캘린더에 등록', '共有カレンダーへ登録', 'Add to Calendar')}
+                : isTodo
+                  ? L('할 일 일정으로 등록', 'ToDo予定として登録', 'Add Todo Event')
+                  : L('공유 캘린더에 등록', '共有カレンダーへ登録', 'Add to Calendar')}
             </Button>
           </div>
         </form>

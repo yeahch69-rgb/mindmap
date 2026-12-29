@@ -5409,8 +5409,14 @@ router.post('/:spaceId/thoughts/:thoughtId/propose-date', (req: Request, res: Re
   const textColor = String(req.body?.text_color || '#FFFFFF').trim() || '#FFFFFF';
   const location = String(req.body?.location || '').trim();
   const note = String(req.body?.note || '').trim();
-  const confirmImmediately = Boolean(req.body?.confirmImmediately);
+  const isTodo = req.body?.is_todo ? 1 : 0;
+  const confirmImmediately = isTodo ? true : Boolean(req.body?.confirmImmediately);
   const eventStatus = confirmImmediately ? 'CONFIRMED' : 'PROPOSED';
+  const todoCompletionMode = normalizeTodoCompletionMode(req.body?.todo_completion_mode);
+  const todoNagIntervalMinutes = isTodo
+    ? normalizeTodoNagInterval(req.body?.todo_nag_interval_minutes)
+    : null;
+  const todoNagIgnoreQuietHours = isTodo && req.body?.todo_nag_ignore_quiet_hours ? 1 : 0;
   const attendeeIds = filterValidSpaceAttendees(spaceId, parseAttendeeIds(req.body?.attendee_ids));
 
   const thoughtEventReminders = parseIncomingEventReminders(req.body);
@@ -5419,9 +5425,11 @@ router.post('/:spaceId/thoughts/:thoughtId/propose-date', (req: Request, res: Re
       INSERT INTO calendar_events (
         space_id, title, description, start_date, end_date, start_time, end_time,
         is_all_day, label_key, color, text_color, location, attendee_ids_json, recurrence_type,
-        reminder_minutes, reminders_json, event_status, linked_thought_id, created_by, updated_by
+        reminder_minutes, reminders_json, event_status,
+        is_todo, todo_completion_mode, todo_nag_interval_minutes, todo_nag_ignore_quiet_hours,
+        linked_thought_id, created_by, updated_by
       )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'NONE', ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'NONE', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `)
     .run(
       spaceId,
@@ -5440,6 +5448,10 @@ router.post('/:spaceId/thoughts/:thoughtId/propose-date', (req: Request, res: Re
       thoughtEventReminders.legacyMinutes,
       thoughtEventReminders.remindersJson,
       eventStatus,
+      isTodo,
+      todoCompletionMode,
+      todoNagIntervalMinutes,
+      todoNagIgnoreQuietHours,
       thoughtId,
       userId,
       userId
@@ -5451,6 +5463,10 @@ router.post('/:spaceId/thoughts/:thoughtId/propose-date', (req: Request, res: Re
   if (attachmentIds.length > 0) {
     linkAttachmentsToEntity('EVENT', eventId, attachmentIds, userId);
   }
+  const incomingChecklist = sanitizeIncomingChecklistItems(req.body?.todo_checklist_items);
+  if (isTodo && incomingChecklist && incomingChecklist.length > 0) {
+    syncTodoChecklistItemsForEvent(eventId, incomingChecklist, userId);
+  }
 
   db.prepare(`
     INSERT INTO calendar_event_comments (event_id, author_id, is_system, content)
@@ -5458,9 +5474,11 @@ router.post('/:spaceId/thoughts/:thoughtId/propose-date', (req: Request, res: Re
   `).run(
     eventId,
     userId,
-    confirmImmediately
-      ? `${req.user!.name}님이 공유 메모장의 생각에서 이 날짜로 일정을 확정 등록했습니다.`
-      : `${req.user!.name}님이 공유 메모장의 생각에서 이 날짜를 제안했습니다.`
+    isTodo
+      ? `${req.user!.name}님이 공유 메모장의 생각에서 이 날짜로 할 일 일정을 등록했습니다.`
+      : confirmImmediately
+        ? `${req.user!.name}님이 공유 메모장의 생각에서 이 날짜로 일정을 확정 등록했습니다.`
+        : `${req.user!.name}님이 공유 메모장의 생각에서 이 날짜를 제안했습니다.`
   );
 
   if (note) {
@@ -5482,15 +5500,21 @@ router.post('/:spaceId/thoughts/:thoughtId/propose-date', (req: Request, res: Re
   const space = getSpaceById(spaceId);
   const spaceName = space?.name || '공유 캘린더';
   const actorName = req.user!.name;
-  const summary = confirmImmediately
-    ? `${actorName}님이 생각 '${title}'을 ${startDate} 일정으로 바로 등록했습니다.`
-    : `${actorName}님이 생각 '${title}'에 ${startDate} 날짜를 제안했습니다!`;
-  const summaryJa = confirmImmediately
-    ? `${actorName}さんがメモ「${title}」を ${startDate} の予定として登録しました。`
-    : `${actorName}さんがメモ「${title}」に ${startDate} の日程を提案しました！`;
-  const summaryEn = confirmImmediately
-    ? `${actorName} scheduled thought '${title}' on ${startDate}.`
-    : `${actorName} proposed ${startDate} for thought '${title}'!`;
+  const summary = isTodo
+    ? `${actorName}님이 생각 '${title}'을 ${startDate} 할 일 일정으로 바로 등록했습니다.`
+    : confirmImmediately
+      ? `${actorName}님이 생각 '${title}'을 ${startDate} 일정으로 바로 등록했습니다.`
+      : `${actorName}님이 생각 '${title}'에 ${startDate} 날짜를 제안했습니다!`;
+  const summaryJa = isTodo
+    ? `${actorName}さんがメモ「${title}」を ${startDate} のToDo予定として登録しました。`
+    : confirmImmediately
+      ? `${actorName}さんがメモ「${title}」を ${startDate} の予定として登録しました。`
+      : `${actorName}さんがメモ「${title}」に ${startDate} の日程を提案しました！`;
+  const summaryEn = isTodo
+    ? `${actorName} added thought '${title}' as a Todo event on ${startDate}.`
+    : confirmImmediately
+      ? `${actorName} scheduled thought '${title}' on ${startDate}.`
+      : `${actorName} proposed ${startDate} for thought '${title}'!`;
 
   recordActivity(
     spaceId,
@@ -5499,7 +5523,7 @@ router.post('/:spaceId/thoughts/:thoughtId/propose-date', (req: Request, res: Re
     'EVENT',
     eventId,
     summary,
-    { startDate, thoughtId }
+    { startDate, thoughtId, isTodo: Boolean(isTodo) }
   );
 
   notifyEventAttendees(spaceId, attendeeIds, userId, {
@@ -5890,22 +5914,31 @@ router.post('/from-mindmap/event', (req: Request, res: Response) => {
   const textColor = String(req.body?.text_color || '#FFFFFF').trim() || '#FFFFFF';
   const description = String(req.body?.description || '').trim();
   const location = String(req.body?.location || '').trim();
-  const confirmImmediately = req.body?.confirmImmediately !== false;
+  const isTodo = req.body?.is_todo ? 1 : 0;
+  const confirmImmediately = isTodo ? true : req.body?.confirmImmediately !== false;
   const eventStatus = confirmImmediately ? 'CONFIRMED' : 'PROPOSED';
+  const todoCompletionMode = normalizeTodoCompletionMode(req.body?.todo_completion_mode);
+  const todoNagIntervalMinutes = isTodo
+    ? normalizeTodoNagInterval(req.body?.todo_nag_interval_minutes)
+    : null;
+  const todoNagIgnoreQuietHours = isTodo && req.body?.todo_nag_ignore_quiet_hours ? 1 : 0;
   const attendeeIds = Array.isArray(req.body?.attendee_ids)
     ? filterValidSpaceAttendees(spaceId, parseAttendeeIds(req.body.attendee_ids))
     : filterValidSpaceAttendees(spaceId, getMindmapProjectMemberIds(projectId));
 
   const mindmapEventReminders = parseIncomingEventReminders(req.body);
+  const incomingChecklist = sanitizeIncomingChecklistItems(req.body?.todo_checklist_items);
   const eventId = db.transaction(() => {
     const eRes = db
       .prepare(`
         INSERT INTO calendar_events (
           space_id, title, description, start_date, end_date, start_time, end_time,
           is_all_day, label_key, color, text_color, location, attendee_ids_json, recurrence_type,
-          reminder_minutes, reminders_json, event_status, created_by, updated_by
+          reminder_minutes, reminders_json, event_status,
+          is_todo, todo_completion_mode, todo_nag_interval_minutes, todo_nag_ignore_quiet_hours,
+          created_by, updated_by
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'NONE', ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'NONE', ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `)
       .run(
         spaceId,
@@ -5924,10 +5957,18 @@ router.post('/from-mindmap/event', (req: Request, res: Response) => {
         mindmapEventReminders.legacyMinutes,
         mindmapEventReminders.remindersJson,
         eventStatus,
+        isTodo,
+        todoCompletionMode,
+        todoNagIntervalMinutes,
+        todoNagIgnoreQuietHours,
         userId,
         userId
       );
     const eid = Number(eRes.lastInsertRowid);
+
+    if (isTodo && incomingChecklist && incomingChecklist.length > 0) {
+      syncTodoChecklistItemsForEvent(eid, incomingChecklist, userId);
+    }
 
     db.prepare(`
       INSERT INTO calendar_event_comments (event_id, author_id, is_system, content)
@@ -5935,9 +5976,11 @@ router.post('/from-mindmap/event', (req: Request, res: Response) => {
     `).run(
       eid,
       userId,
-      confirmImmediately
-        ? `${req.user!.name}님이 프로젝트 마인드맵에서 이 일정을 등록했습니다.`
-        : `${req.user!.name}님이 프로젝트 마인드맵에서 이 날짜를 제안했습니다.`
+      isTodo
+        ? `${req.user!.name}님이 프로젝트 마인드맵에서 할 일 일정으로 등록했습니다.`
+        : confirmImmediately
+          ? `${req.user!.name}님이 프로젝트 마인드맵에서 이 일정을 등록했습니다.`
+          : `${req.user!.name}님이 프로젝트 마인드맵에서 이 날짜를 제안했습니다.`
     );
 
     if (!confirmImmediately) {
@@ -5959,7 +6002,9 @@ router.post('/from-mindmap/event', (req: Request, res: Response) => {
   const space = getSpaceById(spaceId);
   const spaceName = space?.name || '공유 캘린더';
   const actorName = req.user!.name;
-  const summary = `${actorName}님이 마인드맵에서 '${title}' (${startDate}) 일정을 공유 캘린더에 연결했습니다.`;
+  const summary = isTodo
+    ? `${actorName}님이 마인드맵에서 '${title}' (${startDate})을 할 일 일정으로 공유 캘린더에 연결했습니다.`
+    : `${actorName}님이 마인드맵에서 '${title}' (${startDate}) 일정을 공유 캘린더에 연결했습니다.`;
   recordActivity(
     spaceId,
     userId,
@@ -5967,15 +6012,19 @@ router.post('/from-mindmap/event', (req: Request, res: Response) => {
     'EVENT',
     eventId,
     summary,
-    { startDate, projectId }
+    { startDate, projectId, isTodo: Boolean(isTodo) }
   );
   notifyEventAttendees(spaceId, attendeeIds, userId, {
     titleKo: `📅 ${spaceName}`,
     bodyKo: summary,
     titleJa: `📅 ${spaceName}`,
-    bodyJa: `${actorName}さんがマインドマップから「${title}」(${startDate})を共有カレンダーに連携しました。`,
+    bodyJa: isTodo
+      ? `${actorName}さんがマインドマップから「${title}」(${startDate})をToDo予定として共有カレンダーに連携しました。`
+      : `${actorName}さんがマインドマップから「${title}」(${startDate})を共有カレンダーに連携しました。`,
     titleEn: `📅 ${spaceName}`,
-    bodyEn: `${actorName} linked '${title}' (${startDate}) from Mindmap to Shared Calendar.`,
+    bodyEn: isTodo
+      ? `${actorName} linked '${title}' (${startDate}) from Mindmap as a Todo event.`
+      : `${actorName} linked '${title}' (${startDate}) from Mindmap to Shared Calendar.`,
     url: `/?tab=calendar&space=${spaceId}&event=${eventId}`,
     tag: `mm-to-ev-${eventId}`,
   });
