@@ -1,6 +1,10 @@
 import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
 import { db } from '../db/database.js';
+import {
+  NotificationPreferencesMap,
+  parseNotificationPrefs,
+} from '../utils/notificationPreferences.js';
 
 export const JWT_SECRET = process.env.JWT_SECRET || 'standalone-project-journal-dev-secret-key';
 
@@ -32,6 +36,7 @@ export interface AuthUserPayload {
   mobileFontSize?: string;
   pushEnabled?: boolean;
   completedTours?: string[];
+  notificationPrefs?: NotificationPreferencesMap;
 }
 
 declare global {
@@ -60,7 +65,7 @@ export function authenticateToken(req: Request, res: Response, next: NextFunctio
   try {
     const decoded = jwt.verify(token, JWT_SECRET) as any;
     const row = db
-      .prepare('SELECT id, email, name, role, font_size, mobile_font_size, push_enabled, completed_tours FROM users WHERE id = ?')
+      .prepare('SELECT id, email, name, role, font_size, mobile_font_size, push_enabled, completed_tours, notification_prefs_json FROM users WHERE id = ?')
       .get(Number(decoded.id)) as any;
 
     if (!row) {
@@ -77,6 +82,7 @@ export function authenticateToken(req: Request, res: Response, next: NextFunctio
       mobileFontSize: String(row.mobile_font_size || '100'),
       pushEnabled: Boolean(row.push_enabled ?? 1),
       completedTours: parseCompletedTours(row.completed_tours),
+      notificationPrefs: parseNotificationPrefs(row.notification_prefs_json),
     };
     next();
   } catch {

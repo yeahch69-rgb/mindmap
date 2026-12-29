@@ -2,6 +2,11 @@ import { Router, Request, Response } from 'express';
 import { db } from '../db/database.js';
 import { authenticateToken } from '../middleware/auth.js';
 import { isFcmConfigured } from '../utils/fcmPush.js';
+import {
+  isValidNotificationCategory,
+  NotificationCategoryId,
+  parseNotificationPrefs,
+} from '../utils/notificationPreferences.js';
 import { getPublicVapidKey, sendPushToUsers } from '../utils/webPush.js';
 
 const router = Router();
@@ -123,14 +128,90 @@ router.post('/fcm/unregister', authenticateToken, (req: Request, res: Response) 
   res.json({ success: true });
 });
 
+const CATEGORY_TEST_LABELS: Record<
+  NotificationCategoryId,
+  { ko: string; ja: string; en: string; url: string }
+> = {
+  todo_alarm: {
+    ko: '할 일 마감 재촉 알람',
+    ja: 'ToDo期限リマインド',
+    en: 'Todo Overdue Alarm',
+    url: '/?tab=calendar',
+  },
+  calendar_reminder: {
+    ko: '일정 · 소일정 · 기념일 리마인더',
+    ja: '予定・小予定・記念日リマインダー',
+    en: 'Calendar & Anniversary Reminders',
+    url: '/?tab=calendar',
+  },
+  calendar_activity: {
+    ko: '공유 캘린더 활동 · 대화',
+    ja: '共有カレンダーの活動・チャット',
+    en: 'Shared Calendar Activity',
+    url: '/?tab=calendar',
+  },
+  thoughts_activity: {
+    ko: '공유 메모장 · 체크리스트',
+    ja: '共有メモ・チェックリスト',
+    en: 'Shared Notes & Checklists',
+    url: '/?tab=thoughts',
+  },
+  mindmap_deadline: {
+    ko: '마인드맵 마감 · 방치 · 대기 알림',
+    ja: 'マインドマップ期限・放置・待機通知',
+    en: 'Mindmap Deadlines & Alerts',
+    url: '/?tab=mindmap',
+  },
+  mindmap_activity: {
+    ko: '마인드맵 협업 · 턴 · 기록',
+    ja: 'マインドマップ共同作業・ターン',
+    en: 'Mindmap Collaboration',
+    url: '/?tab=mindmap',
+  },
+  membership_sync: {
+    ko: '초대 · 멤버 변동 · 시프트 연동',
+    ja: '招待・メンバー変更・シフト連携',
+    en: 'Invites, Members & Shift Sync',
+    url: '/',
+  },
+};
+
 router.post('/test', authenticateToken, async (req: Request, res: Response) => {
   const userId = Number(req.user!.id);
-  const isAlarmTest = req.body?.channel === 'alarm';
+  const rawCategory = req.body?.category;
+  const category: NotificationCategoryId = isValidNotificationCategory(rawCategory)
+    ? rawCategory
+    : req.body?.channel === 'alarm'
+      ? 'todo_alarm'
+      : 'calendar_activity';
+
+  const userRow = db
+    .prepare('SELECT COALESCE(push_enabled, 1) as push_enabled, notification_prefs_json FROM users WHERE id = ?')
+    .get(userId) as { push_enabled?: number; notification_prefs_json?: string | null } | undefined;
+
+  if (!userRow || !userRow.push_enabled) {
+    res.status(400).json({
+      error: '전체 푸시 알림이 꺼져 있습니다. 먼저 푸시 알림을 켜주세요.',
+    });
+    return;
+  }
+
+  const prefs = parseNotificationPrefs(userRow.notification_prefs_json);
+  if (!prefs[category]?.enabled) {
+    res.status(400).json({
+      error: '선택한 알림 카테고리가 꺼져 있습니다. 스위치를 켠 뒤 테스트해 주세요.',
+    });
+    return;
+  }
+
+  const isAlarmTest = category === 'todo_alarm';
+  const meta = CATEGORY_TEST_LABELS[category];
 
   const sent = await sendPushToUsers(
     [userId],
     isAlarmTest
       ? {
+          category: 'todo_alarm',
           titleKo: '🔔 [할 일 재촉 테스트] MindSync',
           bodyKo: `${req.user!.name}님, 잠금화면 전체화면 알람·알림음·진동 테스트입니다!`,
           titleJa: '🔔 [ToDoリマインドテスト] MindSync',
@@ -174,14 +255,15 @@ router.post('/test', authenticateToken, async (req: Request, res: Response) => {
                   },
         }
       : {
-          titleKo: '🔔 MindSync 알림 테스트',
-          bodyKo: `${req.user!.name}님, 푸시 알림이 정상적으로 연결되었습니다!`,
-          titleJa: '🔔 MindSync 通知テスト',
-          bodyJa: `${req.user!.name}さん、プッシュ通知が正常に接続されました！`,
-          titleEn: '🔔 MindSync Notification Test',
-          bodyEn: `${req.user!.name}, push notifications are connected!`,
-          url: '/',
-          tag: 'mindsync-test',
+          category,
+          titleKo: `🔔 [${meta.ko}] 테스트`,
+          bodyKo: `${req.user!.name}님, 설정한 알림음·크기·진동이 정상 적용됩니다.`,
+          titleJa: `🔔 [${meta.ja}] テスト`,
+          bodyJa: `${req.user!.name}さん、設定した通知音・音量・振動が正常に適用されます。`,
+          titleEn: `🔔 [${meta.en}] Test`,
+          bodyEn: `${req.user!.name}, your custom sound, volume, and vibration are working!`,
+          url: meta.url,
+          tag: `mindsync-test-${category}-${Date.now()}`,
           channelId: 'mindsync_general',
         }
   );
@@ -192,7 +274,7 @@ router.post('/test', authenticateToken, async (req: Request, res: Response) => {
     });
     return;
   }
-  res.json({ success: true, sent });
+  res.json({ success: true, sent, category });
 });
 
 export default router;

@@ -4,20 +4,12 @@ import {
   BellRing,
   Check,
   ExternalLink,
-  Volume2,
-  VolumeX,
 } from 'lucide-react';
 import { api } from '../../api/client';
 import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
 import { useContentTranslation } from '../../hooks/useContentTranslation';
 import { DueTodoAlarmItem, TodoSnoozePreset } from '../../types/spaces';
-import {
-  installTodoAlarmAudioUnlock,
-  isTodoAlarmSoundPlaying,
-  startTodoAlarmSound,
-  stopTodoAlarmSound,
-} from '../../utils/todoAlarmAudio';
 import {
   cancelNativeLocalAlarm,
   scheduleNativeLocalAlarmsSync,
@@ -46,45 +38,40 @@ export const TodoAlarmModalHost: React.FC<TodoAlarmModalHostProps> = ({
   const translator = useContentTranslation();
 
   const [ringingAlarms, setRingingAlarms] = useState<DueTodoAlarmItem[]>([]);
-  const [soundPlaying, setSoundPlaying] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const dismissedKeysRef = useRef<Set<string>>(new Set());
 
-  useEffect(() => {
-    installTodoAlarmAudioUnlock();
-    return () => {
-      stopTodoAlarmSound();
-    };
-  }, []);
+  const todoAlarmEnabled =
+    user?.pushEnabled !== false && user?.notificationPrefs?.todo_alarm?.enabled !== false;
 
-  const mergeAndRing = useCallback((incoming: DueTodoAlarmItem[]) => {
+  const mergeAlarms = useCallback((incoming: DueTodoAlarmItem[]) => {
     const active = incoming.filter((a) => !dismissedKeysRef.current.has(makeAlarmCycleKey(a)));
     setRingingAlarms(active);
-    if (active.length > 0) {
-      startTodoAlarmSound();
-      setSoundPlaying(true);
-    } else {
-      stopTodoAlarmSound();
-      setSoundPlaying(false);
-    }
   }, []);
 
   const fetchDueAlarms = useCallback(async () => {
-    if (!user) return;
+    if (!user || !todoAlarmEnabled) {
+      setRingingAlarms([]);
+      return;
+    }
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
     try {
       const res = await api.get<{ alarms: DueTodoAlarmItem[] }>('/spaces/todo-alarms/due');
-      mergeAndRing(res.alarms || []);
+      mergeAlarms(res.alarms || []);
     } catch {
       // ignore transient network error
     }
-  }, [user, mergeAndRing]);
+  }, [user, todoAlarmEnabled, mergeAlarms]);
 
   useEffect(() => {
     if (!user) {
       setRingingAlarms([]);
-      stopTodoAlarmSound();
-      setSoundPlaying(false);
+      return;
+    }
+
+    if (!todoAlarmEnabled) {
+      setRingingAlarms([]);
+      void syncNativeLocalAlarmsFromServer();
       return;
     }
 
@@ -110,11 +97,12 @@ export const TodoAlarmModalHost: React.FC<TodoAlarmModalHostProps> = ({
       window.clearInterval(localSyncTimer);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [user, fetchDueAlarms]);
+  }, [user, todoAlarmEnabled, fetchDueAlarms]);
 
   // Listen to SSE realtime alarm & update events dispatched by App.tsx
+  // (Visual popup only — background/lockscreen sound is handled natively by TodoAlarmService)
   useEffect(() => {
-    if (!user) return;
+    if (!user || !todoAlarmEnabled) return;
 
     const onTodoAlarmDue = (e: Event) => {
       const item = (e as CustomEvent<DueTodoAlarmItem>).detail;
@@ -127,8 +115,6 @@ export const TodoAlarmModalHost: React.FC<TodoAlarmModalHostProps> = ({
         );
         return [item, ...filtered];
       });
-      startTodoAlarmSound();
-      setSoundPlaying(true);
       scheduleNativeLocalAlarmsSync(500);
     };
 
@@ -158,19 +144,12 @@ export const TodoAlarmModalHost: React.FC<TodoAlarmModalHostProps> = ({
         navigator.serviceWorker.removeEventListener('message', onSwMessage);
       }
     };
-  }, [user, fetchDueAlarms, onMutated]);
+  }, [user, todoAlarmEnabled, fetchDueAlarms, onMutated]);
 
   const removeAlarmLocally = (eventId: number, occurrenceDate: string) => {
-    setRingingAlarms((prev) => {
-      const next = prev.filter(
-        (x) => !(x.event_id === eventId && x.occurrence_date === occurrenceDate)
-      );
-      if (next.length === 0) {
-        stopTodoAlarmSound();
-        setSoundPlaying(false);
-      }
-      return next;
-    });
+    setRingingAlarms((prev) =>
+      prev.filter((x) => !(x.event_id === eventId && x.occurrence_date === occurrenceDate))
+    );
   };
 
   const handleComplete = async (alarm: DueTodoAlarmItem) => {
@@ -206,29 +185,20 @@ export const TodoAlarmModalHost: React.FC<TodoAlarmModalHostProps> = ({
     }
   };
 
-  const handleMute = () => {
-    stopTodoAlarmSound();
-    setSoundPlaying(false);
-  };
-
   const handleDismissCurrentRing = () => {
     for (const a of ringingAlarms) {
       dismissedKeysRef.current.add(makeAlarmCycleKey(a));
     }
-    stopTodoAlarmSound();
-    setSoundPlaying(false);
     setRingingAlarms([]);
   };
 
   const handleJump = (alarm: DueTodoAlarmItem) => {
     dismissedKeysRef.current.add(makeAlarmCycleKey(alarm));
-    stopTodoAlarmSound();
-    setSoundPlaying(false);
     setRingingAlarms([]);
     onJumpToEvent(alarm.space_id, alarm.event_id, alarm.occurrence_date);
   };
 
-  if (!user || ringingAlarms.length === 0) return null;
+  if (!user || !todoAlarmEnabled || ringingAlarms.length === 0) return null;
 
   return (
     <Modal
@@ -237,7 +207,7 @@ export const TodoAlarmModalHost: React.FC<TodoAlarmModalHostProps> = ({
       size="lg"
       title={
         <div className="flex items-center gap-2 text-rose-800">
-          <BellRing className="w-5 h-5 text-rose-600 animate-bounce" />
+          <BellRing className="w-5 h-5 text-rose-600" />
           <span>
             {L(
               `할 일 마감 재촉 알람 (${ringingAlarms.length})`,
@@ -365,32 +335,7 @@ export const TodoAlarmModalHost: React.FC<TodoAlarmModalHostProps> = ({
           })}
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-ivory-200">
-          <button
-            type="button"
-            onClick={() => {
-              if (soundPlaying || isTodoAlarmSoundPlaying()) {
-                handleMute();
-              } else {
-                startTodoAlarmSound();
-                setSoundPlaying(true);
-              }
-            }}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-ivory-100 hover:bg-ivory-200 text-xs font-bold text-charcoal-800 transition"
-          >
-            {soundPlaying ? (
-              <>
-                <VolumeX className="w-4 h-4 text-rose-700" />
-                <span>{L('소리 끄기', '消音', 'Mute Sound')}</span>
-              </>
-            ) : (
-              <>
-                <Volume2 className="w-4 h-4 text-forest-700" />
-                <span>{L('알람음 다시 켜기', '音を鳴らす', 'Unmute')}</span>
-              </>
-            )}
-          </button>
-
+        <div className="flex items-center justify-end gap-2 pt-2 border-t border-ivory-200">
           <Button type="button" variant="secondary" onClick={handleDismissCurrentRing}>
             {L('닫기', '閉じる', 'Close')}
           </Button>

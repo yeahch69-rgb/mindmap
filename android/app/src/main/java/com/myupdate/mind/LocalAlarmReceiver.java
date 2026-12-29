@@ -34,6 +34,15 @@ public class LocalAlarmReceiver extends BroadcastReceiver {
             JSONObject obj = new JSONObject(rawJson);
             String alarmKey = obj.optString("alarmKey", obj.optString("id", ""));
             String kind = obj.optString("kind", "todo_alarm");
+            String category = obj.optString(
+                "category",
+                "todo_alarm".equals(kind) ? "todo_alarm" : "calendar_reminder"
+            );
+
+            if (!AlarmAudioPlayer.getCategoryPref(context, category).enabled) {
+                Log.d(TAG, "Skipping local alarm because category is disabled: " + category);
+                return;
+            }
 
             if (!alarmKey.isEmpty() && LocalAlarmScheduler.wasRecentlyFired(context, alarmKey)) {
                 Log.d(TAG, "Skipping local alarm (already fired via FCM): " + alarmKey);
@@ -65,8 +74,8 @@ public class LocalAlarmReceiver extends BroadcastReceiver {
                 // Schedule next local nag fallback (now + nagIntervalMinutes) in case server remains asleep/offline
                 LocalAlarmScheduler.scheduleNextLocalNagFallback(context, obj);
             } else {
-                // Calendar event reminder -> show standard high-priority notification on mindsync_general
-                showLocalEventReminderNotification(context, obj, alarmKey);
+                // Calendar event reminder -> show silent banner + play per-category custom alert
+                showLocalEventReminderNotification(context, obj, alarmKey, category);
                 LocalAlarmScheduler.cancelAlarmByKey(context, alarmKey);
             }
         } catch (Exception e) {
@@ -74,7 +83,12 @@ public class LocalAlarmReceiver extends BroadcastReceiver {
         }
     }
 
-    private void showLocalEventReminderNotification(Context context, JSONObject obj, String alarmKey) {
+    private void showLocalEventReminderNotification(
+        Context context,
+        JSONObject obj,
+        String alarmKey,
+        String category
+    ) {
         MindSyncNativePlugin.ensureChannels(context);
         String title = obj.optString("title", "📅 MindSync");
         String body = obj.optString("body", "");
@@ -92,7 +106,10 @@ public class LocalAlarmReceiver extends BroadcastReceiver {
             PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
         );
 
-        NotificationCompat.Builder builder = new NotificationCompat.Builder(context, MindSyncNativePlugin.CHANNEL_GENERAL)
+        NotificationCompat.Builder builder = new NotificationCompat.Builder(
+            context,
+            MindSyncNativePlugin.CHANNEL_SILENT_ALERT
+        )
             .setSmallIcon(R.drawable.ic_stat_mindsync)
             .setContentTitle(title)
             .setContentText(body)
@@ -106,5 +123,7 @@ public class LocalAlarmReceiver extends BroadcastReceiver {
         if (nm != null) {
             nm.notify(notifId, builder.build());
         }
+
+        AlarmAudioPlayer.playOneShotAlert(context, category, null, -1f, null, null, false);
     }
 }

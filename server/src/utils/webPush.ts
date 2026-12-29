@@ -4,6 +4,12 @@ import { db } from '../db/database.js';
 import { scheduleCloudBackup } from '../db/cloudSync.js';
 import { AndroidNotificationChannelId, sendFcmPushToUsers } from './fcmPush.js';
 import {
+  getWebPushVibratePattern,
+  inferNotificationCategory,
+  NotificationCategoryId,
+  parseNotificationPrefs,
+} from './notificationPreferences.js';
+import {
   getJstDateStr,
   getJstDateStrWithDayOffset,
   getJstDateTimeShortStr,
@@ -107,6 +113,7 @@ export interface PushNotificationAction {
 }
 
 export interface PushNotificationPayload {
+  category?: NotificationCategoryId;
   title?: string;
   body?: string;
   titleKo?: string;
@@ -155,16 +162,6 @@ export async function sendPushToUsers(userIds: number[], payload: PushNotificati
   const uniqueIds = Array.from(new Set(userIds.map(Number).filter((id) => Number.isInteger(id) && id > 0)));
   if (uniqueIds.length === 0) return 0;
 
-  const placeholders = uniqueIds.map(() => '?').join(',');
-  const subs = db
-    .prepare(`
-      SELECT s.id, s.endpoint, s.p256dh, s.auth, COALESCE(u.language, 'ko') as language
-      FROM push_subscriptions s
-      INNER JOIN users u ON u.id = s.user_id
-      WHERE s.user_id IN (${placeholders}) AND COALESCE(u.push_enabled, 1) = 1
-    `)
-    .all(...uniqueIds) as Array<{ id: number; endpoint: string; p256dh: string; auth: string; language: string }>;
-
   const targetUrl = payload.url || (payload.projectId ? `/?project=${payload.projectId}` : '/');
   const tag = payload.tag || 'mindsync-alert';
   const channelId: AndroidNotificationChannelId =
@@ -172,6 +169,37 @@ export async function sendPushToUsers(userIds: number[], payload: PushNotificati
     (payload.requireInteraction || tag.includes('todo-nag')
       ? 'mindsync_todo_alarm'
       : 'mindsync_general');
+  const category = inferNotificationCategory({
+    category: payload.category,
+    channelId,
+    tag,
+    requireInteraction: payload.requireInteraction,
+  });
+  const isAlarm = channelId === 'mindsync_todo_alarm' || category === 'todo_alarm';
+
+  const placeholders = uniqueIds.map(() => '?').join(',');
+  const rawSubs = db
+    .prepare(`
+      SELECT s.id, s.endpoint, s.p256dh, s.auth, COALESCE(u.language, 'ko') as language, u.notification_prefs_json
+      FROM push_subscriptions s
+      INNER JOIN users u ON u.id = s.user_id
+      WHERE s.user_id IN (${placeholders}) AND COALESCE(u.push_enabled, 1) = 1
+    `)
+    .all(...uniqueIds) as Array<{
+      id: number;
+      endpoint: string;
+      p256dh: string;
+      auth: string;
+      language: string;
+      notification_prefs_json: string | null;
+    }>;
+
+  const subs = rawSubs
+    .map((sub) => ({
+      ...sub,
+      categoryPref: parseNotificationPrefs(sub.notification_prefs_json)[category],
+    }))
+    .filter((sub) => sub.categoryPref.enabled);
 
   let webSentCount = 0;
   const webPushTask =
@@ -191,12 +219,15 @@ export async function sendPushToUsers(userIds: number[], payload: PushNotificati
                           : a.titleKo,
                   }))
                 : undefined;
+            const vibrate = getWebPushVibratePattern(sub.categoryPref, isAlarm);
+            const silent = sub.categoryPref.soundPreset === 'silent' && !sub.categoryPref.vibrate;
             const bodyStr = JSON.stringify({
               title: resolved.title,
               body: resolved.body,
               icon: '/icons/icon-192.png',
               badge: '/icons/icon-192.png',
-              vibrate: payload.vibrate,
+              vibrate,
+              silent,
               requireInteraction: payload.requireInteraction,
               renotify: payload.renotify,
               actions: resolvedActions,
@@ -204,6 +235,7 @@ export async function sendPushToUsers(userIds: number[], payload: PushNotificati
                 url: targetUrl,
                 projectId: payload.projectId,
                 tag,
+                category,
                 ...(payload.extraData || {}),
               },
             });
@@ -228,6 +260,7 @@ export async function sendPushToUsers(userIds: number[], payload: PushNotificati
       : Promise.resolve();
 
   const fcmTask = sendFcmPushToUsers(uniqueIds, {
+    category,
     channelId,
     url: targetUrl,
     tag,
@@ -811,6 +844,13 @@ function getTodoTargetUserIds(ev: any): number[] {
 }
 
 export function getDueTodoAlarmsForUser(userId: number): DueTodoAlarmItem[] {
+  const userPrefRow = db
+    .prepare('SELECT COALESCE(push_enabled, 1) as push_enabled, notification_prefs_json FROM users WHERE id = ?')
+    .get(userId) as { push_enabled?: number; notification_prefs_json?: string | null } | undefined;
+  if (!userPrefRow || !userPrefRow.push_enabled) return [];
+  const userPrefs = parseNotificationPrefs(userPrefRow.notification_prefs_json);
+  if (!userPrefs.todo_alarm.enabled) return [];
+
   const now = new Date();
   const todayJst = getJstDateStr(now);
   const nowHHMM = getJstTimeStr(now);
@@ -964,6 +1004,12 @@ async function sendCalendarTodoNagAlarms(
     for (const uid of targetIds) {
       if (mode === 'INDIVIDUAL' && completedUserSet.has(uid)) continue;
 
+      const userPrefRow = db
+        .prepare('SELECT COALESCE(push_enabled, 1) as push_enabled, notification_prefs_json FROM users WHERE id = ?')
+        .get(uid) as { push_enabled?: number; notification_prefs_json?: string | null } | undefined;
+      if (!userPrefRow || !userPrefRow.push_enabled) continue;
+      if (!parseNotificationPrefs(userPrefRow.notification_prefs_json).todo_alarm.enabled) continue;
+
       const snoozeRow = db
         .prepare(
           'SELECT snoozed_until FROM calendar_todo_snoozes WHERE event_id = ? AND occurrence_date = ? AND user_id = ?'
@@ -1084,6 +1130,7 @@ export interface UpcomingLocalAlarmItem {
   id: string;
   alarmKey: string;
   kind: 'todo_alarm' | 'event_reminder';
+  category: 'todo_alarm' | 'calendar_reminder';
   fireAtMs: number;
   nagIntervalMinutes: number;
   ignoreQuietHours: boolean;
@@ -1125,9 +1172,14 @@ export function getUpcomingLocalAlarmsForUser(
   daysAhead = 14
 ): UpcomingLocalAlarmItem[] {
   const userRow = db
-    .prepare("SELECT COALESCE(language, 'ko') as language, COALESCE(push_enabled, 1) as push_enabled FROM users WHERE id = ?")
-    .get(userId) as { language?: string; push_enabled?: number } | undefined;
+    .prepare("SELECT COALESCE(language, 'ko') as language, COALESCE(push_enabled, 1) as push_enabled, notification_prefs_json FROM users WHERE id = ?")
+    .get(userId) as { language?: string; push_enabled?: number; notification_prefs_json?: string | null } | undefined;
   if (!userRow || !userRow.push_enabled) return [];
+
+  const notifPrefs = parseNotificationPrefs(userRow.notification_prefs_json);
+  const todoAlarmEnabled = notifPrefs.todo_alarm.enabled;
+  const calendarReminderEnabled = notifPrefs.calendar_reminder.enabled;
+  if (!todoAlarmEnabled && !calendarReminderEnabled) return [];
 
   const lang = userRow.language === 'ja' || userRow.language === 'en' ? userRow.language : 'ko';
   const now = new Date();
@@ -1150,17 +1202,19 @@ export function getUpcomingLocalAlarmsForUser(
   };
 
   // 1. Upcoming & currently overdue incomplete Todo alarms
-  const todoEvents = db
-    .prepare(`
-      SELECT e.*, s.name as space_name, s.color as space_color
-      FROM calendar_events e
-      INNER JOIN collab_spaces s ON s.id = e.space_id
-      INNER JOIN collab_space_members m ON m.space_id = e.space_id AND m.user_id = ?
-      WHERE e.event_status = 'CONFIRMED'
-        AND COALESCE(e.is_todo, 0) = 1
-        AND COALESCE(e.todo_nag_interval_minutes, 0) > 0
-    `)
-    .all(userId) as any[];
+  const todoEvents = todoAlarmEnabled
+    ? (db
+        .prepare(`
+          SELECT e.*, s.name as space_name, s.color as space_color
+          FROM calendar_events e
+          INNER JOIN collab_spaces s ON s.id = e.space_id
+          INNER JOIN collab_space_members m ON m.space_id = e.space_id AND m.user_id = ?
+          WHERE e.event_status = 'CONFIRMED'
+            AND COALESCE(e.is_todo, 0) = 1
+            AND COALESCE(e.todo_nag_interval_minutes, 0) > 0
+        `)
+        .all(userId) as any[])
+    : [];
 
   const isTodoCompletedForOccurrence = (ev: any, occDate: string): boolean => {
     const mode = normalizeTodoCompletionMode(ev.todo_completion_mode);
@@ -1221,6 +1275,7 @@ export function getUpcomingLocalAlarmsForUser(
         id: alarmKey,
         alarmKey,
         kind: 'todo_alarm',
+        category: 'todo_alarm',
         fireAtMs: jstEpochMinToUtcMs(fireEpochMin),
         nagIntervalMinutes: intervalMin,
         ignoreQuietHours: ignoreQuiet,
@@ -1288,22 +1343,24 @@ export function getUpcomingLocalAlarmsForUser(
   }
 
   // 2. Upcoming confirmed calendar event reminders within daysAhead
-  const reminderEvents = db
-    .prepare(`
-      SELECT e.id, e.space_id, e.title, e.start_date, e.start_time, e.is_all_day,
-             e.attendee_ids_json, e.recurrence_type, e.recurrence_until,
-             e.reminder_minutes, e.reminders_json,
-             s.name as space_name, s.color as space_color
-      FROM calendar_events e
-      INNER JOIN collab_spaces s ON s.id = e.space_id
-      INNER JOIN collab_space_members m ON m.space_id = e.space_id AND m.user_id = ?
-      WHERE e.event_status = 'CONFIRMED'
-        AND (
-          (e.reminders_json IS NOT NULL AND trim(e.reminders_json) NOT IN ('', '[]'))
-          OR e.reminder_minutes IS NOT NULL
-        )
-    `)
-    .all(userId) as any[];
+  const reminderEvents = calendarReminderEnabled
+    ? (db
+        .prepare(`
+          SELECT e.id, e.space_id, e.title, e.start_date, e.start_time, e.is_all_day,
+                 e.attendee_ids_json, e.recurrence_type, e.recurrence_until,
+                 e.reminder_minutes, e.reminders_json,
+                 s.name as space_name, s.color as space_color
+          FROM calendar_events e
+          INNER JOIN collab_spaces s ON s.id = e.space_id
+          INNER JOIN collab_space_members m ON m.space_id = e.space_id AND m.user_id = ?
+          WHERE e.event_status = 'CONFIRMED'
+            AND (
+              (e.reminders_json IS NOT NULL AND trim(e.reminders_json) NOT IN ('', '[]'))
+              OR e.reminder_minutes IS NOT NULL
+            )
+        `)
+        .all(userId) as any[])
+    : [];
 
   for (const ev of reminderEvents) {
     const reminders = resolveStoredEventReminders(ev.reminders_json, ev.reminder_minutes);
@@ -1339,6 +1396,7 @@ export function getUpcomingLocalAlarmsForUser(
           id,
           alarmKey: id,
           kind: 'event_reminder',
+          category: 'calendar_reminder',
           fireAtMs: jstEpochMinToUtcMs(fireMin),
           nagIntervalMinutes: 0,
           ignoreQuietHours: true,
@@ -1388,6 +1446,7 @@ export function getUpcomingLocalAlarmsForUser(
           id,
           alarmKey: id,
           kind: 'event_reminder',
+          category: 'calendar_reminder',
           fireAtMs: jstEpochMinToUtcMs(fireMin),
           nagIntervalMinutes: 0,
           ignoreQuietHours: true,

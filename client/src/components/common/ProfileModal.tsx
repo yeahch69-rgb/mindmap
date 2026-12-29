@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlarmClock,
   AlertCircle,
@@ -8,6 +8,8 @@ import {
   BellRing,
   CalendarDays,
   Check,
+  ChevronDown,
+  ChevronUp,
   Cloud,
   Download,
   Globe,
@@ -23,7 +25,9 @@ import {
   Smartphone,
   Sun,
   User,
+  Vibrate,
   Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import { api } from '../../api/client';
@@ -57,17 +61,22 @@ import {
   openAndroidNotificationChannelSettings,
   RemoteApkReleaseInfo,
   subscribeAndroidApkUpdateProgress,
+  syncNativeNotificationPrefs,
   triggerAndroidLocalTestAlarm,
 } from '../../utils/nativeBridge';
 import {
-  getTodoAlarmSoundPreset,
-  getTodoAlarmSoundVolume,
-  previewTodoAlarmSound,
-  setTodoAlarmSoundPreset,
-  setTodoAlarmSoundVolume,
-  TODO_ALARM_SOUND_PRESETS,
-  TodoAlarmSoundPreset,
-} from '../../utils/todoAlarmAudio';
+  cloneDefaultNotificationPrefs,
+  getSoundPresetLabel,
+  getVibrationStrengthLabel,
+  NOTIFICATION_CATEGORY_META,
+  NOTIFICATION_SOUND_PRESET_OPTIONS,
+  NotificationCategoryId,
+  NotificationCategoryPreference,
+  NotificationPreferencesMap,
+  sanitizeNotificationPrefs,
+  VIBRATION_STRENGTH_OPTIONS,
+} from '../../utils/notificationPreferences';
+import { previewNotificationAlert } from '../../utils/todoAlarmAudio';
 import { useModalBackHandler } from '../../utils/modalHistory';
 
 export interface BeforeInstallPromptEvent extends Event {
@@ -116,9 +125,16 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
     null
   );
 
-  // Foreground alarm sound settings (works on Web/PWA & Android APK)
-  const [alarmPreset, setAlarmPreset] = useState<TodoAlarmSoundPreset>(getTodoAlarmSoundPreset);
-  const [alarmVolume, setAlarmVolume] = useState<number>(getTodoAlarmSoundVolume);
+  // Per-category notification customization states
+  const [notifPrefs, setNotifPrefs] = useState<NotificationPreferencesMap>(() =>
+    sanitizeNotificationPrefs(user?.notificationPrefs)
+  );
+  const [expandedCategory, setExpandedCategory] = useState<NotificationCategoryId | null>(null);
+  const [notifSaveStatus, setNotifSaveStatus] = useState<'idle' | 'saving' | 'saved'>('idle');
+  const notifSaveTimerRef = useRef<number | null>(null);
+  const notifSavedClearRef = useRef<number | null>(null);
+  const latestNotifPrefsRef = useRef<NotificationPreferencesMap>(notifPrefs);
+
   const isNativeAndroid = isNativeAndroidApp();
   const [androidAlarmPerms, setAndroidAlarmPerms] =
     useState<AndroidAlarmPermissionsStatus | null>(null);
@@ -327,8 +343,10 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
     setDesktopPercent(parseFontScalePercent(user.fontSize));
     setMobilePercent(parseFontScalePercent(user.mobileFontSize || user.fontSize));
     setPushEnabled(user.pushEnabled !== false);
-    setAlarmPreset(getTodoAlarmSoundPreset());
-    setAlarmVolume(getTodoAlarmSoundVolume());
+    const hydratedPrefs = sanitizeNotificationPrefs(user.notificationPrefs);
+    setNotifPrefs(hydratedPrefs);
+    latestNotifPrefsRef.current = hydratedPrefs;
+    setNotifSaveStatus('idle');
     setSaveMessage(null);
     setPushFeedback(null);
 
@@ -495,7 +513,77 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
     }
   };
 
-  const handleSendTestPush = async (channel: 'general' | 'alarm' = 'general') => {
+  useEffect(() => {
+    return () => {
+      if (notifSaveTimerRef.current !== null) {
+        window.clearTimeout(notifSaveTimerRef.current);
+      }
+      if (notifSavedClearRef.current !== null) {
+        window.clearTimeout(notifSavedClearRef.current);
+      }
+    };
+  }, []);
+
+  const commitNotificationPrefsNow = async (next: NotificationPreferencesMap) => {
+    if (notifSaveTimerRef.current !== null) {
+      window.clearTimeout(notifSaveTimerRef.current);
+      notifSaveTimerRef.current = null;
+    }
+    setNotifSaveStatus('saving');
+    try {
+      await updatePreferences({ notificationPrefs: next });
+      setNotifSaveStatus('saved');
+      if (notifSavedClearRef.current !== null) {
+        window.clearTimeout(notifSavedClearRef.current);
+      }
+      notifSavedClearRef.current = window.setTimeout(() => {
+        setNotifSaveStatus('idle');
+      }, 1800);
+    } catch {
+      setNotifSaveStatus('idle');
+    }
+  };
+
+  const persistNotificationPrefs = (next: NotificationPreferencesMap, immediate = false) => {
+    setNotifPrefs(next);
+    latestNotifPrefsRef.current = next;
+    syncNativeNotificationPrefs(next);
+    if (immediate) {
+      void commitNotificationPrefsNow(next);
+      return;
+    }
+    setNotifSaveStatus('saving');
+    if (notifSaveTimerRef.current !== null) {
+      window.clearTimeout(notifSaveTimerRef.current);
+    }
+    notifSaveTimerRef.current = window.setTimeout(() => {
+      notifSaveTimerRef.current = null;
+      void commitNotificationPrefsNow(latestNotifPrefsRef.current);
+    }, 350);
+  };
+
+  const updateCategoryPref = (
+    categoryId: NotificationCategoryId,
+    patch: Partial<NotificationCategoryPreference>,
+    immediate = false
+  ) => {
+    const prev = latestNotifPrefsRef.current;
+    const next: NotificationPreferencesMap = {
+      ...prev,
+      [categoryId]: {
+        ...prev[categoryId],
+        ...patch,
+      },
+    };
+    persistNotificationPrefs(next, immediate);
+  };
+
+  const handleResetNotificationPrefs = () => {
+    const defaults = cloneDefaultNotificationPrefs();
+    persistNotificationPrefs(defaults, true);
+  };
+
+  const handleSendTestPush = async (category: NotificationCategoryId = 'calendar_activity') => {
     setIsPushBusy(true);
     setPushFeedback(null);
     try {
@@ -518,27 +606,31 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
         setPushEnabled(true);
       }
 
-      const res = await api.post<{ success: boolean; sent: number }>('/push/test', { channel });
+      // Ensure latest category settings are flushed before testing
+      if (notifSaveTimerRef.current !== null) {
+        await commitNotificationPrefsNow(latestNotifPrefsRef.current);
+      }
+
+      const res = await api.post<{ success: boolean; sent: number }>('/push/test', {
+        category,
+        channel: category === 'todo_alarm' ? 'alarm' : 'general',
+      });
       const status = await api
         .get<{ subscribedCount: number; pushEnabled: boolean }>('/push/status')
         .catch(() => null);
       if (status) setSubscribedCount(status.subscribedCount);
 
+      const catMeta = NOTIFICATION_CATEGORY_META.find((m) => m.id === category);
+      const catLabel = catMeta ? L(catMeta.titleKo, catMeta.titleJa, catMeta.titleEn) : category;
+
       if (res.sent > 0) {
         setPushFeedback({
           type: 'ok',
-          text:
-            channel === 'alarm'
-              ? L(
-                  `재촉 알람 채널 테스트를 ${res.sent}개 기기로 전송했습니다.`,
-                  `リマインドチャネルのテストを ${res.sent} 台に送信しました。`,
-                  `Sent todo alarm channel test to ${res.sent} device(s).`
-                )
-              : L(
-                  `테스트 푸시 알림을 ${res.sent}개 기기로 전송했습니다.`,
-                  `テスト通知を ${res.sent} 台の端末に送信しました。`,
-                  `Sent test notification to ${res.sent} device(s).`
-                ),
+          text: L(
+            `[${catLabel}] 테스트 푸시를 ${res.sent}개 기기로 전송했습니다.`,
+            `[${catLabel}] テスト通知を ${res.sent} 台の端末に送信しました。`,
+            `Sent [${catLabel}] test push to ${res.sent} device(s).`
+          ),
         });
       } else {
         setPushFeedback({
@@ -1209,7 +1301,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-ivory-300 hover:bg-rose-50 hover:text-rose-700 hover:border-rose-200 text-charcoal-700 text-xs font-bold transition disabled:opacity-50"
                 >
                   <BellOff className="w-3.5 h-3.5" />
-                  {L('이 기기 알림 끄기', 'この端末の通知をOFF', 'Disable Push')}
+                  {L('전체 알림 끄기', '全通知をOFF', 'Disable All Push')}
                 </button>
               ) : (
                 <button
@@ -1226,7 +1318,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
               <button
                 type="button"
                 disabled={isPushBusy || !pushSupported}
-                onClick={() => void handleSendTestPush('general')}
+                onClick={() => void handleSendTestPush('calendar_activity')}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-forest-300 text-forest-900 hover:bg-forest-50 text-xs font-bold transition disabled:opacity-50"
               >
                 <Send className="w-3.5 h-3.5" />
@@ -1236,7 +1328,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
               <button
                 type="button"
                 disabled={isPushBusy || !pushSupported}
-                onClick={() => void handleSendTestPush('alarm')}
+                onClick={() => void handleSendTestPush('todo_alarm')}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-rose-300 text-rose-800 hover:bg-rose-50 text-xs font-bold transition disabled:opacity-50"
               >
                 <BellRing className="w-3.5 h-3.5" />
@@ -1244,20 +1336,378 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
               </button>
             </div>
 
-            {/* Android Native Notification Channel Custom Sound, Permissions & Full-Screen Alarm Controls */}
+            {/* Per-Category Detailed Notification Settings (7 Categories) */}
+            <div className="pt-2.5 border-t border-ivory-200 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <div className="text-[11px] font-bold text-charcoal-900 flex items-center gap-1.5">
+                    <Volume2 className="w-3.5 h-3.5 text-forest-700" />
+                    {L('카테고리별 세부 알림 설정', 'カテゴリ別詳細通知設定', 'Per-Category Notification Settings')}
+                  </div>
+                  <p className="text-[10px] text-charcoal-500">
+                    {L(
+                      '각 항목을 눌러 알림음 종류·음량·진동 여부 및 세기를 개별 설정하세요.',
+                      '各項目を開いて通知音・音量・振動のON/OFFと強さを個別に設定できます。',
+                      'Tap any category to customize sound, volume, vibration, and intensity.'
+                    )}
+                  </p>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {notifSaveStatus === 'saving' && (
+                    <span className="text-[10px] font-bold text-charcoal-500">
+                      {L('저장 중...', '保存中...', 'Saving...')}
+                    </span>
+                  )}
+                  {notifSaveStatus === 'saved' && (
+                    <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-emerald-700">
+                      <Check className="w-3 h-3" />
+                      {L('저장됨', '保存済', 'Saved')}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleResetNotificationPrefs}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white border border-ivory-300 hover:bg-ivory-100 text-[10px] font-bold text-charcoal-600 transition"
+                    title={L('모든 알림 설정을 기본값으로 초기화', '全通知設定を初期値に戻す', 'Reset all to defaults')}
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    {L('초기화', '初期化', 'Reset')}
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                {NOTIFICATION_CATEGORY_META.map((meta) => {
+                  const pref = notifPrefs[meta.id];
+                  const isExpanded = expandedCategory === meta.id;
+                  const dotClass =
+                    meta.accent === 'rose'
+                      ? 'bg-rose-500'
+                      : meta.accent === 'amber'
+                        ? 'bg-amber-500'
+                        : meta.accent === 'sky'
+                          ? 'bg-sky-500'
+                          : meta.accent === 'violet'
+                            ? 'bg-violet-500'
+                            : 'bg-forest-700';
+
+                  const summaryText = !pref.enabled
+                    ? L('꺼짐', 'OFF', 'Off')
+                    : [
+                        pref.soundPreset === 'silent'
+                          ? L('무음', '無音', 'Silent')
+                          : `${getSoundPresetLabel(pref.soundPreset, L)} ${Math.round(pref.volume * 100)}%`,
+                        pref.vibrate
+                          ? L(
+                              `진동 ${getVibrationStrengthLabel(pref.vibrationStrength, L)}`,
+                              `振動 ${getVibrationStrengthLabel(pref.vibrationStrength, L)}`,
+                              `Vibe ${getVibrationStrengthLabel(pref.vibrationStrength, L)}`
+                            )
+                          : L('진동 꺼짐', '振動OFF', 'No Vibe'),
+                      ].join(' · ');
+
+                  return (
+                    <div
+                      key={meta.id}
+                      className={`rounded-xl border transition ${
+                        isExpanded
+                          ? 'bg-white border-forest-300 shadow-xs'
+                          : 'bg-white/80 border-ivory-200 hover:border-ivory-300'
+                      }`}
+                    >
+                      {/* Category Row Header */}
+                      <div className="flex items-center justify-between gap-2 px-3 py-2.5">
+                        <button
+                          type="button"
+                          onClick={() => setExpandedCategory(isExpanded ? null : meta.id)}
+                          className="flex items-center gap-2 min-w-0 flex-1 text-left"
+                        >
+                          <span
+                            className={`w-2 h-2 rounded-full shrink-0 ${
+                              pref.enabled ? dotClass : 'bg-charcoal-300'
+                            }`}
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div
+                              className={`text-xs font-bold truncate ${
+                                pref.enabled ? 'text-charcoal-900' : 'text-charcoal-400'
+                              }`}
+                            >
+                              {L(meta.titleKo, meta.titleJa, meta.titleEn)}
+                            </div>
+                            <div className="text-[10px] text-charcoal-500 truncate mt-0.5">
+                              {summaryText}
+                            </div>
+                          </div>
+                          {isExpanded ? (
+                            <ChevronUp className="w-4 h-4 text-charcoal-400 shrink-0" />
+                          ) : (
+                            <ChevronDown className="w-4 h-4 text-charcoal-400 shrink-0" />
+                          )}
+                        </button>
+
+                        {/* Individual ON/OFF Switch */}
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={pref.enabled}
+                          aria-label={L(meta.titleKo, meta.titleJa, meta.titleEn)}
+                          onClick={() =>
+                            updateCategoryPref(meta.id, { enabled: !pref.enabled }, true)
+                          }
+                          className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                            pref.enabled ? 'bg-forest-700' : 'bg-charcoal-300'
+                          }`}
+                        >
+                          <span
+                            className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
+                              pref.enabled ? 'translate-x-4.5' : 'translate-x-0.5'
+                            }`}
+                          />
+                        </button>
+                      </div>
+
+                      {/* Expanded Per-Category Controls */}
+                      {isExpanded && (
+                        <div className="px-3 pb-3 pt-2 border-t border-ivory-200 space-y-3">
+                          <p className="text-[11px] text-charcoal-600 leading-relaxed">
+                            {L(meta.descKo, meta.descJa, meta.descEn)}
+                          </p>
+
+                          <div
+                            className={`space-y-3 ${
+                              !pref.enabled ? 'opacity-50 pointer-events-none' : ''
+                            }`}
+                          >
+                            {/* Sound Preset Picker */}
+                            <div className="space-y-1.5">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[11px] font-bold text-charcoal-700 inline-flex items-center gap-1">
+                                  {pref.soundPreset === 'silent' ? (
+                                    <VolumeX className="w-3.5 h-3.5 text-charcoal-500" />
+                                  ) : (
+                                    <Volume2 className="w-3.5 h-3.5 text-forest-700" />
+                                  )}
+                                  {L('알림음 종류', '通知音の種類', 'Alert Sound')}
+                                </span>
+                                {isNativeAndroid && pref.soundPreset === 'os_custom' && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void openAndroidNotificationChannelSettings(
+                                        meta.id === 'todo_alarm'
+                                          ? 'mindsync_todo_alarm'
+                                          : 'mindsync_general'
+                                      )
+                                    }
+                                    className="text-[10px] font-bold text-forest-800 underline hover:text-forest-950"
+                                  >
+                                    {L('기기 MP3/벨소리 선택', '端末MP3/着信音を選択', 'Pick Device Sound')}
+                                  </button>
+                                )}
+                              </div>
+                              <div className="flex flex-wrap gap-1.5">
+                                {NOTIFICATION_SOUND_PRESET_OPTIONS.filter(
+                                  (opt) => !opt.androidOnly || isNativeAndroid
+                                ).map((opt) => {
+                                  const active = pref.soundPreset === opt.id;
+                                  return (
+                                    <button
+                                      key={opt.id}
+                                      type="button"
+                                      onClick={() => {
+                                        updateCategoryPref(meta.id, { soundPreset: opt.id });
+                                        if (opt.id !== 'silent') {
+                                          previewNotificationAlert({
+                                            category: meta.id,
+                                            soundPreset: opt.id,
+                                            volume: pref.volume,
+                                            vibrate: false,
+                                            vibrationStrength: pref.vibrationStrength,
+                                          });
+                                        }
+                                      }}
+                                      className={`px-2 py-1 rounded-lg text-[11px] font-bold border transition ${
+                                        active
+                                          ? 'bg-forest-800 text-white border-forest-900'
+                                          : 'bg-ivory-50 text-charcoal-700 border-ivory-300 hover:bg-ivory-100'
+                                      }`}
+                                    >
+                                      {L(opt.labelKo, opt.labelJa, opt.labelEn)}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+
+                            {/* Volume Slider */}
+                            <div
+                              className={`flex items-center gap-2 ${
+                                pref.soundPreset === 'silent' ? 'opacity-40 pointer-events-none' : ''
+                              }`}
+                            >
+                              <span className="text-[11px] font-bold text-charcoal-600 shrink-0 w-16">
+                                {L('알림음 크기', '音量', 'Volume')}
+                              </span>
+                              <input
+                                type="range"
+                                min={10}
+                                max={100}
+                                step={5}
+                                value={Math.round(pref.volume * 100)}
+                                onChange={(e) => {
+                                  const nextVol = Number(e.target.value) / 100;
+                                  updateCategoryPref(meta.id, { volume: nextVol });
+                                }}
+                                onMouseUp={() =>
+                                  previewNotificationAlert({
+                                    category: meta.id,
+                                    soundPreset: pref.soundPreset,
+                                    volume: latestNotifPrefsRef.current[meta.id].volume,
+                                    vibrate: false,
+                                    vibrationStrength: pref.vibrationStrength,
+                                  })
+                                }
+                                onTouchEnd={() =>
+                                  previewNotificationAlert({
+                                    category: meta.id,
+                                    soundPreset: pref.soundPreset,
+                                    volume: latestNotifPrefsRef.current[meta.id].volume,
+                                    vibrate: false,
+                                    vibrationStrength: pref.vibrationStrength,
+                                  })
+                                }
+                                className="flex-1 accent-forest-700"
+                              />
+                              <span className="text-[11px] font-bold text-forest-800 tabular-nums w-9 text-right">
+                                {Math.round(pref.volume * 100)}%
+                              </span>
+                            </div>
+
+                            {/* Vibration Toggle & Strength */}
+                            <div className="space-y-1.5">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[11px] font-bold text-charcoal-700 inline-flex items-center gap-1">
+                                  <Vibrate className="w-3.5 h-3.5 text-forest-700" />
+                                  {L('진동 여부 · 세기', '振動・強さ', 'Vibration & Strength')}
+                                </span>
+                                <button
+                                  type="button"
+                                  role="switch"
+                                  aria-checked={pref.vibrate}
+                                  onClick={() => {
+                                    const nextVibrate = !pref.vibrate;
+                                    updateCategoryPref(meta.id, { vibrate: nextVibrate }, true);
+                                    if (nextVibrate) {
+                                      previewNotificationAlert({
+                                        category: meta.id,
+                                        soundPreset: 'silent',
+                                        volume: pref.volume,
+                                        vibrate: true,
+                                        vibrationStrength: pref.vibrationStrength,
+                                      });
+                                    }
+                                  }}
+                                  className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                                    pref.vibrate ? 'bg-forest-700' : 'bg-charcoal-300'
+                                  }`}
+                                >
+                                  <span
+                                    className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
+                                      pref.vibrate ? 'translate-x-4.5' : 'translate-x-0.5'
+                                    }`}
+                                  />
+                                </button>
+                              </div>
+
+                              {pref.vibrate && (
+                                <div className="grid grid-cols-3 gap-1.5 bg-ivory-100 p-1 rounded-lg border border-ivory-200">
+                                  {VIBRATION_STRENGTH_OPTIONS.map((opt) => {
+                                    const active = pref.vibrationStrength === opt.id;
+                                    return (
+                                      <button
+                                        key={opt.id}
+                                        type="button"
+                                        onClick={() => {
+                                          updateCategoryPref(
+                                            meta.id,
+                                            { vibrationStrength: opt.id },
+                                            true
+                                          );
+                                          previewNotificationAlert({
+                                            category: meta.id,
+                                            soundPreset: 'silent',
+                                            volume: pref.volume,
+                                            vibrate: true,
+                                            vibrationStrength: opt.id,
+                                          });
+                                        }}
+                                        className={`py-1 rounded-md text-[11px] font-bold transition ${
+                                          active
+                                            ? 'bg-forest-800 text-white shadow-xs'
+                                            : 'text-charcoal-600 hover:text-charcoal-900'
+                                        }`}
+                                      >
+                                        {L(opt.labelKo, opt.labelJa, opt.labelEn)}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </div>
+
+                            {/* Preview & Live Push Test Buttons */}
+                            <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  previewNotificationAlert({
+                                    category: meta.id,
+                                    soundPreset: pref.soundPreset,
+                                    volume: pref.volume,
+                                    vibrate: pref.vibrate,
+                                    vibrationStrength: pref.vibrationStrength,
+                                  })
+                                }
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-ivory-50 border border-forest-300 text-forest-800 hover:bg-forest-50 text-[11px] font-bold transition"
+                              >
+                                <Volume2 className="w-3 h-3" />
+                                {L('미리듣기 · 진동', '音・振動プレビュー', 'Preview Alert')}
+                              </button>
+
+                              <button
+                                type="button"
+                                disabled={isPushBusy || !pushSupported}
+                                onClick={() => void handleSendTestPush(meta.id)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-ivory-300 hover:bg-ivory-100 text-charcoal-700 text-[11px] font-bold transition disabled:opacity-50"
+                              >
+                                <Send className="w-3 h-3" />
+                                {L('이 카테고리 푸시 테스트', 'このカテゴリをテスト送信', 'Send Test Push')}
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Android Native Background Permissions & Full-Screen Alarm Preview */}
             {isNativeAndroid && (
               <div className="pt-2.5 border-t border-ivory-200 space-y-2.5">
                 <div className="text-[11px] font-bold text-charcoal-800 flex items-center gap-1.5">
                   <Smartphone className="w-3.5 h-3.5 text-forest-700" />
                   {L(
-                    '안드로이드 백그라운드 알람 · 권한 · 알림음 설정',
-                    'Androidバックグラウンドアラーム・権限・通知音設定',
-                    'Android Background Alarm, Permissions & Sounds'
+                    '안드로이드 백그라운드 알람 권한 · 기기 음원 설정',
+                    'Androidバックグラウンドアラーム権限・端末音源設定',
+                    'Android Background Alarm Permissions & Device Sounds'
                   )}
                 </div>
                 <p className="text-[11px] text-charcoal-500">
                   {L(
-                    '잠금화면 전체화면 알람·정밀 로컬 알람·배터리 예외를 허용하면 앱이 종료되거나 오프라인 상태에서도 모닝콜처럼 정확히 울립니다.',
+                    '잠금화면 전체화면 알람·정밀 로컬 알람·배터리 예외를 허용하면 앱이 종료되거나 오프라인 상태에서도 정확히 울립니다.',
                     '全画面アラーム・正確なアラーム・バッテリー最適化除外を許可すると、アプリ終了時やオフラインでも確実に鳴ります。',
                     'Grant full-screen, exact alarm, and battery permissions for reliable lockscreen and offline alarms.'
                   )}
@@ -1317,7 +1767,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                   </button>
                 </div>
 
-                {/* Channel Custom Sound & Instant Full-Screen Preview */}
+                {/* OS Custom Sound Channel Links & Instant Full-Screen Preview */}
                 <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
@@ -1325,7 +1775,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                     className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white border border-ivory-300 hover:bg-ivory-100 text-charcoal-800 text-[11px] font-bold transition"
                   >
                     <Bell className="w-3.5 h-3.5 text-forest-700" />
-                    {L('일반 알림음 변경', '通常通知音を変更', 'General Sound')}
+                    {L('기기 일반 MP3 설정', '一般MP3設定', 'General Device Sound')}
                   </button>
                   <button
                     type="button"
@@ -1333,7 +1783,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                     className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white border border-rose-300 hover:bg-rose-50 text-rose-800 text-[11px] font-bold transition"
                   >
                     <BellRing className="w-3.5 h-3.5 text-rose-600" />
-                    {L('재촉 알람음 변경', 'リマインド音を変更', 'Todo Alarm Sound')}
+                    {L('기기 재촉 MP3 설정', 'リマインドMP3設定', 'Todo Device Sound')}
                   </button>
                   <button
                     type="button"
@@ -1351,70 +1801,6 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                 </div>
               </div>
             )}
-
-            {/* In-App Foreground Todo Overdue Alarm Sound Presets (All Platforms) */}
-            <div className="pt-2.5 border-t border-ivory-200 space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-bold text-charcoal-800 flex items-center gap-1.5">
-                  <Volume2 className="w-3.5 h-3.5 text-forest-700" />
-                  {L('앱 내 재촉 알람창 소리', 'アプリ内リマインド音', 'In-App Todo Alarm Sound')}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => previewTodoAlarmSound(alarmPreset, alarmVolume)}
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white border border-forest-300 text-forest-800 hover:bg-forest-50 text-[11px] font-bold transition"
-                >
-                  <Volume2 className="w-3 h-3" />
-                  {L('미리듣기', '試聴', 'Preview')}
-                </button>
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {TODO_ALARM_SOUND_PRESETS.map((p) => {
-                  const active = alarmPreset === p.id;
-                  return (
-                    <button
-                      key={p.id}
-                      type="button"
-                      onClick={() => {
-                        setAlarmPreset(p.id);
-                        setTodoAlarmSoundPreset(p.id);
-                        previewTodoAlarmSound(p.id, alarmVolume);
-                      }}
-                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition ${
-                        active
-                          ? 'bg-forest-800 text-white border-forest-900'
-                          : 'bg-white text-charcoal-700 border-ivory-300 hover:bg-ivory-100'
-                      }`}
-                    >
-                      {L(p.labelKo, p.labelJa, p.labelEn)}
-                    </button>
-                  );
-                })}
-              </div>
-              <div className="flex items-center gap-2 pt-0.5">
-                <span className="text-[11px] font-semibold text-charcoal-500 shrink-0">
-                  {L('음량', '音量', 'Volume')}
-                </span>
-                <input
-                  type="range"
-                  min={10}
-                  max={100}
-                  step={5}
-                  value={Math.round(alarmVolume * 100)}
-                  onChange={(e) => {
-                    const v = Number(e.target.value) / 100;
-                    setAlarmVolume(v);
-                    setTodoAlarmSoundVolume(v);
-                  }}
-                  onMouseUp={() => previewTodoAlarmSound(alarmPreset, alarmVolume)}
-                  onTouchEnd={() => previewTodoAlarmSound(alarmPreset, alarmVolume)}
-                  className="flex-1 accent-forest-700"
-                />
-                <span className="text-[11px] font-bold text-forest-800 tabular-nums w-9 text-right">
-                  {Math.round(alarmVolume * 100)}%
-                </span>
-              </div>
-            </div>
           </div>
 
           {/* Section 4 (ADMIN ONLY): Admin Tools & Cloud DB Backup Status */}

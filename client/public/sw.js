@@ -75,6 +75,7 @@ self.addEventListener('push', (event) => {
       badge: data.badge || '/icons/icon-192.png',
       data: data.data || {},
       vibrate: Array.isArray(data.vibrate) ? data.vibrate : [100, 50, 100],
+      silent: Boolean(data.silent),
       tag: data.data?.tag || 'mindmap-notification',
       renotify: data.renotify !== undefined ? Boolean(data.renotify) : true,
       requireInteraction: Boolean(data.requireInteraction),

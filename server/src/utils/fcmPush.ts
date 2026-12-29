@@ -1,9 +1,14 @@
 import { db } from '../db/database.js';
 import { getFirebaseOAuthAccessToken, getFirebaseServiceAccountConfig } from '../db/cloudSync.js';
+import {
+  NotificationCategoryId,
+  parseNotificationPrefs,
+} from './notificationPreferences.js';
 
 export type AndroidNotificationChannelId = 'mindsync_general' | 'mindsync_todo_alarm';
 
 export interface FcmPushDispatchInput {
+  category: NotificationCategoryId;
   channelId: AndroidNotificationChannelId;
   url: string;
   tag: string;
@@ -32,14 +37,25 @@ export async function sendFcmPushToUsers(
   if (userIds.length === 0) return 0;
 
   const placeholders = userIds.map(() => '?').join(',');
-  const rows = db
+  const rawRows = db
     .prepare(`
-      SELECT t.id, t.token, t.platform, COALESCE(u.language, 'ko') as language
+      SELECT t.id, t.token, t.platform, COALESCE(u.language, 'ko') as language, u.notification_prefs_json
       FROM fcm_device_tokens t
       INNER JOIN users u ON u.id = t.user_id
       WHERE t.user_id IN (${placeholders}) AND COALESCE(u.push_enabled, 1) = 1
     `)
-    .all(...userIds) as Array<{ id: number; token: string; platform: string; language: string }>;
+    .all(...userIds) as Array<{
+      id: number;
+      token: string;
+      platform: string;
+      language: string;
+      notification_prefs_json: string | null;
+    }>;
+
+  const rows = rawRows.filter((row) => {
+    const prefs = parseNotificationPrefs(row.notification_prefs_json);
+    return prefs[input.category]?.enabled !== false;
+  });
 
   if (rows.length === 0) return 0;
 
@@ -55,7 +71,7 @@ export async function sendFcmPushToUsers(
   const endpoint = `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(
     creds.projectId
   )}/messages:send`;
-  const isAlarm = input.channelId === 'mindsync_todo_alarm';
+  const isAlarm = input.channelId === 'mindsync_todo_alarm' || input.category === 'todo_alarm';
   let sentCount = 0;
 
   await Promise.all(
@@ -67,6 +83,7 @@ export async function sendFcmPushToUsers(
         : {};
       const dataPayload = stringifyDataMap({
         type: isAlarm ? 'todo_alarm' : 'general',
+        category: input.category,
         title: resolved.title || 'MindSync',
         body: resolved.body || '',
         lang,
@@ -77,43 +94,19 @@ export async function sendFcmPushToUsers(
         ...localizedExtra,
       });
 
-      // For todo alarms on Android, send a Data-Only high-priority FCM payload so
-      // MindSyncMessagingService.onMessageReceived() ALWAYS runs even when the app
-      // is killed or screen is locked, enabling looping sound + FullScreenIntent UI + quick actions.
-      const fcmMessage = isAlarm
-        ? {
-            message: {
-              token: row.token,
-              data: dataPayload,
-              android: {
-                priority: 'HIGH',
-                ttl: '1800s',
-              },
-            },
-          }
-        : {
-            message: {
-              token: row.token,
-              notification: {
-                title: resolved.title || 'MindSync',
-                body: resolved.body || '',
-              },
-              data: dataPayload,
-              android: {
-                priority: 'HIGH',
-                ttl: '86400s',
-                notification: {
-                  channel_id: input.channelId,
-                  sound: 'general_chime',
-                  tag: input.tag,
-                  notification_priority: 'PRIORITY_HIGH',
-                  visibility: 'PUBLIC',
-                  default_vibrate_timings: false,
-                  vibrate_timings: ['0s', '0.14s', '0.08s', '0.14s'],
-                },
-              },
-            },
-          };
+      // Send Data-Only HIGH-priority FCM payload for all Android categories so
+      // MindSyncMessagingService.onMessageReceived() ALWAYS runs (even when backgrounded
+      // or killed), applying per-category ON/OFF, sound preset, volume, and vibration strength.
+      const fcmMessage = {
+        message: {
+          token: row.token,
+          data: dataPayload,
+          android: {
+            priority: 'HIGH',
+            ttl: isAlarm ? '1800s' : '86400s',
+          },
+        },
+      };
 
       try {
         const res = await fetch(endpoint, {

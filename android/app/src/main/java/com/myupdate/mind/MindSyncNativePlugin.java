@@ -66,6 +66,7 @@ public class MindSyncNativePlugin extends Plugin {
     public static final String CHANNEL_GENERAL = "mindsync_general";
     public static final String CHANNEL_TODO_ALARM = "mindsync_todo_alarm";
     public static final String CHANNEL_TODO_ALARM_RINGING = "mindsync_todo_alarm_ringing";
+    public static final String CHANNEL_SILENT_ALERT = "mindsync_silent_alert";
 
     private static WeakReference<MindSyncNativePlugin> activeInstance = new WeakReference<>(null);
     private static volatile String pendingOpenUrl = null;
@@ -190,6 +191,22 @@ public class MindSyncNativePlugin extends Plugin {
             ringingChannel.enableLights(true);
             ringingChannel.setLightColor(Color.parseColor("#E11D48"));
             nm.createNotificationChannel(ringingChannel);
+        }
+
+        // 4. Silent High-Priority Banner Channel for Per-Category Customized Alerts
+        if (nm.getNotificationChannel(CHANNEL_SILENT_ALERT) == null) {
+            NotificationChannel silentAlertChannel = new NotificationChannel(
+                CHANNEL_SILENT_ALERT,
+                "맞춤형 알림 배너 (MindSync)",
+                NotificationManager.IMPORTANCE_HIGH
+            );
+            silentAlertChannel.setDescription("카테고리별 맞춤 알림음·크기·진동이 적용되는 알림 배너 채널");
+            silentAlertChannel.setSound(null, null);
+            silentAlertChannel.enableVibration(false);
+            silentAlertChannel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+            silentAlertChannel.enableLights(true);
+            silentAlertChannel.setLightColor(Color.parseColor("#2D6A4F"));
+            nm.createNotificationChannel(silentAlertChannel);
         }
     }
 
@@ -380,6 +397,38 @@ public class MindSyncNativePlugin extends Plugin {
         String preset = call.getString("preset", null);
         Float volume = call.getFloat("volume", -1f);
         AlarmAudioPlayer.previewPreset(getContext(), preset, volume != null ? volume : -1f);
+        JSObject ret = new JSObject();
+        ret.put("ok", true);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void setNotificationPrefs(PluginCall call) {
+        JSObject prefs = call.getObject("prefs");
+        if (prefs != null) {
+            AlarmAudioPlayer.saveNotificationPrefsJson(getContext(), prefs.toString());
+        }
+        JSObject ret = new JSObject();
+        ret.put("ok", true);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void previewNotificationAlert(PluginCall call) {
+        String category = call.getString("category", "calendar_activity");
+        String soundPreset = call.getString("soundPreset", null);
+        Float volume = call.getFloat("volume", -1f);
+        Boolean vibrate = call.getBoolean("vibrate");
+        String vibrationStrength = call.getString("vibrationStrength", null);
+        AlarmAudioPlayer.playOneShotAlert(
+            getContext(),
+            category,
+            soundPreset,
+            volume != null ? volume : -1f,
+            vibrate,
+            vibrationStrength,
+            true
+        );
         JSObject ret = new JSObject();
         ret.put("ok", true);
         call.resolve(ret);

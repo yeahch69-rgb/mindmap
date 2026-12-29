@@ -415,6 +415,35 @@ export function previewNativeAlarmSound(preset: string, volume: number): boolean
   }
 }
 
+export function syncNativeNotificationPrefs(prefs: unknown): void {
+  if (!isNativeAndroidApp() || !prefs || typeof prefs !== 'object') return;
+  const nativePlugin = getMindSyncNativePlugin();
+  if (!nativePlugin?.setNotificationPrefs) return;
+  try {
+    void nativePlugin.setNotificationPrefs({ prefs }).catch(() => {});
+  } catch {
+    // ignore
+  }
+}
+
+export function previewNativeNotificationAlert(params: {
+  category: string;
+  soundPreset?: string;
+  volume?: number;
+  vibrate?: boolean;
+  vibrationStrength?: string;
+}): boolean {
+  if (!isNativeAndroidApp()) return false;
+  const nativePlugin = getMindSyncNativePlugin();
+  if (!nativePlugin?.previewNotificationAlert) return false;
+  try {
+    void nativePlugin.previewNotificationAlert(params).catch(() => {});
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function stopNativeForegroundAlarm(): void {
   if (!isNativeAndroidApp()) return;
   const nativePlugin = getMindSyncNativePlugin();

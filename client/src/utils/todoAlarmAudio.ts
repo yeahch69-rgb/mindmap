@@ -1,88 +1,22 @@
 import {
   isNativeAndroidApp,
-  playNativeForegroundAlarm,
-  previewNativeAlarmSound,
+  previewNativeNotificationAlert,
   stopNativeForegroundAlarm,
-  syncNativeAlarmSoundPrefs,
 } from './nativeBridge';
+import type {
+  NotificationCategoryId,
+  NotificationSoundPreset,
+  VibrationStrength,
+} from './notificationPreferences';
 
 /**
- * Alarm sound engine for foreground Shared Calendar Todo Alarms.
- * - On Android APK (Capacitor): delegates to native MediaPlayer + Vibrator (P0-3),
- *   completely bypassing WebView AudioContext autoplay blocks and syncing preset/volume
- *   to Android SharedPreferences for background TodoAlarmService playback.
- * - On Web / PWA: uses the Web Audio API synthesizer with user gesture unlock.
+ * Notification sound & vibration preview utility.
+ * - On Android APK (Capacitor): delegates directly to native AlarmAudioPlayer.playOneShotAlert()
+ *   so users preview the exact bundled WAV / OS custom MP3 + exact volume + exact vibration amplitude.
+ * - On Web / PWA: synthesizes a matching Web Audio chime + navigator.vibrate() preview.
  */
 
-export type TodoAlarmSoundPreset = 'chime' | 'classic' | 'digital' | 'marimba' | 'urgent';
-
-const PRESET_STORAGE_KEY = 'pj_todo_alarm_sound_preset';
-const VOLUME_STORAGE_KEY = 'pj_todo_alarm_sound_volume';
-
-export const TODO_ALARM_SOUND_PRESETS: Array<{
-  id: TodoAlarmSoundPreset;
-  labelKo: string;
-  labelJa: string;
-  labelEn: string;
-}> = [
-  { id: 'chime', labelKo: '부드러운 차임', labelJa: 'ソフトチャイム', labelEn: 'Soft Chime' },
-  { id: 'classic', labelKo: '클래식 알람벨', labelJa: 'クラシックベル', labelEn: 'Classic Bell' },
-  { id: 'digital', labelKo: '디지털 비프', labelJa: 'デジタルビープ', labelEn: 'Digital Beep' },
-  { id: 'marimba', labelKo: '경쾌한 마림바', labelJa: 'マリンバ', labelEn: 'Marimba' },
-  { id: 'urgent', labelKo: '강한 재촉음', labelJa: '強調アラーム', labelEn: 'Urgent Alert' },
-];
-
-export function getTodoAlarmSoundPreset(): TodoAlarmSoundPreset {
-  try {
-    const saved = localStorage.getItem(PRESET_STORAGE_KEY);
-    if (
-      saved === 'chime' ||
-      saved === 'classic' ||
-      saved === 'digital' ||
-      saved === 'marimba' ||
-      saved === 'urgent'
-    ) {
-      return saved;
-    }
-  } catch {
-    // ignore storage errors
-  }
-  return 'chime';
-}
-
-export function setTodoAlarmSoundPreset(preset: TodoAlarmSoundPreset): void {
-  try {
-    localStorage.setItem(PRESET_STORAGE_KEY, preset);
-  } catch {
-    // ignore
-  }
-  syncNativeAlarmSoundPrefs(preset, getTodoAlarmSoundVolume());
-}
-
-export function getTodoAlarmSoundVolume(): number {
-  try {
-    const raw = Number(localStorage.getItem(VOLUME_STORAGE_KEY));
-    if (Number.isFinite(raw) && raw >= 0.1 && raw <= 1) return Math.round(raw * 100) / 100;
-  } catch {
-    // ignore
-  }
-  return 0.85;
-}
-
-export function setTodoAlarmSoundVolume(volume: number): void {
-  const clamped = Math.min(1, Math.max(0.1, Math.round(volume * 100) / 100));
-  try {
-    localStorage.setItem(VOLUME_STORAGE_KEY, String(clamped));
-  } catch {
-    // ignore
-  }
-  syncNativeAlarmSoundPrefs(getTodoAlarmSoundPreset(), clamped);
-}
-
 let audioCtx: AudioContext | null = null;
-let repeatTimer: number | null = null;
-let autoStopTimer: number | null = null;
-let playing = false;
 let unlockInstalled = false;
 
 function getAudioContext(): AudioContext | null {
@@ -104,9 +38,6 @@ function getAudioContext(): AudioContext | null {
 export function installTodoAlarmAudioUnlock(): void {
   if (typeof window === 'undefined' || unlockInstalled) return;
   unlockInstalled = true;
-  if (isNativeAndroidApp()) {
-    syncNativeAlarmSoundPrefs(getTodoAlarmSoundPreset(), getTodoAlarmSoundVolume());
-  }
   const unlock = () => {
     const ctx = getAudioContext();
     if (ctx && ctx.state === 'suspended') {
@@ -126,8 +57,13 @@ interface SynthNote {
   peak?: number;
 }
 
-function getNotesForPreset(preset: TodoAlarmSoundPreset): SynthNote[] {
+function getNotesForPreset(preset: NotificationSoundPreset): SynthNote[] {
   switch (preset) {
+    case 'default':
+      return [
+        { freq: 880, start: 0.0, dur: 0.16, type: 'sine', peak: 0.22 },
+        { freq: 1318.5, start: 0.14, dur: 0.28, type: 'sine', peak: 0.24 },
+      ];
     case 'classic':
       return [
         { freq: 880, start: 0.0, dur: 0.12, type: 'sine', peak: 0.28 },
@@ -156,6 +92,9 @@ function getNotesForPreset(preset: TodoAlarmSoundPreset): SynthNote[] {
         { freq: 1396.91, start: 0.34, dur: 0.14, type: 'sawtooth', peak: 0.18 },
         { freq: 1760, start: 0.5, dur: 0.24, type: 'sawtooth', peak: 0.22 },
       ];
+    case 'silent':
+      return [];
+    case 'os_custom':
     case 'chime':
     default:
       return [
@@ -166,10 +105,8 @@ function getNotesForPreset(preset: TodoAlarmSoundPreset): SynthNote[] {
   }
 }
 
-function playSingleChimePattern(
-  presetOverride?: TodoAlarmSoundPreset,
-  volumeOverride?: number
-): void {
+function playWebAudioPattern(preset: NotificationSoundPreset, volume: number): void {
+  if (preset === 'silent') return;
   const ctx = getAudioContext();
   if (!ctx) return;
   if (ctx.state === 'suspended') {
@@ -177,8 +114,6 @@ function playSingleChimePattern(
   }
   if (ctx.state !== 'running') return;
 
-  const preset = presetOverride ?? getTodoAlarmSoundPreset();
-  const volume = volumeOverride ?? getTodoAlarmSoundVolume();
   const now = ctx.currentTime;
   const notes = getNotesForPreset(preset);
 
@@ -204,83 +139,58 @@ function playSingleChimePattern(
   }
 }
 
-export function previewTodoAlarmSound(
-  preset?: TodoAlarmSoundPreset,
-  volume?: number
-): void {
+function getWebVibratePattern(strength: VibrationStrength): number[] {
+  if (strength === 'weak') return [65];
+  if (strength === 'strong') return [260, 90, 260, 90, 320];
+  return [150, 80, 150];
+}
+
+export function previewNotificationAlert(params: {
+  category: NotificationCategoryId;
+  soundPreset: NotificationSoundPreset;
+  volume: number;
+  vibrate: boolean;
+  vibrationStrength: VibrationStrength;
+}): void {
   if (typeof window === 'undefined') return;
   installTodoAlarmAudioUnlock();
-  const resolvedPreset = preset ?? getTodoAlarmSoundPreset();
-  const resolvedVolume = volume ?? getTodoAlarmSoundVolume();
-  if (isNativeAndroidApp() && previewNativeAlarmSound(resolvedPreset, resolvedVolume)) {
+
+  if (
+    isNativeAndroidApp() &&
+    previewNativeNotificationAlert({
+      category: params.category,
+      soundPreset: params.soundPreset,
+      volume: params.volume,
+      vibrate: params.vibrate,
+      vibrationStrength: params.vibrationStrength,
+    })
+  ) {
     return;
   }
+
+  if (params.vibrate) {
+    try {
+      navigator.vibrate?.(getWebVibratePattern(params.vibrationStrength));
+    } catch {
+      // ignore unsupported vibration API
+    }
+  }
+
+  if (params.soundPreset === 'silent') return;
+
   const ctx = getAudioContext();
   if (!ctx) return;
   if (ctx.state === 'suspended') {
     void ctx
       .resume()
-      .then(() => playSingleChimePattern(resolvedPreset, resolvedVolume))
+      .then(() => playWebAudioPattern(params.soundPreset, params.volume))
       .catch(() => {});
     return;
   }
-  playSingleChimePattern(resolvedPreset, resolvedVolume);
-}
-
-export function startTodoAlarmSound(maxDurationMs = 60_000): void {
-  if (typeof window === 'undefined') return;
-  installTodoAlarmAudioUnlock();
-
-  if (playing) return;
-  playing = true;
-
-  if (
-    isNativeAndroidApp() &&
-    playNativeForegroundAlarm(getTodoAlarmSoundPreset(), getTodoAlarmSoundVolume(), maxDurationMs)
-  ) {
-    autoStopTimer = window.setTimeout(() => {
-      stopTodoAlarmSound();
-    }, maxDurationMs);
-    return;
-  }
-
-  const ctx = getAudioContext();
-  if (ctx && ctx.state === 'suspended') {
-    void ctx.resume().catch(() => {});
-  }
-
-  playSingleChimePattern();
-  try {
-    navigator.vibrate?.([250, 100, 250, 100, 400]);
-  } catch {
-    // ignore unsupported vibration API
-  }
-
-  repeatTimer = window.setInterval(() => {
-    if (!playing) return;
-    playSingleChimePattern();
-    try {
-      navigator.vibrate?.([220, 100, 220]);
-    } catch {
-      // ignore
-    }
-  }, 2400);
-
-  autoStopTimer = window.setTimeout(() => {
-    stopTodoAlarmSound();
-  }, maxDurationMs);
+  playWebAudioPattern(params.soundPreset, params.volume);
 }
 
 export function stopTodoAlarmSound(): void {
-  playing = false;
-  if (repeatTimer !== null) {
-    window.clearInterval(repeatTimer);
-    repeatTimer = null;
-  }
-  if (autoStopTimer !== null) {
-    window.clearTimeout(autoStopTimer);
-    autoStopTimer = null;
-  }
   if (isNativeAndroidApp()) {
     stopNativeForegroundAlarm();
   }
@@ -289,8 +199,4 @@ export function stopTodoAlarmSound(): void {
   } catch {
     // ignore
   }
-}
-
-export function isTodoAlarmSoundPlaying(): boolean {
-  return playing;
 }

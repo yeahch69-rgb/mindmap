@@ -1,3 +1,5 @@
+import type { NotificationPreferencesMap } from '../utils/notificationPreferences';
+
 export type Language = 'ko' | 'ja' | 'en';
 
 export interface AuthUser {
@@ -9,4 +11,5 @@ export interface AuthUser {
   mobileFontSize?: string;
   pushEnabled?: boolean;
   completedTours?: string[];
+  notificationPrefs?: NotificationPreferencesMap;
 }

@@ -2,12 +2,16 @@ package com.myupdate.mind;
 
 import android.app.ActivityManager;
 import android.app.KeyguardManager;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.content.Context;
+import android.content.Intent;
 import android.os.Bundle;
 import android.os.PowerManager;
 import android.util.Log;
 
 import androidx.annotation.NonNull;
+import androidx.core.app.NotificationCompat;
 
 import com.capacitorjs.plugins.pushnotifications.PushNotificationsPlugin;
 import com.google.firebase.messaging.FirebaseMessagingService;
@@ -20,9 +24,10 @@ import java.util.Map;
 
 /**
  * Custom high-priority FCM service for MindSync.
- * Intercepts data-only `todo_alarm` messages even when app is killed or screen is locked
- * to trigger TodoAlarmService (looping sound + vibration + FullScreenIntent lockscreen UI).
- * All general pushes and token refreshes continue forwarding to Capacitor's PushNotificationsPlugin.
+ * Receives data-only messages for all notification categories:
+ *  - `todo_alarm`: triggers TodoAlarmService (looping sound + vibration + FullScreenIntent lockscreen UI)
+ *  - general categories: posts high-priority banner on CHANNEL_SILENT_ALERT and triggers
+ *    AlarmAudioPlayer.playOneShotAlert() with per-category sound preset, volume, and vibration strength.
  */
 public class MindSyncMessagingService extends FirebaseMessagingService {
 
@@ -46,17 +51,87 @@ public class MindSyncMessagingService extends FirebaseMessagingService {
         String type = data.get("type");
         String channelId = data.get("channelId");
         boolean isTodoAlarm = "todo_alarm".equals(type) || MindSyncNativePlugin.CHANNEL_TODO_ALARM.equals(channelId);
+        String category = safeGet(data, "category", isTodoAlarm ? "todo_alarm" : "calendar_activity");
+        boolean isTest = "1".equals(data.get("isTest"));
+
+        AlarmAudioPlayer.CategoryPref pref = AlarmAudioPlayer.getCategoryPref(this, category);
+        if (!isTest && !pref.enabled) {
+            Log.d(TAG, "Dropping FCM notification because category is disabled locally: " + category);
+            return;
+        }
 
         if (isTodoAlarm) {
             handleTodoAlarmMessage(remoteMessage, data);
             return;
         }
 
-        // Standard general notifications -> forward to Capacitor PushNotifications plugin
+        handleGeneralCategoryMessage(remoteMessage, data, category);
+    }
+
+    private void handleGeneralCategoryMessage(
+        RemoteMessage remoteMessage,
+        Map<String, String> data,
+        String category
+    ) {
+        String title = safeGet(data, "title", "");
+        String body = safeGet(data, "body", "");
+        if (title.isEmpty() && remoteMessage.getNotification() != null && remoteMessage.getNotification().getTitle() != null) {
+            title = remoteMessage.getNotification().getTitle();
+        }
+        if (body.isEmpty() && remoteMessage.getNotification() != null && remoteMessage.getNotification().getBody() != null) {
+            body = remoteMessage.getNotification().getBody();
+        }
+        if (title.isEmpty()) {
+            title = "MindSync";
+        }
+
+        String targetUrl = safeGet(data, "url", "/");
+        String tag = safeGet(data, "tag", "mindsync-" + category + "-" + System.currentTimeMillis());
+
+        MindSyncNativePlugin.ensureChannels(this);
+
+        Intent openIntent = new Intent(this, MainActivity.class);
+        openIntent.addFlags(
+            Intent.FLAG_ACTIVITY_NEW_TASK
+                | Intent.FLAG_ACTIVITY_CLEAR_TOP
+                | Intent.FLAG_ACTIVITY_SINGLE_TOP
+        );
+        openIntent.putExtra(MainActivity.EXTRA_TARGET_URL, targetUrl);
+
+        int notifId = LocalAlarmScheduler.requestCodeForId(tag);
+        PendingIntent pi = PendingIntent.getActivity(
+            this,
+            notifId,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+        );
+
+        NotificationCompat.Builder builder = new NotificationCompat.Builder(
+            this,
+            MindSyncNativePlugin.CHANNEL_SILENT_ALERT
+        )
+            .setSmallIcon(R.drawable.ic_stat_mindsync)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(new NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setAutoCancel(true)
+            .setContentIntent(pi);
+
+        NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm != null) {
+            nm.notify(notifId, builder.build());
+        }
+
+        // Play per-category sound preset + volume + vibration ON/OFF & strength
+        AlarmAudioPlayer.playOneShotAlert(this, category, null, -1f, null, null, false);
+
+        // Notify active WebView listeners if app is alive
         try {
             PushNotificationsPlugin.sendRemoteMessage(remoteMessage);
         } catch (Exception e) {
-            Log.w(TAG, "Failed forwarding message to Capacitor", e);
+            Log.w(TAG, "Failed forwarding general message to Capacitor", e);
         }
     }
 
@@ -82,11 +157,11 @@ public class MindSyncMessagingService extends FirebaseMessagingService {
             PushNotificationsPlugin.sendRemoteMessage(remoteMessage);
         } catch (Exception ignored) {}
 
-        // If actively using the app while unlocked and this is a real todo alarm,
-        // TodoAlarmModalHost handles it in-app with native audio (P0-3).
+        // When actively using the app while unlocked and this is a real todo alarm,
+        // let the silent in-app TodoAlarmModalHost show the overdue list without ringing again.
         // When backgrounded, killed, screen off/locked, OR in test mode -> launch full-screen morning alarm!
         if (!isTest && foregroundAndUnlocked) {
-            Log.d(TAG, "App active & unlocked; letting TodoAlarmModalHost handle real todo alarm");
+            Log.d(TAG, "App active & unlocked; letting TodoAlarmModalHost handle real todo alarm silently");
             return;
         }
 

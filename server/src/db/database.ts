@@ -122,6 +122,7 @@ export function initDatabase() {
       push_enabled INTEGER NOT NULL DEFAULT 1,
       language TEXT NOT NULL DEFAULT 'ko',
       completed_tours TEXT NOT NULL DEFAULT '[]',
+      notification_prefs_json TEXT,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP
     );
 
@@ -673,6 +674,9 @@ export function initDatabase() {
   }
   if (!userColNames.has('completed_tours')) {
     db.exec("ALTER TABLE users ADD COLUMN completed_tours TEXT NOT NULL DEFAULT '[]';");
+  }
+  if (!userColNames.has('notification_prefs_json')) {
+    db.exec('ALTER TABLE users ADD COLUMN notification_prefs_json TEXT;');
   }
 
   const projCols = db.prepare("PRAGMA table_info(journal_projects)").all() as { name: string }[];
