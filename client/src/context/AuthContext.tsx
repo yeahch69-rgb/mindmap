@@ -11,6 +11,7 @@ import {
   syncNativeNotificationPrefs,
 } from '../utils/nativeBridge';
 import {
+  buildNativeNotificationPrefsPayload,
   NotificationPreferencesMap,
   sanitizeNotificationPrefs,
 } from '../utils/notificationPreferences';
@@ -152,7 +153,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setCachedUser(res.user);
       setUser(res.user);
       syncAndApplyUserFontScale(res.user);
-      syncNativeNotificationPrefs(sanitizeNotificationPrefs(res.user.notificationPrefs));
+      syncNativeNotificationPrefs(buildNativeNotificationPrefsPayload(sanitizeNotificationPrefs(res.user.notificationPrefs)));
       if (res.user.pushEnabled !== false) {
         void ensurePushSubscriptionSynced(isNativeAndroidApp());
       }
@@ -173,7 +174,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     installNativePushListeners();
     const cached = getCachedUser();
     if (cached?.notificationPrefs) {
-      syncNativeNotificationPrefs(sanitizeNotificationPrefs(cached.notificationPrefs));
+      syncNativeNotificationPrefs(
+        buildNativeNotificationPrefsPayload(sanitizeNotificationPrefs(cached.notificationPrefs))
+      );
     }
     void checkSession();
   }, [checkSession]);
@@ -204,7 +207,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setUser(res.user);
     setIsSessionSynced(true);
     syncAndApplyUserFontScale(res.user);
-    syncNativeNotificationPrefs(sanitizeNotificationPrefs(res.user.notificationPrefs));
+    syncNativeNotificationPrefs(buildNativeNotificationPrefsPayload(sanitizeNotificationPrefs(res.user.notificationPrefs)));
     if (res.user.pushEnabled !== false) {
       void ensurePushSubscriptionSynced(isNativeAndroidApp());
     }
@@ -217,7 +220,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setUser(res.user);
     setIsSessionSynced(true);
     syncAndApplyUserFontScale(res.user);
-    syncNativeNotificationPrefs(sanitizeNotificationPrefs(res.user.notificationPrefs));
+    syncNativeNotificationPrefs(buildNativeNotificationPrefsPayload(sanitizeNotificationPrefs(res.user.notificationPrefs)));
     if (res.user.pushEnabled !== false) {
       void ensurePushSubscriptionSynced(isNativeAndroidApp());
     }
@@ -230,7 +233,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setUser(res.user);
     setIsSessionSynced(true);
     syncAndApplyUserFontScale(res.user);
-    syncNativeNotificationPrefs(sanitizeNotificationPrefs(res.user.notificationPrefs));
+    syncNativeNotificationPrefs(buildNativeNotificationPrefsPayload(sanitizeNotificationPrefs(res.user.notificationPrefs)));
     if (res.user.pushEnabled !== false) {
       void ensurePushSubscriptionSynced(isNativeAndroidApp());
     }
@@ -250,7 +253,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setUser(res.user);
     setIsSessionSynced(true);
     syncAndApplyUserFontScale(res.user);
-    syncNativeNotificationPrefs(sanitizeNotificationPrefs(res.user.notificationPrefs));
+    syncNativeNotificationPrefs(buildNativeNotificationPrefsPayload(sanitizeNotificationPrefs(res.user.notificationPrefs)));
     if (payload.notificationPrefs !== undefined || payload.pushEnabled !== undefined) {
       scheduleNativeLocalAlarmsSync(300);
     }

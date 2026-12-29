@@ -146,7 +146,7 @@ function getWebVibratePattern(strength: VibrationStrength): number[] {
 }
 
 export function previewNotificationAlert(params: {
-  category: NotificationCategoryId;
+  category: NotificationCategoryId | string;
   soundPreset: NotificationSoundPreset;
   volume: number;
   vibrate: boolean;

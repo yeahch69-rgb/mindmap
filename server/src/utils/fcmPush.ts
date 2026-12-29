@@ -2,13 +2,16 @@ import { db } from '../db/database.js';
 import { getFirebaseOAuthAccessToken, getFirebaseServiceAccountConfig } from '../db/cloudSync.js';
 import {
   NotificationCategoryId,
+  NotificationItemId,
   parseNotificationPrefs,
+  resolveEffectiveNotificationPref,
 } from './notificationPreferences.js';
 
 export type AndroidNotificationChannelId = 'mindsync_general' | 'mindsync_todo_alarm';
 
 export interface FcmPushDispatchInput {
   category: NotificationCategoryId;
+  itemId: NotificationItemId;
   channelId: AndroidNotificationChannelId;
   url: string;
   tag: string;
@@ -54,7 +57,7 @@ export async function sendFcmPushToUsers(
 
   const rows = rawRows.filter((row) => {
     const prefs = parseNotificationPrefs(row.notification_prefs_json);
-    return prefs[input.category]?.enabled !== false;
+    return resolveEffectiveNotificationPref(prefs, input.itemId).enabled;
   });
 
   if (rows.length === 0) return 0;
@@ -71,7 +74,10 @@ export async function sendFcmPushToUsers(
   const endpoint = `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(
     creds.projectId
   )}/messages:send`;
-  const isAlarm = input.channelId === 'mindsync_todo_alarm' || input.category === 'todo_alarm';
+  const isAlarm =
+    input.channelId === 'mindsync_todo_alarm' ||
+    input.category === 'todo_alarm' ||
+    input.itemId === 'todo_alarm';
   let sentCount = 0;
 
   await Promise.all(
@@ -81,9 +87,12 @@ export async function sendFcmPushToUsers(
       const localizedExtra = input.resolveExtraDataForLanguage
         ? input.resolveExtraDataForLanguage(lang)
         : {};
+      // Pass granular itemId in `category` so Android AlarmAudioPlayer looks up
+      // the pre-resolved per-item sound/volume/vibration preference directly.
       const dataPayload = stringifyDataMap({
         type: isAlarm ? 'todo_alarm' : 'general',
-        category: input.category,
+        category: input.itemId,
+        parentCategory: input.category,
         title: resolved.title || 'MindSync',
         body: resolved.body || '',
         lang,

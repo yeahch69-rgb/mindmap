@@ -65,14 +65,20 @@ import {
   triggerAndroidLocalTestAlarm,
 } from '../../utils/nativeBridge';
 import {
+  buildNativeNotificationPrefsPayload,
   cloneDefaultNotificationPrefs,
+  getItemsForCategory,
   getSoundPresetLabel,
   getVibrationStrengthLabel,
   NOTIFICATION_CATEGORY_META,
+  NOTIFICATION_ITEM_TO_CATEGORY,
   NOTIFICATION_SOUND_PRESET_OPTIONS,
   NotificationCategoryId,
   NotificationCategoryPreference,
+  NotificationItemId,
+  NotificationItemOverride,
   NotificationPreferencesMap,
+  resolveEffectiveNotificationPref,
   sanitizeNotificationPrefs,
   VIBRATION_STRENGTH_OPTIONS,
 } from '../../utils/notificationPreferences';
@@ -125,11 +131,12 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
     null
   );
 
-  // Per-category notification customization states
+  // Per-category & per-item notification customization states
   const [notifPrefs, setNotifPrefs] = useState<NotificationPreferencesMap>(() =>
     sanitizeNotificationPrefs(user?.notificationPrefs)
   );
   const [expandedCategory, setExpandedCategory] = useState<NotificationCategoryId | null>(null);
+  const [expandedItemId, setExpandedItemId] = useState<NotificationItemId | null>(null);
   const [notifSaveStatus, setNotifSaveStatus] = useState<'idle' | 'saving' | 'saved'>('idle');
   const notifSaveTimerRef = useRef<number | null>(null);
   const notifSavedClearRef = useRef<number | null>(null);
@@ -547,7 +554,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   const persistNotificationPrefs = (next: NotificationPreferencesMap, immediate = false) => {
     setNotifPrefs(next);
     latestNotifPrefsRef.current = next;
-    syncNativeNotificationPrefs(next);
+    syncNativeNotificationPrefs(buildNativeNotificationPrefsPayload(next));
     if (immediate) {
       void commitNotificationPrefsNow(next);
       return;
@@ -578,12 +585,66 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
     persistNotificationPrefs(next, immediate);
   };
 
+  const updateItemPref = (
+    itemId: NotificationItemId,
+    patch: Partial<NotificationItemOverride>,
+    immediate = false
+  ) => {
+    const prev = latestNotifPrefsRef.current;
+    const parentCat = NOTIFICATION_ITEM_TO_CATEGORY[itemId];
+    const parentPref = prev[parentCat];
+    const curOverride = prev.items?.[itemId] || {};
+    const touchesAudioOrVibe =
+      patch.soundPreset !== undefined ||
+      patch.volume !== undefined ||
+      patch.vibrate !== undefined ||
+      patch.vibrationStrength !== undefined;
+
+    const nextEnabled =
+      patch.enabled !== undefined ? patch.enabled : curOverride.enabled !== false;
+    const nextCustomMode =
+      patch.customMode !== undefined
+        ? patch.customMode
+        : touchesAudioOrVibe
+          ? true
+          : Boolean(curOverride.customMode);
+
+    const nextItems: Partial<Record<NotificationItemId, NotificationItemOverride>> = {
+      ...(prev.items || {}),
+    };
+
+    if (!nextCustomMode && nextEnabled) {
+      delete nextItems[itemId];
+    } else if (!nextCustomMode) {
+      nextItems[itemId] = { enabled: false };
+    } else {
+      const merged: NotificationItemOverride = {
+        ...(nextEnabled ? {} : { enabled: false }),
+        customMode: true,
+        soundPreset: patch.soundPreset ?? curOverride.soundPreset ?? parentPref.soundPreset,
+        volume: patch.volume ?? curOverride.volume ?? parentPref.volume,
+        vibrate: patch.vibrate ?? curOverride.vibrate ?? parentPref.vibrate,
+        vibrationStrength:
+          patch.vibrationStrength ??
+          curOverride.vibrationStrength ??
+          parentPref.vibrationStrength,
+      };
+      nextItems[itemId] = merged;
+    }
+
+    persistNotificationPrefs({ ...prev, items: nextItems }, immediate);
+  };
+
   const handleResetNotificationPrefs = () => {
     const defaults = cloneDefaultNotificationPrefs();
     persistNotificationPrefs(defaults, true);
   };
 
-  const handleSendTestPush = async (category: NotificationCategoryId = 'calendar_activity') => {
+  const handleSendTestPush = async (
+    category: NotificationCategoryId = 'calendar_activity',
+    itemId?: NotificationItemId,
+    itemLabel?: string
+  ) => {
     setIsPushBusy(true);
     setPushFeedback(null);
     try {
@@ -606,13 +667,15 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
         setPushEnabled(true);
       }
 
-      // Ensure latest category settings are flushed before testing
+      // Ensure latest category/item settings are flushed before testing
       if (notifSaveTimerRef.current !== null) {
         await commitNotificationPrefsNow(latestNotifPrefsRef.current);
       }
 
       const res = await api.post<{ success: boolean; sent: number }>('/push/test', {
         category,
+        ...(itemId ? { itemId } : {}),
+        ...(itemLabel ? { label: itemLabel } : {}),
         channel: category === 'todo_alarm' ? 'alarm' : 'general',
       });
       const status = await api
@@ -621,15 +684,16 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
       if (status) setSubscribedCount(status.subscribedCount);
 
       const catMeta = NOTIFICATION_CATEGORY_META.find((m) => m.id === category);
-      const catLabel = catMeta ? L(catMeta.titleKo, catMeta.titleJa, catMeta.titleEn) : category;
+      const displayLabel =
+        itemLabel || (catMeta ? L(catMeta.titleKo, catMeta.titleJa, catMeta.titleEn) : category);
 
       if (res.sent > 0) {
         setPushFeedback({
           type: 'ok',
           text: L(
-            `[${catLabel}] 테스트 푸시를 ${res.sent}개 기기로 전송했습니다.`,
-            `[${catLabel}] テスト通知を ${res.sent} 台の端末に送信しました。`,
-            `Sent [${catLabel}] test push to ${res.sent} device(s).`
+            `[${displayLabel}] 테스트 푸시를 ${res.sent}개 기기로 전송했습니다.`,
+            `[${displayLabel}] テスト通知を ${res.sent} 台の端末に送信しました。`,
+            `Sent [${displayLabel}] test push to ${res.sent} device(s).`
           ),
         });
       } else {
@@ -1380,6 +1444,13 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                 {NOTIFICATION_CATEGORY_META.map((meta) => {
                   const pref = notifPrefs[meta.id];
                   const isExpanded = expandedCategory === meta.id;
+                  const subItems = getItemsForCategory(meta.id);
+                  const offSubCount = subItems.filter(
+                    (it) => notifPrefs.items?.[it.id]?.enabled === false
+                  ).length;
+                  const customSubCount = subItems.filter(
+                    (it) => Boolean(notifPrefs.items?.[it.id]?.customMode)
+                  ).length;
                   const dotClass =
                     meta.accent === 'rose'
                       ? 'bg-rose-500'
@@ -1391,8 +1462,8 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                             ? 'bg-violet-500'
                             : 'bg-forest-700';
 
-                  const summaryText = !pref.enabled
-                    ? L('꺼짐', 'OFF', 'Off')
+                  const summaryParts = !pref.enabled
+                    ? [L('꺼짐', 'OFF', 'Off')]
                     : [
                         pref.soundPreset === 'silent'
                           ? L('무음', '無音', 'Silent')
@@ -1404,7 +1475,18 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                               `Vibe ${getVibrationStrengthLabel(pref.vibrationStrength, L)}`
                             )
                           : L('진동 꺼짐', '振動OFF', 'No Vibe'),
-                      ].join(' · ');
+                      ];
+                  if (pref.enabled && offSubCount > 0) {
+                    summaryParts.push(
+                      L(`${offSubCount}개 꺼짐`, `${offSubCount}件OFF`, `${offSubCount} off`)
+                    );
+                  }
+                  if (pref.enabled && customSubCount > 0) {
+                    summaryParts.push(
+                      L(`개별 ${customSubCount}`, `個別 ${customSubCount}`, `${customSubCount} custom`)
+                    );
+                  }
+                  const summaryText = summaryParts.join(' · ');
 
                   return (
                     <div
@@ -1428,12 +1510,19 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                             }`}
                           />
                           <div className="min-w-0 flex-1">
-                            <div
-                              className={`text-xs font-bold truncate ${
-                                pref.enabled ? 'text-charcoal-900' : 'text-charcoal-400'
-                              }`}
-                            >
-                              {L(meta.titleKo, meta.titleJa, meta.titleEn)}
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span
+                                className={`text-xs font-bold truncate ${
+                                  pref.enabled ? 'text-charcoal-900' : 'text-charcoal-400'
+                                }`}
+                              >
+                                {L(meta.titleKo, meta.titleJa, meta.titleEn)}
+                              </span>
+                              {subItems.length > 0 && (
+                                <span className="text-[10px] font-bold text-charcoal-400 shrink-0">
+                                  ({subItems.length})
+                                </span>
+                              )}
                             </div>
                             <div className="text-[10px] text-charcoal-500 truncate mt-0.5">
                               {summaryText}
@@ -1446,7 +1535,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                           )}
                         </button>
 
-                        {/* Individual ON/OFF Switch */}
+                        {/* Category Master ON/OFF Switch */}
                         <button
                           type="button"
                           role="switch"
@@ -1467,7 +1556,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                         </button>
                       </div>
 
-                      {/* Expanded Per-Category Controls */}
+                      {/* Expanded Per-Category Controls + Granular Sub-Items */}
                       {isExpanded && (
                         <div className="px-3 pb-3 pt-2 border-t border-ivory-200 space-y-3">
                           <p className="text-[11px] text-charcoal-600 leading-relaxed">
@@ -1479,6 +1568,16 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                               !pref.enabled ? 'opacity-50 pointer-events-none' : ''
                             }`}
                           >
+                            {subItems.length > 0 && (
+                              <div className="text-[10px] font-bold text-forest-800 uppercase tracking-wide">
+                                {L(
+                                  '카테고리 기본 설정 (개별 미지정 항목에 공통 적용)',
+                                  'カテゴリ共通設定（個別未設定の項目に適用）',
+                                  'Category Default (Applied to inheriting items)'
+                                )}
+                              </div>
+                            )}
+
                             {/* Sound Preset Picker */}
                             <div className="space-y-1.5">
                               <div className="flex items-center justify-between gap-2">
@@ -1685,6 +1784,396 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                                 {L('이 카테고리 푸시 테스트', 'このカテゴリをテスト送信', 'Send Test Push')}
                               </button>
                             </div>
+
+                            {/* Granular Sub-Items List inside this Category */}
+                            {subItems.length > 0 && (
+                              <div className="pt-3 mt-1 border-t border-ivory-200 space-y-1.5">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-[11px] font-bold text-charcoal-800">
+                                    {L(
+                                      `세부 알림 개별 설정 (${subItems.length}개)`,
+                                      `個別通知設定 (${subItems.length}件)`,
+                                      `Individual Alerts (${subItems.length})`
+                                    )}
+                                  </span>
+                                  <span className="text-[10px] text-charcoal-500">
+                                    {L('항목별 ON/OFF · 소리 · 진동', '項目別ON/OFF・音・振動', 'Per-item toggle & tone')}
+                                  </span>
+                                </div>
+
+                                <div className="space-y-1.5">
+                                  {subItems.map((item) => {
+                                    const override = notifPrefs.items?.[item.id];
+                                    const itemEnabled = override?.enabled !== false;
+                                    const isCustom = Boolean(override?.customMode);
+                                    const eff = resolveEffectiveNotificationPref(notifPrefs, item.id);
+                                    const isItemExpanded = expandedItemId === item.id;
+                                    const itemTitle = L(item.titleKo, item.titleJa, item.titleEn);
+
+                                    const itemSummary = !itemEnabled
+                                      ? L('꺼짐', 'OFF', 'Off')
+                                      : !isCustom
+                                        ? L('카테고리 설정 따름', 'カテゴリ設定を使用', 'Follows category')
+                                        : [
+                                            L('개별', '個別', 'Custom'),
+                                            eff.soundPreset === 'silent'
+                                              ? L('무음', '無音', 'Silent')
+                                              : `${getSoundPresetLabel(eff.soundPreset, L)} ${Math.round(eff.volume * 100)}%`,
+                                            eff.vibrate
+                                              ? L(
+                                                  `진동 ${getVibrationStrengthLabel(eff.vibrationStrength, L)}`,
+                                                  `振動 ${getVibrationStrengthLabel(eff.vibrationStrength, L)}`,
+                                                  `Vibe ${getVibrationStrengthLabel(eff.vibrationStrength, L)}`
+                                                )
+                                              : L('진동 꺼짐', '振動OFF', 'No Vibe'),
+                                          ].join(' · ');
+
+                                    return (
+                                      <div
+                                        key={item.id}
+                                        className={`rounded-lg border transition ${
+                                          isItemExpanded
+                                            ? 'bg-ivory-50/80 border-forest-300'
+                                            : 'bg-ivory-50/50 border-ivory-200'
+                                        }`}
+                                      >
+                                        <div className="flex items-center justify-between gap-2 px-2.5 py-2">
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              setExpandedItemId(isItemExpanded ? null : item.id)
+                                            }
+                                            className="flex items-center gap-1.5 min-w-0 flex-1 text-left"
+                                          >
+                                            <div className="min-w-0 flex-1">
+                                              <div
+                                                className={`text-[11px] font-bold truncate ${
+                                                  itemEnabled ? 'text-charcoal-900' : 'text-charcoal-400'
+                                                }`}
+                                              >
+                                                {itemTitle}
+                                              </div>
+                                              <div
+                                                className={`text-[10px] truncate mt-0.5 ${
+                                                  isCustom && itemEnabled
+                                                    ? 'text-forest-800 font-semibold'
+                                                    : 'text-charcoal-500'
+                                                }`}
+                                              >
+                                                {itemSummary}
+                                              </div>
+                                            </div>
+                                            {isItemExpanded ? (
+                                              <ChevronUp className="w-3.5 h-3.5 text-charcoal-400 shrink-0" />
+                                            ) : (
+                                              <ChevronDown className="w-3.5 h-3.5 text-charcoal-400 shrink-0" />
+                                            )}
+                                          </button>
+
+                                          {/* Individual Sub-Item ON/OFF Switch */}
+                                          <button
+                                            type="button"
+                                            role="switch"
+                                            aria-checked={itemEnabled}
+                                            aria-label={itemTitle}
+                                            onClick={() =>
+                                              updateItemPref(item.id, { enabled: !itemEnabled }, true)
+                                            }
+                                            className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full p-[3px] transition-colors duration-200 ease-out ${
+                                              itemEnabled ? 'bg-forest-700' : 'bg-charcoal-300'
+                                            }`}
+                                          >
+                                            <span
+                                              className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-xs transition-transform duration-200 ease-out ${
+                                                itemEnabled ? 'translate-x-4' : 'translate-x-0'
+                                              }`}
+                                            />
+                                          </button>
+                                        </div>
+
+                                        {isItemExpanded && (
+                                          <div className="px-2.5 pb-2.5 pt-2 border-t border-ivory-200 space-y-2.5">
+                                            <p className="text-[10px] text-charcoal-600 leading-relaxed">
+                                              {L(item.descKo, item.descJa, item.descEn)}
+                                            </p>
+
+                                            <div
+                                              className={`space-y-2.5 ${
+                                                !itemEnabled ? 'opacity-50 pointer-events-none' : ''
+                                              }`}
+                                            >
+                                              {/* Inherit vs Custom Mode Selector */}
+                                              <div className="grid grid-cols-2 gap-1 bg-ivory-100 p-0.5 rounded-lg border border-ivory-200">
+                                                <button
+                                                  type="button"
+                                                  onClick={() =>
+                                                    updateItemPref(item.id, { customMode: false }, true)
+                                                  }
+                                                  className={`py-1 rounded-md text-[10px] font-bold transition ${
+                                                    !isCustom
+                                                      ? 'bg-white text-charcoal-900 shadow-2xs'
+                                                      : 'text-charcoal-500 hover:text-charcoal-800'
+                                                  }`}
+                                                >
+                                                  {L('카테고리 설정 따름', 'カテゴリ設定を使用', 'Follow Category')}
+                                                </button>
+                                                <button
+                                                  type="button"
+                                                  onClick={() =>
+                                                    updateItemPref(item.id, { customMode: true }, true)
+                                                  }
+                                                  className={`py-1 rounded-md text-[10px] font-bold transition ${
+                                                    isCustom
+                                                      ? 'bg-forest-800 text-white shadow-2xs'
+                                                      : 'text-charcoal-500 hover:text-charcoal-800'
+                                                  }`}
+                                                >
+                                                  {L('개별 설정 사용', '個別設定を使用', 'Custom Override')}
+                                                </button>
+                                              </div>
+
+                                              {/* Item Sound Preset */}
+                                              <div className="space-y-1">
+                                                <div className="flex items-center justify-between gap-2">
+                                                  <span className="text-[10px] font-bold text-charcoal-700 inline-flex items-center gap-1">
+                                                    {eff.soundPreset === 'silent' ? (
+                                                      <VolumeX className="w-3 h-3 text-charcoal-500" />
+                                                    ) : (
+                                                      <Volume2 className="w-3 h-3 text-forest-700" />
+                                                    )}
+                                                    {L('알림음 종류', '通知音の種類', 'Sound')}
+                                                  </span>
+                                                  {isNativeAndroid && eff.soundPreset === 'os_custom' && (
+                                                    <button
+                                                      type="button"
+                                                      onClick={() =>
+                                                        void openAndroidNotificationChannelSettings(
+                                                          'mindsync_general'
+                                                        )
+                                                      }
+                                                      className="text-[10px] font-bold text-forest-800 underline"
+                                                    >
+                                                      {L('기기 MP3 선택', '端末MP3選択', 'Pick MP3')}
+                                                    </button>
+                                                  )}
+                                                </div>
+                                                <div className="flex flex-wrap gap-1">
+                                                  {NOTIFICATION_SOUND_PRESET_OPTIONS.filter(
+                                                    (opt) => !opt.androidOnly || isNativeAndroid
+                                                  ).map((opt) => {
+                                                    const active = eff.soundPreset === opt.id;
+                                                    return (
+                                                      <button
+                                                        key={opt.id}
+                                                        type="button"
+                                                        onClick={() => {
+                                                          updateItemPref(item.id, {
+                                                            customMode: true,
+                                                            soundPreset: opt.id,
+                                                          });
+                                                          if (opt.id !== 'silent') {
+                                                            previewNotificationAlert({
+                                                              category: item.id,
+                                                              soundPreset: opt.id,
+                                                              volume: eff.volume,
+                                                              vibrate: false,
+                                                              vibrationStrength: eff.vibrationStrength,
+                                                            });
+                                                          }
+                                                        }}
+                                                        className={`px-2 py-0.5 rounded-md text-[10px] font-bold border transition ${
+                                                          active
+                                                            ? 'bg-forest-800 text-white border-forest-900'
+                                                            : 'bg-white text-charcoal-700 border-ivory-300 hover:bg-ivory-100'
+                                                        }`}
+                                                      >
+                                                        {L(opt.labelKo, opt.labelJa, opt.labelEn)}
+                                                      </button>
+                                                    );
+                                                  })}
+                                                </div>
+                                              </div>
+
+                                              {/* Item Volume Slider */}
+                                              <div
+                                                className={`flex items-center gap-2 ${
+                                                  eff.soundPreset === 'silent'
+                                                    ? 'opacity-40 pointer-events-none'
+                                                    : ''
+                                                }`}
+                                              >
+                                                <span className="text-[10px] font-bold text-charcoal-600 shrink-0 w-14">
+                                                  {L('알림음 크기', '音量', 'Volume')}
+                                                </span>
+                                                <input
+                                                  type="range"
+                                                  min={10}
+                                                  max={100}
+                                                  step={5}
+                                                  value={Math.round(eff.volume * 100)}
+                                                  onChange={(e) => {
+                                                    const nextVol = Number(e.target.value) / 100;
+                                                    updateItemPref(item.id, {
+                                                      customMode: true,
+                                                      volume: nextVol,
+                                                    });
+                                                  }}
+                                                  onMouseUp={() => {
+                                                    const latestEff = resolveEffectiveNotificationPref(
+                                                      latestNotifPrefsRef.current,
+                                                      item.id
+                                                    );
+                                                    previewNotificationAlert({
+                                                      category: item.id,
+                                                      soundPreset: latestEff.soundPreset,
+                                                      volume: latestEff.volume,
+                                                      vibrate: false,
+                                                      vibrationStrength: latestEff.vibrationStrength,
+                                                    });
+                                                  }}
+                                                  onTouchEnd={() => {
+                                                    const latestEff = resolveEffectiveNotificationPref(
+                                                      latestNotifPrefsRef.current,
+                                                      item.id
+                                                    );
+                                                    previewNotificationAlert({
+                                                      category: item.id,
+                                                      soundPreset: latestEff.soundPreset,
+                                                      volume: latestEff.volume,
+                                                      vibrate: false,
+                                                      vibrationStrength: latestEff.vibrationStrength,
+                                                    });
+                                                  }}
+                                                  className="flex-1 accent-forest-700"
+                                                />
+                                                <span className="text-[10px] font-bold text-forest-800 tabular-nums w-8 text-right">
+                                                  {Math.round(eff.volume * 100)}%
+                                                </span>
+                                              </div>
+
+                                              {/* Item Vibration Toggle & Strength */}
+                                              <div className="space-y-1">
+                                                <div className="flex items-center justify-between gap-2">
+                                                  <span className="text-[10px] font-bold text-charcoal-700 inline-flex items-center gap-1">
+                                                    <Vibrate className="w-3 h-3 text-forest-700" />
+                                                    {L('진동 여부 · 세기', '振動・強さ', 'Vibration & Strength')}
+                                                  </span>
+                                                  <button
+                                                    type="button"
+                                                    role="switch"
+                                                    aria-checked={eff.vibrate}
+                                                    onClick={() => {
+                                                      const nextVibe = !eff.vibrate;
+                                                      updateItemPref(
+                                                        item.id,
+                                                        { customMode: true, vibrate: nextVibe },
+                                                        true
+                                                      );
+                                                      if (nextVibe) {
+                                                        previewNotificationAlert({
+                                                          category: item.id,
+                                                          soundPreset: 'silent',
+                                                          volume: eff.volume,
+                                                          vibrate: true,
+                                                          vibrationStrength: eff.vibrationStrength,
+                                                        });
+                                                      }
+                                                    }}
+                                                    className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full p-[3px] transition-colors duration-200 ease-out ${
+                                                      eff.vibrate ? 'bg-forest-700' : 'bg-charcoal-300'
+                                                    }`}
+                                                  >
+                                                    <span
+                                                      className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-xs transition-transform duration-200 ease-out ${
+                                                        eff.vibrate ? 'translate-x-4' : 'translate-x-0'
+                                                      }`}
+                                                    />
+                                                  </button>
+                                                </div>
+
+                                                {eff.vibrate && (
+                                                  <div className="grid grid-cols-3 gap-1 bg-ivory-100 p-0.5 rounded-lg border border-ivory-200">
+                                                    {VIBRATION_STRENGTH_OPTIONS.map((opt) => {
+                                                      const active = eff.vibrationStrength === opt.id;
+                                                      return (
+                                                        <button
+                                                          key={opt.id}
+                                                          type="button"
+                                                          onClick={() => {
+                                                            updateItemPref(
+                                                              item.id,
+                                                              {
+                                                                customMode: true,
+                                                                vibrationStrength: opt.id,
+                                                              },
+                                                              true
+                                                            );
+                                                            previewNotificationAlert({
+                                                              category: item.id,
+                                                              soundPreset: 'silent',
+                                                              volume: eff.volume,
+                                                              vibrate: true,
+                                                              vibrationStrength: opt.id,
+                                                            });
+                                                          }}
+                                                          className={`py-0.5 rounded-md text-[10px] font-bold transition ${
+                                                            active
+                                                              ? 'bg-forest-800 text-white shadow-xs'
+                                                              : 'text-charcoal-600 hover:text-charcoal-900'
+                                                          }`}
+                                                        >
+                                                          {L(opt.labelKo, opt.labelJa, opt.labelEn)}
+                                                        </button>
+                                                      );
+                                                    })}
+                                                  </div>
+                                                )}
+                                              </div>
+
+                                              {/* Item Preview & Push Test */}
+                                              <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                                                <button
+                                                  type="button"
+                                                  onClick={() =>
+                                                    previewNotificationAlert({
+                                                      category: item.id,
+                                                      soundPreset: eff.soundPreset,
+                                                      volume: eff.volume,
+                                                      vibrate: eff.vibrate,
+                                                      vibrationStrength: eff.vibrationStrength,
+                                                    })
+                                                  }
+                                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-forest-300 text-forest-800 hover:bg-forest-50 text-[10px] font-bold transition"
+                                                >
+                                                  <Volume2 className="w-3 h-3" />
+                                                  {L('미리듣기 · 진동', '試聴・振動', 'Preview')}
+                                                </button>
+
+                                                <button
+                                                  type="button"
+                                                  disabled={isPushBusy || !pushSupported}
+                                                  onClick={() =>
+                                                    void handleSendTestPush(
+                                                      meta.id,
+                                                      item.id,
+                                                      itemTitle
+                                                    )
+                                                  }
+                                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-ivory-300 hover:bg-ivory-100 text-charcoal-700 text-[10px] font-bold transition disabled:opacity-50"
+                                                >
+                                                  <Send className="w-3 h-3" />
+                                                  {L('이 알림 푸시 테스트', 'この通知をテスト', 'Test Push')}
+                                                </button>
+                                              </div>
+                                            </div>
+                                          </div>
+                                        )}
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            )}
                           </div>
                         </div>
                       )}

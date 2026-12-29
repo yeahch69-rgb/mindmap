@@ -3,9 +3,14 @@ import { db } from '../db/database.js';
 import { authenticateToken } from '../middleware/auth.js';
 import { isFcmConfigured } from '../utils/fcmPush.js';
 import {
+  CATEGORY_DEFAULT_ITEM_ID,
+  getCategoryForNotificationItem,
   isValidNotificationCategory,
+  isValidNotificationItem,
   NotificationCategoryId,
+  NotificationItemId,
   parseNotificationPrefs,
+  resolveEffectiveNotificationPref,
 } from '../utils/notificationPreferences.js';
 import { getPublicVapidKey, sendPushToUsers } from '../utils/webPush.js';
 
@@ -178,12 +183,27 @@ const CATEGORY_TEST_LABELS: Record<
 
 router.post('/test', authenticateToken, async (req: Request, res: Response) => {
   const userId = Number(req.user!.id);
+  const rawItemId = req.body?.itemId;
   const rawCategory = req.body?.category;
-  const category: NotificationCategoryId = isValidNotificationCategory(rawCategory)
-    ? rawCategory
-    : req.body?.channel === 'alarm'
-      ? 'todo_alarm'
-      : 'calendar_activity';
+  const customLabel =
+    typeof req.body?.label === 'string' ? req.body.label.trim().slice(0, 60) : '';
+
+  let category: NotificationCategoryId;
+  let itemId: NotificationItemId;
+
+  if (isValidNotificationItem(rawItemId)) {
+    itemId = rawItemId;
+    category = getCategoryForNotificationItem(itemId);
+  } else if (isValidNotificationCategory(rawCategory)) {
+    category = rawCategory;
+    itemId = CATEGORY_DEFAULT_ITEM_ID[category];
+  } else if (req.body?.channel === 'alarm') {
+    category = 'todo_alarm';
+    itemId = 'todo_alarm';
+  } else {
+    category = 'calendar_activity';
+    itemId = 'cal_act_event_create';
+  }
 
   const userRow = db
     .prepare('SELECT COALESCE(push_enabled, 1) as push_enabled, notification_prefs_json FROM users WHERE id = ?')
@@ -197,21 +217,26 @@ router.post('/test', authenticateToken, async (req: Request, res: Response) => {
   }
 
   const prefs = parseNotificationPrefs(userRow.notification_prefs_json);
-  if (!prefs[category]?.enabled) {
+  const effectivePref = resolveEffectiveNotificationPref(prefs, itemId);
+  if (!effectivePref.enabled) {
     res.status(400).json({
-      error: '선택한 알림 카테고리가 꺼져 있습니다. 스위치를 켠 뒤 테스트해 주세요.',
+      error: '선택한 알림(또는 상위 카테고리)이 꺼져 있습니다. 스위치를 켠 뒤 테스트해 주세요.',
     });
     return;
   }
 
-  const isAlarmTest = category === 'todo_alarm';
+  const isAlarmTest = itemId === 'todo_alarm';
   const meta = CATEGORY_TEST_LABELS[category];
+  const labelKo = customLabel || meta.ko;
+  const labelJa = customLabel || meta.ja;
+  const labelEn = customLabel || meta.en;
 
   const sent = await sendPushToUsers(
     [userId],
     isAlarmTest
       ? {
           category: 'todo_alarm',
+          itemId: 'todo_alarm',
           titleKo: '🔔 [할 일 재촉 테스트] MindSync',
           bodyKo: `${req.user!.name}님, 잠금화면 전체화면 알람·알림음·진동 테스트입니다!`,
           titleJa: '🔔 [ToDoリマインドテスト] MindSync',
@@ -256,14 +281,15 @@ router.post('/test', authenticateToken, async (req: Request, res: Response) => {
         }
       : {
           category,
-          titleKo: `🔔 [${meta.ko}] 테스트`,
+          itemId,
+          titleKo: `🔔 [${labelKo}] 테스트`,
           bodyKo: `${req.user!.name}님, 설정한 알림음·크기·진동이 정상 적용됩니다.`,
-          titleJa: `🔔 [${meta.ja}] テスト`,
+          titleJa: `🔔 [${labelJa}] テスト`,
           bodyJa: `${req.user!.name}さん、設定した通知音・音量・振動が正常に適用されます。`,
-          titleEn: `🔔 [${meta.en}] Test`,
+          titleEn: `🔔 [${labelEn}] Test`,
           bodyEn: `${req.user!.name}, your custom sound, volume, and vibration are working!`,
           url: meta.url,
-          tag: `mindsync-test-${category}-${Date.now()}`,
+          tag: `mindsync-test-${itemId}-${Date.now()}`,
           channelId: 'mindsync_general',
         }
   );
@@ -274,7 +300,7 @@ router.post('/test', authenticateToken, async (req: Request, res: Response) => {
     });
     return;
   }
-  res.json({ success: true, sent, category });
+  res.json({ success: true, sent, category, itemId });
 });
 
 export default router;

@@ -4,10 +4,13 @@ import { db } from '../db/database.js';
 import { scheduleCloudBackup } from '../db/cloudSync.js';
 import { AndroidNotificationChannelId, sendFcmPushToUsers } from './fcmPush.js';
 import {
+  getCategoryForNotificationItem,
   getWebPushVibratePattern,
-  inferNotificationCategory,
+  inferNotificationItem,
   NotificationCategoryId,
+  NotificationItemId,
   parseNotificationPrefs,
+  resolveEffectiveNotificationPref,
 } from './notificationPreferences.js';
 import {
   getJstDateStr,
@@ -114,6 +117,7 @@ export interface PushNotificationAction {
 
 export interface PushNotificationPayload {
   category?: NotificationCategoryId;
+  itemId?: NotificationItemId;
   title?: string;
   body?: string;
   titleKo?: string;
@@ -169,13 +173,16 @@ export async function sendPushToUsers(userIds: number[], payload: PushNotificati
     (payload.requireInteraction || tag.includes('todo-nag')
       ? 'mindsync_todo_alarm'
       : 'mindsync_general');
-  const category = inferNotificationCategory({
+  const itemId = inferNotificationItem({
+    itemId: payload.itemId,
     category: payload.category,
     channelId,
     tag,
     requireInteraction: payload.requireInteraction,
   });
-  const isAlarm = channelId === 'mindsync_todo_alarm' || category === 'todo_alarm';
+  const category = payload.category || getCategoryForNotificationItem(itemId);
+  const isAlarm =
+    channelId === 'mindsync_todo_alarm' || category === 'todo_alarm' || itemId === 'todo_alarm';
 
   const placeholders = uniqueIds.map(() => '?').join(',');
   const rawSubs = db
@@ -197,9 +204,12 @@ export async function sendPushToUsers(userIds: number[], payload: PushNotificati
   const subs = rawSubs
     .map((sub) => ({
       ...sub,
-      categoryPref: parseNotificationPrefs(sub.notification_prefs_json)[category],
+      effectivePref: resolveEffectiveNotificationPref(
+        parseNotificationPrefs(sub.notification_prefs_json),
+        itemId
+      ),
     }))
-    .filter((sub) => sub.categoryPref.enabled);
+    .filter((sub) => sub.effectivePref.enabled);
 
   let webSentCount = 0;
   const webPushTask =
@@ -219,8 +229,8 @@ export async function sendPushToUsers(userIds: number[], payload: PushNotificati
                           : a.titleKo,
                   }))
                 : undefined;
-            const vibrate = getWebPushVibratePattern(sub.categoryPref, isAlarm);
-            const silent = sub.categoryPref.soundPreset === 'silent' && !sub.categoryPref.vibrate;
+            const vibrate = getWebPushVibratePattern(sub.effectivePref, isAlarm);
+            const silent = sub.effectivePref.soundPreset === 'silent' && !sub.effectivePref.vibrate;
             const bodyStr = JSON.stringify({
               title: resolved.title,
               body: resolved.body,
@@ -236,6 +246,7 @@ export async function sendPushToUsers(userIds: number[], payload: PushNotificati
                 projectId: payload.projectId,
                 tag,
                 category,
+                itemId,
                 ...(payload.extraData || {}),
               },
             });
@@ -261,6 +272,7 @@ export async function sendPushToUsers(userIds: number[], payload: PushNotificati
 
   const fcmTask = sendFcmPushToUsers(uniqueIds, {
     category,
+    itemId,
     channelId,
     url: targetUrl,
     tag,
@@ -1130,7 +1142,7 @@ export interface UpcomingLocalAlarmItem {
   id: string;
   alarmKey: string;
   kind: 'todo_alarm' | 'event_reminder';
-  category: 'todo_alarm' | 'calendar_reminder';
+  category: 'todo_alarm' | 'cal_rem_event';
   fireAtMs: number;
   nagIntervalMinutes: number;
   ignoreQuietHours: boolean;
@@ -1177,8 +1189,8 @@ export function getUpcomingLocalAlarmsForUser(
   if (!userRow || !userRow.push_enabled) return [];
 
   const notifPrefs = parseNotificationPrefs(userRow.notification_prefs_json);
-  const todoAlarmEnabled = notifPrefs.todo_alarm.enabled;
-  const calendarReminderEnabled = notifPrefs.calendar_reminder.enabled;
+  const todoAlarmEnabled = resolveEffectiveNotificationPref(notifPrefs, 'todo_alarm').enabled;
+  const calendarReminderEnabled = resolveEffectiveNotificationPref(notifPrefs, 'cal_rem_event').enabled;
   if (!todoAlarmEnabled && !calendarReminderEnabled) return [];
 
   const lang = userRow.language === 'ja' || userRow.language === 'en' ? userRow.language : 'ko';
@@ -1396,7 +1408,7 @@ export function getUpcomingLocalAlarmsForUser(
           id,
           alarmKey: id,
           kind: 'event_reminder',
-          category: 'calendar_reminder',
+          category: 'cal_rem_event',
           fireAtMs: jstEpochMinToUtcMs(fireMin),
           nagIntervalMinutes: 0,
           ignoreQuietHours: true,
@@ -1446,7 +1458,7 @@ export function getUpcomingLocalAlarmsForUser(
           id,
           alarmKey: id,
           kind: 'event_reminder',
-          category: 'calendar_reminder',
+          category: 'cal_rem_event',
           fireAtMs: jstEpochMinToUtcMs(fireMin),
           nagIntervalMinutes: 0,
           ignoreQuietHours: true,
