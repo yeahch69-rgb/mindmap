@@ -22,6 +22,7 @@ import { SharedThoughtsPage } from './components/thoughts/SharedThoughtsPage';
 import { ProjectJournal } from './pages/ProjectJournal';
 import { NativeShareModal } from './components/common/NativeShareModal';
 import { NativeForceUpdateGate } from './components/common/NativeForceUpdateGate';
+import { FullScreenIntentUpdateBanner } from './components/common/FullScreenIntentUpdateBanner';
 import { CollabSpace, MainNavTab, MyPendingJoinRequest, ProjectJumpFocusTarget, SpaceSelection } from './types/spaces';
 import {
   consumePendingNativeOpenUrl,
@@ -820,6 +821,9 @@ const AppShell: React.FC = () => {
           </div>
         </div>
       </header>
+
+      {/* Post-APK-Update Full-Screen Alarm Permission Recovery Banner (Android 14+) */}
+      <FullScreenIntentUpdateBanner />
 
       {/* Space Invite Join Banner */}
       {spaceJoinBanner && (

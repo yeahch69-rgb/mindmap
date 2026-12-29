@@ -1393,7 +1393,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                 ) : (
                   <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
                 )}
-                <span>{pushFeedback.text}</span>
+                <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{pushFeedback.text}</span>
               </div>
             )}
 
@@ -2431,7 +2431,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
               ) : (
                 <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
               )}
-              <span className="break-words">{pushFeedback.text}</span>
+              <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{pushFeedback.text}</span>
             </div>
             <button
               type="button"
