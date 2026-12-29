@@ -12,12 +12,24 @@ export type AndroidNotificationChannelId = 'mindsync_general' | 'mindsync_todo_a
 export interface FcmPushDispatchInput {
   category: NotificationCategoryId;
   itemId: NotificationItemId;
+  /** Optional explicit preference key sent in FCM `data.category` (defaults to `itemId`). */
+  fcmCategoryKey?: string;
+  /** When true (e.g. category-level manual test), gate by parent category enabled instead of a single sub-item. */
+  bypassItemFilter?: boolean;
   channelId: AndroidNotificationChannelId;
   url: string;
   tag: string;
   extraData?: Record<string, unknown>;
   resolveForLanguage: (lang: string) => { title: string; body: string };
   resolveExtraDataForLanguage?: (lang: string) => Record<string, unknown>;
+}
+
+export interface FcmDispatchResult {
+  sent: number;
+  attempted: number;
+  errors: string[];
+  fcmConfigured: boolean;
+  projectId: string | null;
 }
 
 export function isFcmConfigured(): boolean {
@@ -33,11 +45,19 @@ function stringifyDataMap(input: Record<string, unknown>): Record<string, string
   return out;
 }
 
-export async function sendFcmPushToUsers(
+export async function sendFcmPushToUsersDetailed(
   userIds: number[],
   input: FcmPushDispatchInput
-): Promise<number> {
-  if (userIds.length === 0) return 0;
+): Promise<FcmDispatchResult> {
+  const saConfig = getFirebaseServiceAccountConfig();
+  const baseResult: FcmDispatchResult = {
+    sent: 0,
+    attempted: 0,
+    errors: [],
+    fcmConfigured: Boolean(saConfig),
+    projectId: saConfig?.projectId || null,
+  };
+  if (userIds.length === 0) return baseResult;
 
   const placeholders = userIds.map(() => '?').join(',');
   const rawRows = db
@@ -57,19 +77,28 @@ export async function sendFcmPushToUsers(
 
   const rows = rawRows.filter((row) => {
     const prefs = parseNotificationPrefs(row.notification_prefs_json);
+    if (input.bypassItemFilter) {
+      return prefs[input.category]?.enabled !== false;
+    }
     return resolveEffectiveNotificationPref(prefs, input.itemId).enabled;
   });
 
-  if (rows.length === 0) return 0;
+  if (rows.length === 0) return baseResult;
+  baseResult.attempted = rows.length;
 
   let creds: { projectId: string; accessToken: string } | null = null;
   try {
     creds = await getFirebaseOAuthAccessToken();
   } catch (err: any) {
-    console.warn('[FCM] Failed to acquire Firebase OAuth token:', err?.message || err);
-    return 0;
+    const msg = `Firebase OAuth 오류: ${err?.message || String(err)}`;
+    console.warn('[FCM] Failed to acquire Firebase OAuth token:', msg);
+    baseResult.errors.push(msg.slice(0, 240));
+    return baseResult;
   }
-  if (!creds) return 0;
+  if (!creds) {
+    baseResult.errors.push('서버에 FIREBASE_SERVICE_ACCOUNT_JSON 환경변수가 설정되지 않았습니다.');
+    return baseResult;
+  }
 
   const endpoint = `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(
     creds.projectId
@@ -78,7 +107,7 @@ export async function sendFcmPushToUsers(
     input.channelId === 'mindsync_todo_alarm' ||
     input.category === 'todo_alarm' ||
     input.itemId === 'todo_alarm';
-  let sentCount = 0;
+  const fcmCategoryKey = input.fcmCategoryKey || input.itemId;
 
   await Promise.all(
     rows.map(async (row) => {
@@ -87,11 +116,11 @@ export async function sendFcmPushToUsers(
       const localizedExtra = input.resolveExtraDataForLanguage
         ? input.resolveExtraDataForLanguage(lang)
         : {};
-      // Pass granular itemId in `category` so Android AlarmAudioPlayer looks up
+      // Pass granular itemId (or category key) in `category` so Android AlarmAudioPlayer looks up
       // the pre-resolved per-item sound/volume/vibration preference directly.
       const dataPayload = stringifyDataMap({
         type: isAlarm ? 'todo_alarm' : 'general',
-        category: input.itemId,
+        category: fcmCategoryKey,
         parentCategory: input.category,
         title: resolved.title || 'MindSync',
         body: resolved.body || '',
@@ -128,7 +157,7 @@ export async function sendFcmPushToUsers(
         });
 
         if (res.ok) {
-          sentCount += 1;
+          baseResult.sent += 1;
           return;
         }
 
@@ -140,14 +169,25 @@ export async function sendFcmPushToUsers(
           (res.status === 400 && errText.includes('not a valid FCM registration token'));
         if (shouldRemove) {
           db.prepare('DELETE FROM fcm_device_tokens WHERE id = ?').run(row.id);
-        } else {
-          console.warn(`[FCM] Send failed (${res.status}):`, errText.slice(0, 300));
         }
+        const summary = `FCM HTTP ${res.status}: ${errText.slice(0, 200)}`;
+        baseResult.errors.push(summary);
+        console.warn(`[FCM] Send failed (${res.status}):`, errText.slice(0, 300));
       } catch (err: any) {
+        const summary = `FCM 네트워크 오류: ${err?.message || String(err)}`;
+        baseResult.errors.push(summary.slice(0, 200));
         console.warn('[FCM] Network error:', err?.message || err);
       }
     })
   );
 
-  return sentCount;
+  return baseResult;
+}
+
+export async function sendFcmPushToUsers(
+  userIds: number[],
+  input: FcmPushDispatchInput
+): Promise<number> {
+  const res = await sendFcmPushToUsersDetailed(userIds, input);
+  return res.sent;
 }

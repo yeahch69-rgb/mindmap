@@ -60,7 +60,24 @@ public class TodoAlarmService extends Service {
         if (extras != null) {
             svc.putExtras(extras);
         }
-        ContextCompat.startForegroundService(context, svc);
+        try {
+            ContextCompat.startForegroundService(context, svc);
+        } catch (Exception e) {
+            Log.w(TAG, "startForegroundService failed; falling back to direct alarm playback", e);
+            try {
+                AlarmAudioPlayer.startBackgroundAlarm(context, MAX_RING_DURATION_MS, null);
+                Intent uiIntent = new Intent(context, TodoAlarmActivity.class);
+                uiIntent.addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK
+                        | Intent.FLAG_ACTIVITY_CLEAR_TOP
+                        | Intent.FLAG_ACTIVITY_SINGLE_TOP
+                );
+                if (extras != null) uiIntent.putExtras(extras);
+                context.startActivity(uiIntent);
+            } catch (Exception fallbackErr) {
+                Log.w(TAG, "Direct alarm fallback also failed", fallbackErr);
+            }
+        }
     }
 
     public static void stopAlarm(Context context) {

@@ -66,7 +66,7 @@ public class MindSyncNativePlugin extends Plugin {
     public static final String CHANNEL_GENERAL = "mindsync_general";
     public static final String CHANNEL_TODO_ALARM = "mindsync_todo_alarm";
     public static final String CHANNEL_TODO_ALARM_RINGING = "mindsync_todo_alarm_ringing";
-    public static final String CHANNEL_SILENT_ALERT = "mindsync_silent_alert";
+    public static final String CHANNEL_SILENT_ALERT = "mindsync_custom_alert_v2";
 
     private static WeakReference<MindSyncNativePlugin> activeInstance = new WeakReference<>(null);
     private static volatile String pendingOpenUrl = null;
@@ -193,20 +193,24 @@ public class MindSyncNativePlugin extends Plugin {
             nm.createNotificationChannel(ringingChannel);
         }
 
-        // 4. Silent High-Priority Banner Channel for Per-Category Customized Alerts
+        // 4. High-Priority Heads-Up Banner Channel for Per-Category Customized Alerts
+        // Note: Android suppresses heads-up popups when BOTH sound==null and vibration==false.
+        // Enabling a 1ms micro-pattern satisfies Android's heads-up policy while AlarmAudioPlayer
+        // plays the exact per-category sound preset, volume, and vibration strength without echo.
         if (nm.getNotificationChannel(CHANNEL_SILENT_ALERT) == null) {
-            NotificationChannel silentAlertChannel = new NotificationChannel(
+            NotificationChannel customAlertChannel = new NotificationChannel(
                 CHANNEL_SILENT_ALERT,
                 "맞춤형 알림 배너 (MindSync)",
                 NotificationManager.IMPORTANCE_HIGH
             );
-            silentAlertChannel.setDescription("카테고리별 맞춤 알림음·크기·진동이 적용되는 알림 배너 채널");
-            silentAlertChannel.setSound(null, null);
-            silentAlertChannel.enableVibration(false);
-            silentAlertChannel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
-            silentAlertChannel.enableLights(true);
-            silentAlertChannel.setLightColor(Color.parseColor("#2D6A4F"));
-            nm.createNotificationChannel(silentAlertChannel);
+            customAlertChannel.setDescription("카테고리별 맞춤 알림음·크기·진동이 적용되는 상단 팝업 알림 채널");
+            customAlertChannel.setSound(null, null);
+            customAlertChannel.enableVibration(true);
+            customAlertChannel.setVibrationPattern(new long[]{0, 1});
+            customAlertChannel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+            customAlertChannel.enableLights(true);
+            customAlertChannel.setLightColor(Color.parseColor("#2D6A4F"));
+            nm.createNotificationChannel(customAlertChannel);
         }
     }
 

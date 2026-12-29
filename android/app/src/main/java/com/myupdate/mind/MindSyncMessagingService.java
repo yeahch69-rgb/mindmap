@@ -65,13 +65,14 @@ public class MindSyncMessagingService extends FirebaseMessagingService {
             return;
         }
 
-        handleGeneralCategoryMessage(remoteMessage, data, category);
+        handleGeneralCategoryMessage(remoteMessage, data, category, isTest);
     }
 
     private void handleGeneralCategoryMessage(
         RemoteMessage remoteMessage,
         Map<String, String> data,
-        String category
+        String category,
+        boolean isTest
     ) {
         String title = safeGet(data, "title", "");
         String body = safeGet(data, "body", "");
@@ -124,8 +125,10 @@ public class MindSyncMessagingService extends FirebaseMessagingService {
             nm.notify(notifId, builder.build());
         }
 
-        // Play per-category sound preset + volume + vibration ON/OFF & strength
-        AlarmAudioPlayer.playOneShotAlert(this, category, null, -1f, null, null, false);
+        // Play per-category sound preset + volume + vibration ON/OFF & strength.
+        // For explicit manual tests (isTest == true), play even if device is in vibrate mode
+        // so the user immediately hears/feels their configured sound & vibration.
+        AlarmAudioPlayer.playOneShotAlert(this, category, null, -1f, null, null, isTest);
 
         // Notify active WebView listeners if app is alive
         try {

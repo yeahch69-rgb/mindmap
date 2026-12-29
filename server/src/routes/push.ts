@@ -12,7 +12,7 @@ import {
   parseNotificationPrefs,
   resolveEffectiveNotificationPref,
 } from '../utils/notificationPreferences.js';
-import { getPublicVapidKey, sendPushToUsers } from '../utils/webPush.js';
+import { getPublicVapidKey, sendPushToUsersDetailed } from '../utils/webPush.js';
 
 const router = Router();
 
@@ -190,6 +190,7 @@ router.post('/test', authenticateToken, async (req: Request, res: Response) => {
 
   let category: NotificationCategoryId;
   let itemId: NotificationItemId;
+  let isCategoryLevelTest = false;
 
   if (isValidNotificationItem(rawItemId)) {
     itemId = rawItemId;
@@ -197,12 +198,14 @@ router.post('/test', authenticateToken, async (req: Request, res: Response) => {
   } else if (isValidNotificationCategory(rawCategory)) {
     category = rawCategory;
     itemId = CATEGORY_DEFAULT_ITEM_ID[category];
+    isCategoryLevelTest = category !== 'todo_alarm';
   } else if (req.body?.channel === 'alarm') {
     category = 'todo_alarm';
     itemId = 'todo_alarm';
   } else {
     category = 'calendar_activity';
     itemId = 'cal_act_event_create';
+    isCategoryLevelTest = true;
   }
 
   const userRow = db
@@ -217,8 +220,10 @@ router.post('/test', authenticateToken, async (req: Request, res: Response) => {
   }
 
   const prefs = parseNotificationPrefs(userRow.notification_prefs_json);
-  const effectivePref = resolveEffectiveNotificationPref(prefs, itemId);
-  if (!effectivePref.enabled) {
+  const isEnabled = isCategoryLevelTest
+    ? prefs[category]?.enabled !== false
+    : resolveEffectiveNotificationPref(prefs, itemId).enabled;
+  if (!isEnabled) {
     res.status(400).json({
       error: '선택한 알림(또는 상위 카테고리)이 꺼져 있습니다. 스위치를 켠 뒤 테스트해 주세요.',
     });
@@ -231,12 +236,13 @@ router.post('/test', authenticateToken, async (req: Request, res: Response) => {
   const labelJa = customLabel || meta.ja;
   const labelEn = customLabel || meta.en;
 
-  const sent = await sendPushToUsers(
+  const result = await sendPushToUsersDetailed(
     [userId],
     isAlarmTest
       ? {
           category: 'todo_alarm',
           itemId: 'todo_alarm',
+          fcmCategoryKey: 'todo_alarm',
           titleKo: '🔔 [할 일 재촉 테스트] MindSync',
           bodyKo: `${req.user!.name}님, 잠금화면 전체화면 알람·알림음·진동 테스트입니다!`,
           titleJa: '🔔 [ToDoリマインドテスト] MindSync',
@@ -282,6 +288,8 @@ router.post('/test', authenticateToken, async (req: Request, res: Response) => {
       : {
           category,
           itemId,
+          fcmCategoryKey: isCategoryLevelTest ? category : itemId,
+          bypassItemFilter: isCategoryLevelTest,
           titleKo: `🔔 [${labelKo}] 테스트`,
           bodyKo: `${req.user!.name}님, 설정한 알림음·크기·진동이 정상 적용됩니다.`,
           titleJa: `🔔 [${labelJa}] テスト`,
@@ -289,18 +297,40 @@ router.post('/test', authenticateToken, async (req: Request, res: Response) => {
           titleEn: `🔔 [${labelEn}] Test`,
           bodyEn: `${req.user!.name}, your custom sound, volume, and vibration are working!`,
           url: meta.url,
-          tag: `mindsync-test-${itemId}-${Date.now()}`,
+          tag: `mindsync-test-${isCategoryLevelTest ? category : itemId}-${Date.now()}`,
           channelId: 'mindsync_general',
+          extraData: {
+            isTest: '1',
+          },
         }
   );
 
-  if (sent === 0) {
+  if (result.totalSent === 0) {
+    const detailedErr =
+      result.fcmErrors.length > 0
+        ? `Android FCM 전송 실패: ${result.fcmErrors[0]}`
+        : result.fcmAttempted > 0 && !result.fcmConfigured
+          ? '서버에 Firebase 서비스 계정(FIREBASE_SERVICE_ACCOUNT_JSON)이 설정되지 않았습니다.'
+          : '현재 계정에 등록된 활성 푸시 기기가 없습니다. 먼저 알림 허용을 켜주세요.';
     res.status(400).json({
-      error: '현재 계정에 등록된 활성 푸시 기기가 없습니다. 먼저 알림 허용을 켜주세요.',
+      error: detailedErr,
+      ...result,
     });
     return;
   }
-  res.json({ success: true, sent, category, itemId });
+
+  res.json({
+    success: true,
+    sent: result.totalSent,
+    webSent: result.webSent,
+    fcmSent: result.fcmSent,
+    fcmAttempted: result.fcmAttempted,
+    fcmErrors: result.fcmErrors,
+    fcmConfigured: result.fcmConfigured,
+    fcmProjectId: result.fcmProjectId,
+    category,
+    itemId: isCategoryLevelTest ? undefined : itemId,
+  });
 });
 
 export default router;

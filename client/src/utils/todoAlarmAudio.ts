@@ -61,7 +61,7 @@ function getNotesForPreset(preset: NotificationSoundPreset): SynthNote[] {
   switch (preset) {
     case 'default':
       return [
-        { freq: 880, start: 0.0, dur: 0.16, type: 'sine', peak: 0.22 },
+        { freq: 880, start: 0.0, dur: 0.16, type: 'sine', peak: 0.24 },
         { freq: 1318.5, start: 0.14, dur: 0.28, type: 'sine', peak: 0.24 },
       ];
     case 'classic':
@@ -105,6 +105,8 @@ function getNotesForPreset(preset: NotificationSoundPreset): SynthNote[] {
   }
 }
 
+const WEB_MASTER_VOLUME_SCALE = 0.8;
+
 function playWebAudioPattern(preset: NotificationSoundPreset, volume: number): void {
   if (preset === 'silent') return;
   const ctx = getAudioContext();
@@ -124,7 +126,7 @@ function playWebAudioPattern(preset: NotificationSoundPreset, volume: number): v
       osc.type = n.type || 'triangle';
       osc.frequency.setValueAtTime(n.freq, now + n.start);
 
-      const peak = Math.max(0.02, (n.peak ?? 0.24) * volume);
+      const peak = Math.max(0.01, (n.peak ?? 0.24) * volume * WEB_MASTER_VOLUME_SCALE);
       gain.gain.setValueAtTime(0.0001, now + n.start);
       gain.gain.exponentialRampToValueAtTime(peak, now + n.start + 0.02);
       gain.gain.exponentialRampToValueAtTime(0.0001, now + n.start + n.dur);

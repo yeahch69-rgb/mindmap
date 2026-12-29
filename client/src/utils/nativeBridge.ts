@@ -231,7 +231,11 @@ export async function getAndroidAlarmPermissionsStatus(): Promise<AndroidAlarmPe
 
 export async function syncNativeAndroidPush(
   requestPermissionIfDefault = false
-): Promise<{ ok: boolean; reason?: 'unsupported' | 'denied' | 'default' | 'error' }> {
+): Promise<{
+  ok: boolean;
+  reason?: 'unsupported' | 'denied' | 'default' | 'error';
+  detail?: string;
+}> {
   if (!isNativeAndroidApp()) {
     return { ok: false, reason: 'unsupported' };
   }
@@ -262,14 +266,19 @@ export async function syncNativeAndroidPush(
     }
 
     let fcmToken = '';
+    let tokenErr = '';
     if (nativePlugin?.getFcmToken) {
-      const res = await nativePlugin.getFcmToken().catch(() => null);
-      if (res?.token) fcmToken = String(res.token).trim();
+      try {
+        const res = await nativePlugin.getFcmToken();
+        if (res?.token) fcmToken = String(res.token).trim();
+      } catch (e: any) {
+        tokenErr = e?.message || String(e || '');
+      }
     }
 
     if (!fcmToken && pushPlugin?.register) {
       await pushPlugin.register().catch(() => {});
-      await new Promise((r) => setTimeout(r, 800));
+      await new Promise((r) => setTimeout(r, 900));
       try {
         fcmToken = localStorage.getItem(FCM_TOKEN_STORAGE_KEY) || '';
       } catch {
@@ -278,7 +287,11 @@ export async function syncNativeAndroidPush(
     }
 
     if (!fcmToken) {
-      return { ok: false, reason: 'error' };
+      return {
+        ok: false,
+        reason: 'error',
+        detail: tokenErr || 'FCM 기기 토큰을 발급받지 못했습니다.',
+      };
     }
 
     try {
@@ -295,8 +308,8 @@ export async function syncNativeAndroidPush(
 
     void syncNativeLocalAlarmsFromServer();
     return { ok: true };
-  } catch {
-    return { ok: false, reason: 'error' };
+  } catch (err: any) {
+    return { ok: false, reason: 'error', detail: err?.message || String(err || '') };
   }
 }
 

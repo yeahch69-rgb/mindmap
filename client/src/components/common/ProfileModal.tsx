@@ -653,11 +653,18 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
       if (!synced.ok) {
         setPushFeedback({
           type: 'err',
-          text: L(
-            '먼저 알림 권한을 허용해야 테스트 알림을 보낼 수 있습니다.',
-            '先に通知許可が必要です。',
-            'Please allow notifications first.'
-          ),
+          text:
+            synced.reason === 'error' && synced.detail
+              ? L(
+                  `푸시 기기 등록 실패: ${synced.detail}`,
+                  `プッシュ端末登録に失敗: ${synced.detail}`,
+                  `Push device registration failed: ${synced.detail}`
+                )
+              : L(
+                  '먼저 알림 권한을 허용해야 테스트 알림을 보낼 수 있습니다.',
+                  '先に通知許可が必要です。',
+                  'Please allow notifications first.'
+                ),
         });
         return;
       }
@@ -672,7 +679,15 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
         await commitNotificationPrefsNow(latestNotifPrefsRef.current);
       }
 
-      const res = await api.post<{ success: boolean; sent: number }>('/push/test', {
+      const res = await api.post<{
+        success: boolean;
+        sent: number;
+        webSent?: number;
+        fcmSent?: number;
+        fcmAttempted?: number;
+        fcmErrors?: string[];
+        fcmConfigured?: boolean;
+      }>('/push/test', {
         category,
         ...(itemId ? { itemId } : {}),
         ...(itemLabel ? { label: itemLabel } : {}),
@@ -686,6 +701,32 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
       const catMeta = NOTIFICATION_CATEGORY_META.find((m) => m.id === category);
       const displayLabel =
         itemLabel || (catMeta ? L(catMeta.titleKo, catMeta.titleJa, catMeta.titleEn) : category);
+
+      if (isNativeAndroid && (res.fcmSent ?? 0) === 0) {
+        const fcmErr =
+          res.fcmErrors && res.fcmErrors.length > 0
+            ? res.fcmErrors[0]
+            : res.fcmConfigured === false
+              ? L(
+                  '서버에 Firebase 서비스 계정이 설정되지 않았습니다.',
+                  'サーバーにFirebaseサービスアカウントが設定されていません。',
+                  'Firebase service account is not configured on the server.'
+                )
+              : L(
+                  'Android 기기 토큰이 서버에 등록되지 않았습니다.',
+                  'Android端末トークンがサーバーに登録されていません。',
+                  'Android device token is not registered on the server.'
+                );
+        setPushFeedback({
+          type: 'err',
+          text: L(
+            `[${displayLabel}] Android 푸시 전송 실패: ${fcmErr}`,
+            `[${displayLabel}] Androidプッシュ送信失敗: ${fcmErr}`,
+            `[${displayLabel}] Android push failed: ${fcmErr}`
+          ),
+        });
+        return;
+      }
 
       if (res.sent > 0) {
         setPushFeedback({
@@ -2376,6 +2417,32 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
             </div>
           )}
         </div>
+        {pushFeedback && (
+          <div
+            className={`px-4 py-2.5 border-t text-xs font-semibold flex items-center justify-between gap-2 shrink-0 ${
+              pushFeedback.type === 'ok'
+                ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                : 'bg-rose-50 text-rose-800 border-rose-200'
+            }`}
+          >
+            <div className="flex items-start gap-2 min-w-0">
+              {pushFeedback.type === 'ok' ? (
+                <Check className="w-4 h-4 shrink-0 mt-0.5" />
+              ) : (
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              )}
+              <span className="break-words">{pushFeedback.text}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setPushFeedback(null)}
+              className="p-1 rounded-md hover:bg-black/5 shrink-0"
+              aria-label={L('닫기', '閉じる', 'Close')}
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

@@ -36,6 +36,11 @@ public final class AlarmAudioPlayer {
     private static final String KEY_PRESET = "alarm_preset";
     private static final String KEY_VOLUME = "alarm_volume";
     private static final String KEY_NOTIFICATION_PREFS_JSON = "notification_prefs_json";
+    /**
+     * Scales the 10%..100% user volume slider so 100% matches the previous 80% todo_alarm loudness
+     * and the 10% minimum scales proportionally down to 0.08.
+     */
+    private static final float MASTER_VOLUME_SCALE = 0.80f;
 
     public static final class CategoryPref {
         public final boolean enabled;
@@ -394,14 +399,10 @@ public final class AlarmAudioPlayer {
         }
 
         Uri soundUri = allowSound ? resolveSoundUriForPreset(appCtx, category, preset) : null;
-        int usage;
-        if (isPreview) {
-            usage = "todo_alarm".equalsIgnoreCase(category)
-                ? AudioAttributes.USAGE_ALARM
-                : AudioAttributes.USAGE_MEDIA;
-        } else {
-            usage = AudioAttributes.USAGE_NOTIFICATION;
-        }
+        // Use USAGE_ALARM across all categories (preview & live) so every notification shares the
+        // exact same output loudness curve as todo_alarm. Ringer mode (silent/vibrate) is already
+        // respected above for real non-preview alerts.
+        int usage = AudioAttributes.USAGE_ALARM;
 
         startPlayback(
             appCtx,
@@ -437,18 +438,23 @@ public final class AlarmAudioPlayer {
                 .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                 .build();
 
-            if (primaryUri != null) {
-                requestAudioFocus(appCtx, attrs, audioUsage);
+            float scaledVolume = Math.max(
+                0.01f,
+                Math.min(1.0f, clampVolume(volume, 0.85f) * MASTER_VOLUME_SCALE)
+            );
 
-                MediaPlayer mp = tryCreateMediaPlayer(appCtx, primaryUri, attrs, volume, looping);
+            if (primaryUri != null) {
+                requestAudioFocus(appCtx, attrs, isLoopingAlarm);
+
+                MediaPlayer mp = tryCreateMediaPlayer(appCtx, primaryUri, attrs, scaledVolume, looping);
                 if (mp == null) {
                     Uri fallbackRaw = buildRawUri(appCtx, isLoopingAlarm ? R.raw.alarm_chime : R.raw.general_chime);
-                    mp = tryCreateMediaPlayer(appCtx, fallbackRaw, attrs, volume, looping);
+                    mp = tryCreateMediaPlayer(appCtx, fallbackRaw, attrs, scaledVolume, looping);
                 }
                 if (mp == null && isLoopingAlarm) {
                     Uri sysAlarm = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM);
                     if (sysAlarm != null) {
-                        mp = tryCreateMediaPlayer(appCtx, sysAlarm, attrs, volume, looping);
+                        mp = tryCreateMediaPlayer(appCtx, sysAlarm, attrs, scaledVolume, looping);
                     }
                 }
 
@@ -588,12 +594,12 @@ public final class AlarmAudioPlayer {
     }
 
     @SuppressWarnings("deprecation")
-    private static void requestAudioFocus(Context ctx, AudioAttributes attrs, int usage) {
+    private static void requestAudioFocus(Context ctx, AudioAttributes attrs, boolean isLoopingAlarm) {
         try {
             AudioManager am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
             if (am == null) return;
             activeAudioManager = am;
-            int focusGain = usage == AudioAttributes.USAGE_ALARM
+            int focusGain = isLoopingAlarm
                 ? AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
                 : AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -604,10 +610,7 @@ public final class AlarmAudioPlayer {
                     .build();
                 am.requestAudioFocus(audioFocusRequest);
             } else {
-                int stream = usage == AudioAttributes.USAGE_ALARM
-                    ? AudioManager.STREAM_ALARM
-                    : AudioManager.STREAM_NOTIFICATION;
-                am.requestAudioFocus(null, stream, focusGain);
+                am.requestAudioFocus(null, AudioManager.STREAM_ALARM, focusGain);
             }
         } catch (Exception ignored) {}
     }

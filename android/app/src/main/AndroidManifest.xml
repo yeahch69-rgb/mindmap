@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <application
         android:allowBackup="true"
@@ -62,7 +63,12 @@
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
 
-        <!-- P0-1: High-priority custom FCM service intercepting data-only todo alarms -->
+        <!-- Remove Capacitor's default MessagingService so MindSyncMessagingService is the sole FCM handler -->
+        <service
+            android:name="com.capacitorjs.plugins.pushnotifications.MessagingService"
+            tools:node="remove" />
+
+        <!-- P0-1: High-priority custom FCM service handling all data-only notifications & todo alarms -->
         <service
             android:name=".MindSyncMessagingService"
             android:exported="false">

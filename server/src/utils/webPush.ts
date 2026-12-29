@@ -2,7 +2,10 @@ import https from 'node:https';
 import webpush from 'web-push';
 import { db } from '../db/database.js';
 import { scheduleCloudBackup } from '../db/cloudSync.js';
-import { AndroidNotificationChannelId, sendFcmPushToUsers } from './fcmPush.js';
+import {
+  AndroidNotificationChannelId,
+  sendFcmPushToUsersDetailed,
+} from './fcmPush.js';
 import {
   getCategoryForNotificationItem,
   getWebPushVibratePattern,
@@ -118,6 +121,8 @@ export interface PushNotificationAction {
 export interface PushNotificationPayload {
   category?: NotificationCategoryId;
   itemId?: NotificationItemId;
+  fcmCategoryKey?: string;
+  bypassItemFilter?: boolean;
   title?: string;
   body?: string;
   titleKo?: string;
@@ -136,6 +141,16 @@ export interface PushNotificationPayload {
   extraData?: Record<string, unknown>;
   resolveExtraDataForLanguage?: (lang: string) => Record<string, unknown>;
   channelId?: AndroidNotificationChannelId;
+}
+
+export interface PushDispatchResult {
+  totalSent: number;
+  webSent: number;
+  fcmSent: number;
+  fcmAttempted: number;
+  fcmErrors: string[];
+  fcmConfigured: boolean;
+  fcmProjectId: string | null;
 }
 
 export function getTodoActionSecret(): string {
@@ -161,10 +176,23 @@ function resolveLocalizedPush(payload: PushNotificationPayload, lang?: string | 
   };
 }
 
-export async function sendPushToUsers(userIds: number[], payload: PushNotificationPayload): Promise<number> {
+export async function sendPushToUsersDetailed(
+  userIds: number[],
+  payload: PushNotificationPayload
+): Promise<PushDispatchResult> {
   if (!pushInitialized) initWebPush();
   const uniqueIds = Array.from(new Set(userIds.map(Number).filter((id) => Number.isInteger(id) && id > 0)));
-  if (uniqueIds.length === 0) return 0;
+  if (uniqueIds.length === 0) {
+    return {
+      totalSent: 0,
+      webSent: 0,
+      fcmSent: 0,
+      fcmAttempted: 0,
+      fcmErrors: [],
+      fcmConfigured: false,
+      fcmProjectId: null,
+    };
+  }
 
   const targetUrl = payload.url || (payload.projectId ? `/?project=${payload.projectId}` : '/');
   const tag = payload.tag || 'mindsync-alert';
@@ -202,13 +230,13 @@ export async function sendPushToUsers(userIds: number[], payload: PushNotificati
     }>;
 
   const subs = rawSubs
-    .map((sub) => ({
-      ...sub,
-      effectivePref: resolveEffectiveNotificationPref(
-        parseNotificationPrefs(sub.notification_prefs_json),
-        itemId
-      ),
-    }))
+    .map((sub) => {
+      const parsed = parseNotificationPrefs(sub.notification_prefs_json);
+      const effectivePref = payload.bypassItemFilter
+        ? parsed[category]
+        : resolveEffectiveNotificationPref(parsed, itemId);
+      return { ...sub, effectivePref };
+    })
     .filter((sub) => sub.effectivePref.enabled);
 
   let webSentCount = 0;
@@ -270,9 +298,11 @@ export async function sendPushToUsers(userIds: number[], payload: PushNotificati
         )
       : Promise.resolve();
 
-  const fcmTask = sendFcmPushToUsers(uniqueIds, {
+  const fcmTask = sendFcmPushToUsersDetailed(uniqueIds, {
     category,
     itemId,
+    fcmCategoryKey: payload.fcmCategoryKey,
+    bypassItemFilter: payload.bypassItemFilter,
     channelId,
     url: targetUrl,
     tag,
@@ -284,8 +314,21 @@ export async function sendPushToUsers(userIds: number[], payload: PushNotificati
     resolveExtraDataForLanguage: payload.resolveExtraDataForLanguage,
   });
 
-  const [, fcmSentCount] = await Promise.all([webPushTask, fcmTask]);
-  return webSentCount + fcmSentCount;
+  const [, fcmRes] = await Promise.all([webPushTask, fcmTask]);
+  return {
+    totalSent: webSentCount + fcmRes.sent,
+    webSent: webSentCount,
+    fcmSent: fcmRes.sent,
+    fcmAttempted: fcmRes.attempted,
+    fcmErrors: fcmRes.errors,
+    fcmConfigured: fcmRes.fcmConfigured,
+    fcmProjectId: fcmRes.projectId,
+  };
+}
+
+export async function sendPushToUsers(userIds: number[], payload: PushNotificationPayload): Promise<number> {
+  const res = await sendPushToUsersDetailed(userIds, payload);
+  return res.totalSent;
 }
 
 function diffJstDays(fromYmd: string, toYmd: string): number {

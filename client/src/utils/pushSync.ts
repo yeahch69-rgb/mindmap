@@ -48,7 +48,11 @@ function getDeviceInfo(): string {
 
 export async function ensurePushSubscriptionSynced(
   requestPermissionIfDefault = false
-): Promise<{ ok: boolean; reason?: 'unsupported' | 'denied' | 'default' | 'no-vapid' | 'error' }> {
+): Promise<{
+  ok: boolean;
+  reason?: 'unsupported' | 'denied' | 'default' | 'no-vapid' | 'error';
+  detail?: string;
+}> {
   if (isNativeAndroidApp()) {
     return syncNativeAndroidPush(requestPermissionIfDefault);
   }
