@@ -1,8 +1,8 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
-  ArrowDown,
-  ArrowUp,
   BellRing,
+  GripVertical,
   ListChecks,
   Moon,
   Plus,
@@ -10,6 +10,10 @@ import {
   Users,
 } from 'lucide-react';
 import { useLanguage } from '../../context/LanguageContext';
+import {
+  reorderArray,
+  useVerticalPointerDragReorder,
+} from '../../hooks/useVerticalPointerDragReorder';
 import { TodoCompletionMode } from '../../types/spaces';
 import { TODO_NAG_PRESET_MINUTES } from '../../utils/todoEventUtils';
 
@@ -78,27 +82,6 @@ export const TodoEventOptionsSection: React.FC<TodoEventOptionsSectionProps> = (
       ? 'hour'
       : 'min'
   );
-
-  const addChecklistDraft = () => {
-    const trimmed = checklistInput.trim();
-    if (!trimmed) return;
-    onChangeChecklistDrafts((prev) => [
-      ...prev,
-      { key: `draft-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, title: trimmed },
-    ]);
-    onChangeChecklistInput('');
-  };
-
-  const moveChecklistDraft = (index: number, delta: -1 | 1) => {
-    onChangeChecklistDrafts((prev) => {
-      const target = index + delta;
-      if (target < 0 || target >= prev.length) return prev;
-      const next = [...prev];
-      const [moved] = next.splice(index, 1);
-      next.splice(target, 0, moved);
-      return next;
-    });
-  };
 
   return (
     <div className="space-y-3">
@@ -311,118 +294,211 @@ export const TodoEventOptionsSection: React.FC<TodoEventOptionsSectionProps> = (
       </div>
 
       {/* Todo Checklist Items */}
-      <div className="p-3.5 rounded-xl bg-ivory-50 border border-ivory-200 space-y-2.5">
-        <div className="flex items-center justify-between gap-2 flex-wrap">
-          <span className="text-xs font-bold text-charcoal-900 flex items-center gap-1.5">
-            <ListChecks className="w-3.5 h-3.5 text-forest-700" />
-            {L('체크리스트 항목', 'チェックリスト項目', 'Checklist Items')}
-            {checklistDrafts.length > 0 && (
-              <span className="px-1.5 py-0.5 rounded-full bg-forest-50 border border-forest-200 text-[10px] font-bold text-forest-800 tabular-nums">
-                {checklistDrafts.length}
-              </span>
-            )}
-          </span>
-          <span className="text-[10px] font-semibold text-charcoal-500">
-            {L(
-              '항목을 모두 체크하면 할 일이 자동 완료됩니다',
-              'すべてチェックすると自動完了になります',
-              'Auto-completes todo when all items are checked'
-            )}
-          </span>
-        </div>
+      <TodoChecklistDraftAuthoring
+        checklistDrafts={checklistDrafts}
+        onChangeChecklistDrafts={onChangeChecklistDrafts}
+        checklistInput={checklistInput}
+        onChangeChecklistInput={onChangeChecklistInput}
+      />
+    </div>
+  );
+};
 
-        <div className="flex items-center gap-1.5">
-          <input
-            type="text"
-            value={checklistInput}
-            onChange={(e) => onChangeChecklistInput(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                e.preventDefault();
-                addChecklistDraft();
-              }
-            }}
-            maxLength={200}
-            placeholder={L(
-              '세부 항목 입력 후 Enter (예: 반찬 사기, 과일 사기)',
-              '項目を入力してEnter（例: おかずを買う）',
-              'Add item and press Enter (e.g. Buy fruit)...'
-            )}
-            className="flex-1 min-w-0 px-3 py-1.5 text-xs rounded-lg border border-ivory-300 bg-white focus:outline-none focus:ring-2 focus:ring-forest-500"
-          />
-          <button
-            type="button"
-            onClick={addChecklistDraft}
-            disabled={!checklistInput.trim()}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-forest-800 hover:bg-forest-900 disabled:opacity-45 text-white text-xs font-bold shrink-0 transition"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>{L('추가', '追加', 'Add')}</span>
-          </button>
-        </div>
+interface TodoChecklistDraftAuthoringProps {
+  checklistDrafts: TodoChecklistDraft[];
+  onChangeChecklistDrafts: React.Dispatch<React.SetStateAction<TodoChecklistDraft[]>>;
+  checklistInput: string;
+  onChangeChecklistInput: (val: string) => void;
+}
 
-        {checklistDrafts.length > 0 && (
-          <div className="space-y-1.5">
-            {checklistDrafts.map((item, idx) => (
-              <div
-                key={item.key}
-                className="flex items-center gap-1.5 px-2 py-1.5 rounded-lg bg-white border border-ivory-200"
-              >
-                <span className="w-4 h-4 rounded border border-charcoal-300 shrink-0" />
-                <input
-                  type="text"
-                  value={item.title}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    onChangeChecklistDrafts((prev) =>
-                      prev.map((d) => (d.key === item.key ? { ...d, title: val } : d))
-                    );
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') e.preventDefault();
-                  }}
-                  maxLength={200}
-                  className="flex-1 min-w-0 px-1.5 py-0.5 text-xs font-medium text-charcoal-900 bg-transparent rounded focus:outline-none focus:bg-ivory-50 focus-visible:ring-2 focus-visible:ring-forest-600/35"
-                />
-                <div className="flex items-center gap-0.5 shrink-0">
-                  {checklistDrafts.length > 1 && (
-                    <>
-                      <button
-                        type="button"
-                        disabled={idx === 0}
-                        onClick={() => moveChecklistDraft(idx, -1)}
-                        className="p-1 rounded text-charcoal-400 hover:text-charcoal-800 hover:bg-ivory-100 disabled:opacity-30"
-                        title={L('위로', '上へ', 'Move up')}
-                      >
-                        <ArrowUp className="w-3 h-3" />
-                      </button>
-                      <button
-                        type="button"
-                        disabled={idx === checklistDrafts.length - 1}
-                        onClick={() => moveChecklistDraft(idx, 1)}
-                        className="p-1 rounded text-charcoal-400 hover:text-charcoal-800 hover:bg-ivory-100 disabled:opacity-30"
-                        title={L('아래로', '下へ', 'Move down')}
-                      >
-                        <ArrowDown className="w-3 h-3" />
-                      </button>
-                    </>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onChangeChecklistDrafts((prev) => prev.filter((d) => d.key !== item.key))
-                    }
-                    className="p-1 rounded text-charcoal-400 hover:text-rose-600 hover:bg-rose-50"
-                    title={L('삭제', '削除', 'Remove')}
-                  >
-                    <Trash2 className="w-3 h-3" />
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
+export const TodoChecklistDraftAuthoring: React.FC<TodoChecklistDraftAuthoringProps> = ({
+  checklistDrafts,
+  onChangeChecklistDrafts,
+  checklistInput,
+  onChangeChecklistInput,
+}) => {
+  const { L } = useLanguage();
+
+  const addChecklistDraft = () => {
+    const trimmed = checklistInput.trim();
+    if (!trimmed) return;
+    onChangeChecklistDrafts((prev) => [
+      ...prev,
+      { key: `draft-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, title: trimmed },
+    ]);
+    onChangeChecklistInput('');
+  };
+
+  const draftKeys = useMemo(() => checklistDrafts.map((d) => d.key), [checklistDrafts]);
+
+  const drag = useVerticalPointerDragReorder({
+    itemKeys: draftKeys,
+    onReorder: (fromIdx, toIdx) => {
+      onChangeChecklistDrafts((prev) => reorderArray(prev, fromIdx, toIdx));
+    },
+    disabled: checklistDrafts.length <= 1,
+  });
+
+  const draggingItem =
+    drag.draggingKey !== null
+      ? checklistDrafts.find((d) => d.key === drag.draggingKey) ?? null
+      : null;
+
+  return (
+    <div className="p-3.5 rounded-xl bg-ivory-50 border border-ivory-200 space-y-2.5">
+      <div className="flex items-center justify-between gap-2 flex-wrap">
+        <span className="text-xs font-bold text-charcoal-900 flex items-center gap-1.5">
+          <ListChecks className="w-3.5 h-3.5 text-forest-700" />
+          {L('체크리스트 항목', 'チェックリスト項目', 'Checklist Items')}
+          {checklistDrafts.length > 0 && (
+            <span className="px-1.5 py-0.5 rounded-full bg-forest-50 border border-forest-200 text-[10px] font-bold text-forest-800 tabular-nums">
+              {checklistDrafts.length}
+            </span>
+          )}
+        </span>
+        <span className="text-[10px] font-semibold text-charcoal-500">
+          {checklistDrafts.length > 1
+            ? L(
+                '우측 ⋮⋮ 드래그로 순서 이동 · 전부 체크 시 완료',
+                '右の⋮⋮をドラッグで並替・全チェックで完了',
+                'Drag ⋮⋮ to reorder · All checked completes'
+              )
+            : L(
+                '항목을 모두 체크하면 할 일이 자동 완료됩니다',
+                'すべてチェックすると自動完了になります',
+                'Auto-completes todo when all items are checked'
+              )}
+        </span>
       </div>
+
+      <div className="flex items-center gap-1.5">
+        <input
+          type="text"
+          value={checklistInput}
+          onChange={(e) => onChangeChecklistInput(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              addChecklistDraft();
+            }
+          }}
+          maxLength={200}
+          placeholder={L(
+            '세부 항목 입력 후 Enter (예: 반찬 사기, 과일 사기)',
+            '項目を入力してEnter（例: おかずを買う）',
+            'Add item and press Enter (e.g. Buy fruit)...'
+          )}
+          className="flex-1 min-w-0 px-3 py-2 text-xs rounded-lg border border-ivory-300 bg-white focus:outline-none focus:ring-2 focus:ring-forest-500"
+        />
+        <button
+          type="button"
+          onClick={addChecklistDraft}
+          disabled={!checklistInput.trim()}
+          className="inline-flex items-center gap-1 px-3 py-2 rounded-lg bg-forest-800 hover:bg-forest-900 disabled:opacity-45 text-white text-xs font-bold shrink-0 transition"
+        >
+          <Plus className="w-4 h-4" />
+          <span>{L('추가', '追加', 'Add')}</span>
+        </button>
+      </div>
+
+      {checklistDrafts.length > 0 && (
+        <div className="space-y-1.5">
+          {checklistDrafts.map((item, idx) => {
+            const isBeingDragged = drag.draggingKey === item.key;
+            return (
+              <React.Fragment key={item.key}>
+                {drag.shouldShowDropLineBefore(idx) && (
+                  <div className="relative h-1 my-0.5 flex items-center pointer-events-none" aria-hidden="true">
+                    <span className="w-2.5 h-2.5 rounded-full bg-forest-600 shrink-0 -ml-0.5" />
+                    <span className="flex-1 h-0.5 bg-forest-600 rounded-full" />
+                  </div>
+                )}
+                <div
+                  ref={drag.setRowRef(item.key)}
+                  className={`flex items-center gap-2 px-2.5 py-2 rounded-xl border transition ${
+                    isBeingDragged
+                      ? 'opacity-35 border-dashed border-forest-500 bg-forest-50/50'
+                      : 'bg-white border-ivory-200'
+                  }`}
+                >
+                  <span className="w-4 h-4 rounded border border-charcoal-300 shrink-0" />
+                  <input
+                    type="text"
+                    value={item.title}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      onChangeChecklistDrafts((prev) =>
+                        prev.map((d) => (d.key === item.key ? { ...d, title: val } : d))
+                      );
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') e.preventDefault();
+                    }}
+                    maxLength={200}
+                    className="flex-1 min-w-0 px-2 py-1.5 text-xs font-medium text-charcoal-900 bg-transparent rounded-lg focus:outline-none focus:bg-ivory-50 focus-visible:ring-2 focus-visible:ring-forest-600/35"
+                  />
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onChangeChecklistDrafts((prev) => prev.filter((d) => d.key !== item.key))
+                      }
+                      aria-label={L('삭제', '削除', 'Remove')}
+                      className="w-9 h-9 inline-flex items-center justify-center rounded-lg border border-ivory-200 bg-white text-charcoal-500 hover:text-rose-700 hover:bg-rose-50 hover:border-rose-200 transition"
+                      title={L('삭제', '削除', 'Remove')}
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                    {checklistDrafts.length > 1 && (
+                      <button
+                        type="button"
+                        {...drag.getHandleProps(item.key, idx)}
+                        aria-label={L('드래그하여 순서 이동', 'ドラッグして並び替え', 'Drag to reorder')}
+                        title={L('꾹 눌러 드래그로 순서 이동', 'ドラッグで並び替え', 'Drag to reorder')}
+                        className="w-9 h-9 inline-flex items-center justify-center rounded-lg border border-ivory-300 bg-ivory-50 text-charcoal-500 hover:text-forest-800 hover:bg-ivory-100 cursor-grab active:cursor-grabbing select-none transition"
+                      >
+                        <GripVertical className="w-[18px] h-[18px]" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {drag.shouldShowDropLineAfterLast(idx, checklistDrafts.length) && (
+                  <div className="relative h-1 my-0.5 flex items-center pointer-events-none" aria-hidden="true">
+                    <span className="w-2.5 h-2.5 rounded-full bg-forest-600 shrink-0 -ml-0.5" />
+                    <span className="flex-1 h-0.5 bg-forest-600 rounded-full" />
+                  </div>
+                )}
+              </React.Fragment>
+            );
+          })}
+        </div>
+      )}
+
+      {drag.isDragging &&
+        drag.floatingRect &&
+        draggingItem &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            style={{
+              position: 'fixed',
+              top: drag.floatingRect.top,
+              left: drag.floatingRect.left,
+              width: drag.floatingRect.width,
+              zIndex: 9999,
+            }}
+            className="pointer-events-none flex items-center gap-2 px-2.5 py-2 rounded-xl border-2 border-forest-600 bg-white shadow-xl text-charcoal-900"
+          >
+            <span className="w-4 h-4 rounded border border-charcoal-300 shrink-0" />
+            <span className="flex-1 min-w-0 text-xs font-bold truncate">
+              {draggingItem.title}
+            </span>
+            <span className="w-9 h-9 inline-flex items-center justify-center rounded-lg bg-forest-700 text-white shrink-0">
+              <GripVertical className="w-[18px] h-[18px]" />
+            </span>
+          </div>,
+          document.body
+        )}
     </div>
   );
 };

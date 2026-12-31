@@ -1,7 +1,5 @@
 import React, { useEffect, useState } from 'react';
 import {
-  ArrowDown,
-  ArrowUp,
   BellRing,
   Calendar,
   CheckSquare,
@@ -10,10 +8,8 @@ import {
   ListChecks,
   MapPin,
   Moon,
-  Plus,
   Repeat,
   Sparkles,
-  Trash2,
   Users,
 } from 'lucide-react';
 import { api } from '../../api/client';
@@ -34,6 +30,7 @@ import { Button } from '../common/Button';
 import { TranslateButton } from '../common/TranslateButton';
 import { useContentTranslation } from '../../hooks/useContentTranslation';
 import { EventColorControls } from './EventColorControls';
+import { TodoChecklistDraftAuthoring } from './TodoEventOptionsSection';
 import { SpaceMemberPicker } from '../spaces/SpaceMemberPicker';
 import { SpaceOriginBadge } from '../spaces/SpaceOriginBadge';
 import { AttachmentPicker } from '../common/SharedAttachmentUI';
@@ -106,26 +103,6 @@ export const EventEditorModal: React.FC<EventEditorModalProps> = ({
   const [attachments, setAttachments] = useState<SharedAttachment[]>([]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
-
-  const addChecklistDraft = () => {
-    const trimmed = checklistInput.trim();
-    if (!trimmed) return;
-    setChecklistDrafts((prev) => [
-      ...prev,
-      { key: `new-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, title: trimmed },
-    ]);
-    setChecklistInput('');
-  };
-
-  const moveChecklistDraft = (index: number, dir: -1 | 1) => {
-    const target = index + dir;
-    setChecklistDrafts((prev) => {
-      if (target < 0 || target >= prev.length) return prev;
-      const next = [...prev];
-      [next[index], next[target]] = [next[target], next[index]];
-      return next;
-    });
-  };
 
   useEffect(() => {
     if (!isOpen) return;
@@ -706,118 +683,12 @@ export const EventEditorModal: React.FC<EventEditorModalProps> = ({
 
         {/* Todo Checklist Authoring (Create & Edit) */}
         {isTodo && (
-          <div className="p-3.5 rounded-xl bg-ivory-50 border border-ivory-200 space-y-2.5">
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <span className="text-xs font-bold text-charcoal-900 flex items-center gap-1.5">
-                <ListChecks className="w-3.5 h-3.5 text-forest-700" />
-                {L('체크리스트 항목', 'チェックリスト項目', 'Checklist Items')}
-                {checklistDrafts.length > 0 && (
-                  <span className="px-1.5 py-0.5 rounded-full bg-forest-50 border border-forest-200 text-[10px] font-bold text-forest-800 tabular-nums">
-                    {checklistDrafts.length}
-                  </span>
-                )}
-              </span>
-              <span className="text-[10px] font-semibold text-charcoal-500">
-                {L(
-                  '항목을 모두 체크하면 할 일이 자동 완료됩니다',
-                  'すべてチェックすると自動完了になります',
-                  'Auto-completes todo when all items are checked'
-                )}
-              </span>
-            </div>
-
-            <div className="flex items-center gap-1.5">
-              <input
-                type="text"
-                value={checklistInput}
-                onChange={(e) => setChecklistInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    addChecklistDraft();
-                  }
-                }}
-                maxLength={200}
-                placeholder={L(
-                  '세부 항목 입력 후 Enter (예: 반찬 사기, 과일 사기)',
-                  '項目を入力してEnter（例: おかずを買う）',
-                  'Add item and press Enter (e.g. Buy fruit)...'
-                )}
-                className="flex-1 min-w-0 px-3 py-1.5 text-xs rounded-lg border border-ivory-300 bg-white focus:outline-none focus:ring-2 focus:ring-forest-500"
-              />
-              <button
-                type="button"
-                onClick={addChecklistDraft}
-                disabled={!checklistInput.trim()}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-forest-800 hover:bg-forest-900 disabled:opacity-45 text-white text-xs font-bold shrink-0 transition"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>{L('추가', '追加', 'Add')}</span>
-              </button>
-            </div>
-
-            {checklistDrafts.length > 0 && (
-              <div className="space-y-1.5">
-                {checklistDrafts.map((item, idx) => (
-                  <div
-                    key={item.key}
-                    className="flex items-center gap-1.5 px-2 py-1.5 rounded-lg bg-white border border-ivory-200"
-                  >
-                    <span className="w-4 h-4 rounded border border-charcoal-300 shrink-0" />
-                    <input
-                      type="text"
-                      value={item.title}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setChecklistDrafts((prev) =>
-                          prev.map((d) => (d.key === item.key ? { ...d, title: val } : d))
-                        );
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') e.preventDefault();
-                      }}
-                      maxLength={200}
-                      className="flex-1 min-w-0 px-1.5 py-0.5 text-xs font-medium text-charcoal-900 bg-transparent rounded focus:outline-none focus:bg-ivory-50 focus-visible:ring-2 focus-visible:ring-forest-600/35"
-                    />
-                    <div className="flex items-center gap-0.5 shrink-0">
-                      {checklistDrafts.length > 1 && (
-                        <>
-                          <button
-                            type="button"
-                            disabled={idx === 0}
-                            onClick={() => moveChecklistDraft(idx, -1)}
-                            className="p-1 rounded text-charcoal-400 hover:text-charcoal-800 hover:bg-ivory-100 disabled:opacity-30"
-                            title={L('위로', '上へ', 'Move up')}
-                          >
-                            <ArrowUp className="w-3 h-3" />
-                          </button>
-                          <button
-                            type="button"
-                            disabled={idx === checklistDrafts.length - 1}
-                            onClick={() => moveChecklistDraft(idx, 1)}
-                            className="p-1 rounded text-charcoal-400 hover:text-charcoal-800 hover:bg-ivory-100 disabled:opacity-30"
-                            title={L('아래로', '下へ', 'Move down')}
-                          >
-                            <ArrowDown className="w-3 h-3" />
-                          </button>
-                        </>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setChecklistDrafts((prev) => prev.filter((d) => d.key !== item.key))
-                        }
-                        className="p-1 rounded text-charcoal-400 hover:text-rose-600 hover:bg-rose-50"
-                        title={L('삭제', '削除', 'Remove')}
-                      >
-                        <Trash2 className="w-3 h-3" />
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
+          <TodoChecklistDraftAuthoring
+            checklistDrafts={checklistDrafts}
+            onChangeChecklistDrafts={setChecklistDrafts}
+            checklistInput={checklistInput}
+            onChangeChecklistInput={setChecklistInput}
+          />
         )}
 
         {/* Category + Independent Label Color & Text Color Pickers */}
