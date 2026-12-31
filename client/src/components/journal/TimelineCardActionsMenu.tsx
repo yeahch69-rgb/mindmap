@@ -112,7 +112,7 @@ export const TimelineCardActionsMenu: React.FC<TimelineCardActionsMenuProps> = (
         aria-haspopup="menu"
         aria-label={moreLabel}
         title={moreLabel}
-        className={`relative min-w-[38px] min-h-[34px] px-2.5 py-1.5 rounded-xl border text-xs font-bold inline-flex items-center justify-center gap-1 transition whitespace-nowrap ${triggerClass}`}
+        className={`ms-press relative min-w-[38px] min-h-[34px] px-2.5 py-1.5 rounded-xl border text-xs font-bold inline-flex items-center justify-center gap-1 whitespace-nowrap ${triggerClass}`}
       >
         <MoreHorizontal className="w-[18px] h-[18px] shrink-0" />
         <span className="hidden sm:inline">{moreLabel}</span>
@@ -126,9 +126,9 @@ export const TimelineCardActionsMenu: React.FC<TimelineCardActionsMenuProps> = (
       {open && (
         <div
           role="menu"
-          className={`absolute right-0 ${
-            openUpward ? 'bottom-full mb-1' : 'top-full mt-1'
-          } min-w-[13rem] w-max max-w-[calc(100vw-2rem)] max-h-[70vh] overflow-y-auto rounded-xl bg-white border border-ivory-300 shadow-lg py-1 z-50 text-charcoal-800`}
+          className={`ms-popover absolute right-0 ${
+            openUpward ? 'bottom-full mb-1 origin-bottom-right' : 'top-full mt-1 origin-top-right'
+          } min-w-[13rem] w-max max-w-[calc(100vw-2rem)] max-h-[70vh] overflow-y-auto rounded-xl bg-white border border-ivory-300 shadow-ms-menu py-1 z-50 text-charcoal-800`}
         >
           {infoHeader && (
             <div className="px-3 py-2 border-b border-ivory-200 bg-ivory-50/80 text-[11px] font-semibold text-charcoal-700 space-y-1">

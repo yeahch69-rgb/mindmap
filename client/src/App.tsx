@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Bell, BookMarked, BookOpen, Download, LogOut, Shield, SlidersHorizontal } from 'lucide-react';
+import { Bell, BookMarked, BookOpen, Clock, Download, LogOut, Shield } from 'lucide-react';
 import { api, getStoredToken } from './api/client';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { LanguageProvider, useLanguage } from './context/LanguageContext';
@@ -696,8 +696,12 @@ const AppShell: React.FC = () => {
 
   if (isLoading) {
     return (
-      <div className="min-h-screen bg-ivory-100 flex items-center justify-center text-xs font-bold text-charcoal-500">
-        {L('워크스페이스 불러오는 중...', '読み込み中...', 'Loading workspace...')}
+      <div
+        role="status"
+        aria-live="polite"
+        className="min-h-dvh bg-ivory-100 flex items-center justify-center text-xs font-bold text-charcoal-500"
+      >
+        {L('워크스페이스 불러오는 중…', '読み込み中…', 'Loading workspace…')}
       </div>
     );
   }
@@ -712,35 +716,50 @@ const AppShell: React.FC = () => {
   }
 
   return (
-    <div className="min-h-screen bg-white lg:bg-ivory-100 flex flex-col">
+    <div className="min-h-dvh bg-ivory-100 flex flex-col">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-[60] focus:px-3 focus:py-2 focus:rounded-lg focus:bg-forest-700 focus:text-white focus:text-xs focus:font-bold focus:shadow-ms-menu"
+      >
+        {L('본문으로 바로가기', 'メインコンテンツへスキップ', 'Skip to main content')}
+      </a>
+
       {/* Top Navbar */}
-      <header className="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-ivory-300">
-        <div className="px-3 sm:px-5 h-12 flex items-center justify-between gap-2 sm:gap-3">
-          <div className="flex items-center gap-2 min-w-0">
-            <div className="w-7 h-7 rounded-lg bg-forest-800 text-white flex items-center justify-center shrink-0">
+      <header className="sticky top-0 z-30 bg-white border-b border-ivory-300">
+        <div className="px-3 sm:px-5 h-[52px] flex items-center justify-between gap-2 sm:gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-7 h-7 rounded-lg bg-forest-700 text-white flex items-center justify-center shrink-0 shadow-ms-brand">
               <BookMarked className="w-4 h-4" />
             </div>
-            <span className="font-bold text-sm text-charcoal-900 truncate">
-              {activeTab === 'calendar'
-                ? L('공유 캘린더', '共有カレンダー', 'Shared Calendar')
-                : activeTab === 'thoughts'
-                  ? L('공유 메모장', '共有メモ帳', 'Shared Thought Pad')
-                  : L('프로젝트 마인드맵', 'プロジェクトマインドマップ', 'Project Mindmap')}
-            </span>
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="hidden md:inline font-display font-bold text-sm tracking-[-0.025em] text-charcoal-900 shrink-0">
+                MindSync
+              </span>
+              <span className="hidden md:inline h-3.5 w-px bg-ivory-300 shrink-0" aria-hidden="true" />
+              <span className="font-display font-semibold text-sm tracking-[-0.015em] text-charcoal-800 truncate">
+                {activeTab === 'calendar'
+                  ? L('공유 캘린더', '共有カレンダー', 'Shared Calendar')
+                  : activeTab === 'thoughts'
+                    ? L('공유 메모장', '共有メモ帳', 'Shared Thought Pad')
+                    : L('프로젝트 마인드맵', 'プロジェクトマインドマップ', 'Project Mindmap')}
+              </span>
+            </div>
           </div>
 
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
             <div
               data-tour="common-lang-switcher"
-              className="hidden sm:flex items-center bg-ivory-100 border border-ivory-300 rounded-lg p-0.5 text-[11px] font-bold"
+              className="hidden sm:flex items-center bg-ivory-200/80 rounded-lg p-0.5 text-[11px] font-semibold"
             >
               {(['ko', 'ja', 'en'] as const).map((lang) => (
                 <button
                   key={lang}
                   type="button"
                   onClick={() => setLanguage(lang)}
-                  className={`px-2 py-0.5 rounded transition ${
-                    language === lang ? 'bg-forest-800 text-white' : 'text-charcoal-600 hover:text-charcoal-900'
+                  className={`px-2 py-0.5 rounded-md transition-colors ${
+                    language === lang
+                      ? 'bg-white text-charcoal-900 shadow-ms-pill'
+                      : 'text-charcoal-500 hover:text-charcoal-900'
                   }`}
                 >
                   {lang === 'ko' ? '한국어' : lang === 'ja' ? '日本語' : 'EN'}
@@ -752,10 +771,10 @@ const AppShell: React.FC = () => {
               type="button"
               data-tour="common-help-btn"
               onClick={() => setIsHelpOpen(true)}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-forest-50 hover:bg-forest-100 text-forest-800 border border-forest-200 text-xs font-bold transition shadow-2xs cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-charcoal-600 hover:text-forest-800 hover:bg-ivory-200/80 text-xs font-semibold transition-colors cursor-pointer"
               title={L('사용 설명서 · 스포트라이트 투어', '使い方ガイド・ツアー', 'User Guide & Spotlight Tour')}
             >
-              <BookOpen className="w-3.5 h-3.5 shrink-0" />
+              <BookOpen className="w-3.5 h-3.5 shrink-0 text-forest-700" />
               <span>{L('사용법', '使い方', 'Guide')}</span>
             </button>
 
@@ -763,7 +782,7 @@ const AppShell: React.FC = () => {
               <button
                 type="button"
                 onClick={() => void handleInstallPwa()}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-forest-800 hover:bg-forest-900 text-white text-[11px] font-bold transition shadow-xs"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-forest-700 hover:bg-forest-800 text-white text-[11px] font-semibold transition-colors shadow-xs"
                 title={L('PWA 앱 설치', 'アプリをインストール', 'Install PWA')}
               >
                 <Download className="w-3.5 h-3.5" />
@@ -778,45 +797,52 @@ const AppShell: React.FC = () => {
                   setAdminModalTab('users');
                   setIsAdminUsersOpen(true);
                 }}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-100 hover:bg-amber-200 text-amber-950 border border-amber-300 text-xs font-bold transition"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-gold-100 hover:bg-gold-200 text-gold-800 border border-gold-300 text-xs font-semibold transition-colors"
                 title={L('관리자 · 회원 관리 및 NYGC 시프트 연동', '管理者 · 会員管理・NYGCシフト連携', 'Admin · Users & Shift Sync')}
               >
-                <Shield className="w-3.5 h-3.5 shrink-0" />
+                <Shield className="w-3.5 h-3.5 shrink-0 text-gold-600" />
                 <span className="hidden sm:inline">{L('관리자', '管理者', 'Admin')}</span>
               </button>
             )}
 
+            <span className="hidden sm:inline h-4 w-px bg-ivory-300 mx-0.5" aria-hidden="true" />
+
             <button
               type="button"
               onClick={() => setIsProfileOpen(true)}
-              className={`p-1.5 rounded-lg transition ${
+              aria-label={L('푸시 알림 및 설정', '通知・設定', 'Notifications & Settings')}
+              className={`ms-press p-1.5 rounded-lg ${
                 user.pushEnabled !== false
-                  ? 'text-forest-800 hover:bg-forest-50'
-                  : 'text-charcoal-400 hover:text-charcoal-700 hover:bg-ivory-100'
+                  ? 'text-forest-700 hover:bg-forest-50'
+                  : 'text-charcoal-400 hover:text-charcoal-700 hover:bg-ivory-200/80'
               }`}
               title={L('푸시 알림 및 설정', '通知・設定', 'Notifications & Settings')}
             >
-              <Bell className="w-4 h-4" />
+              <Bell className="w-4 h-4" aria-hidden="true" />
             </button>
 
             <button
               type="button"
               data-tour="common-profile-btn"
               onClick={() => setIsProfileOpen(true)}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-forest-50 hover:bg-forest-100 text-forest-900 border border-forest-200 text-xs font-bold max-w-[150px] transition"
+              aria-label={L('프로필 및 환경 설정', 'プロフィールと設定', 'Profile & Preferences')}
+              className="ms-press inline-flex items-center gap-1.5 pl-1 pr-2.5 py-1 rounded-lg hover:bg-ivory-200/80 text-charcoal-900 border border-ivory-300 bg-white text-xs font-semibold max-w-[152px]"
               title={L('프로필 · 글자 크기 · 푸시 설정', 'プロフィール・文字サイズ・通知設定', 'Profile & Preferences')}
             >
-              <SlidersHorizontal className="w-3 h-3 shrink-0" />
+              <span aria-hidden="true" className="w-5 h-5 rounded-md bg-forest-100 text-forest-800 font-display font-bold text-[11px] flex items-center justify-center shrink-0">
+                {(user.name || 'U').slice(0, 1).toUpperCase()}
+              </span>
               <span className="truncate">{user.name}</span>
             </button>
 
             <button
               type="button"
               onClick={logout}
-              className="p-1.5 rounded-lg text-charcoal-500 hover:text-rose-700 hover:bg-rose-50 transition"
+              aria-label={L('로그아웃', 'ログアウト', 'Sign Out')}
+              className="ms-press p-1.5 rounded-lg text-charcoal-500 hover:text-rose-700 hover:bg-rose-50"
               title={L('로그아웃', 'ログアウト', 'Sign Out')}
             >
-              <LogOut className="w-4 h-4" />
+              <LogOut className="w-4 h-4" aria-hidden="true" />
             </button>
           </div>
         </div>
@@ -827,19 +853,22 @@ const AppShell: React.FC = () => {
 
       {/* Space Invite Join Banner */}
       {spaceJoinBanner && (
-        <div className="bg-emerald-700 text-white text-xs font-bold text-center py-2 px-4">
+        <div className="bg-forest-700 text-white text-xs font-semibold text-center py-2 px-4">
           {spaceJoinBanner}
         </div>
       )}
 
       {/* Pending Owner-Approval Banner */}
       {myPendingJoinRequests.length > 0 && activeTab !== 'mindmap' && (
-        <div className="bg-sky-50 border-b border-sky-200 text-sky-950 text-xs font-bold text-center py-1.5 px-4">
-          {L(
-            `⏳ 방장 승인 대기 중인 초대 ${myPendingJoinRequests.length}건: ${myPendingJoinRequests.map((r) => r.space_name || r.project_title).join(', ')}`,
-            `⏳ オーナー承認待ちの招待 ${myPendingJoinRequests.length}件: ${myPendingJoinRequests.map((r) => r.space_name || r.project_title).join('・')}`,
-            `⏳ ${myPendingJoinRequests.length} invite(s) pending owner approval: ${myPendingJoinRequests.map((r) => r.space_name || r.project_title).join(', ')}`
-          )}
+        <div className="bg-sky-50 border-b border-sky-200 text-sky-950 text-xs font-semibold py-1.5 px-4 flex items-center justify-center gap-1.5">
+          <Clock className="w-3.5 h-3.5 text-sky-700 shrink-0" />
+          <span>
+            {L(
+              `방장 승인 대기 중인 초대 ${myPendingJoinRequests.length}건: ${myPendingJoinRequests.map((r) => r.space_name || r.project_title).join(', ')}`,
+              `オーナー承認待ちの招待 ${myPendingJoinRequests.length}件: ${myPendingJoinRequests.map((r) => r.space_name || r.project_title).join('・')}`,
+              `${myPendingJoinRequests.length} invite(s) pending owner approval: ${myPendingJoinRequests.map((r) => r.space_name || r.project_title).join(', ')}`
+            )}
+          </span>
         </div>
       )}
 
@@ -864,7 +893,9 @@ const AppShell: React.FC = () => {
         />
 
         <main
-          className={`flex-1 min-w-0 w-full px-2 sm:px-3 lg:px-5 py-3 lg:py-4 pb-20 lg:pb-6 ${
+          id="main-content"
+          tabIndex={-1}
+          className={`flex-1 min-w-0 w-full px-2 sm:px-3 lg:px-5 py-3 lg:py-4 pb-20 lg:pb-6 focus:outline-none ${
             activeTab === 'mindmap' ? 'max-w-7xl mx-auto' : ''
           }`}
         >

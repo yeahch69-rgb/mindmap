@@ -785,7 +785,7 @@ export const EventDetailChatModal: React.FC<EventDetailChatModalProps> = ({
                   <Lightbulb className="w-4 h-4" />
                 </div>
                 <div className="min-w-0">
-                  <div className="text-[10px] font-bold text-forest-700 uppercase tracking-wide">
+                  <div className="text-[11px] font-semibold text-forest-700">
                     {L('공유 메모장에서 연결된 생각', '共有メモから連携されたアイデア', 'Linked Shared Thought')}
                   </div>
                   <div className="text-xs font-bold text-forest-950 truncate">
@@ -817,7 +817,7 @@ export const EventDetailChatModal: React.FC<EventDetailChatModalProps> = ({
                       <BookMarked className="w-4 h-4" />
                     </div>
                     <div className="min-w-0">
-                      <div className="text-[10px] font-bold text-indigo-700 uppercase tracking-wide">
+                      <div className="text-[11px] font-semibold text-indigo-700">
                         {ml.entity_type === 'PROJECT'
                           ? L('마인드맵 프로젝트 · 실시간 양방향 동기화', 'マインドマップ連携（双方向同期）', 'Mindmap Project · Live Sync')
                           : ml.entity_type === 'IDEA'

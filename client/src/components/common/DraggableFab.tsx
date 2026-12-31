@@ -377,6 +377,14 @@ export const DraggableFab: React.FC<DraggableFabProps> = ({
           {actions.map((action) => {
             const iconToneClass = ACTION_ICON_TONE_CLASSES[action.tone ?? 'default'];
             const isLeftAligned = menuLayout.horizontal === 'left';
+            const originClass =
+              menuLayout.vertical === 'up'
+                ? isLeftAligned
+                  ? 'origin-bottom-left'
+                  : 'origin-bottom-right'
+                : isLeftAligned
+                  ? 'origin-top-left'
+                  : 'origin-top-right';
             return (
               <button
                 key={action.id}
@@ -387,7 +395,7 @@ export const DraggableFab: React.FC<DraggableFabProps> = ({
                   setIsOpen(false);
                   action.onClick();
                 }}
-                className={`flex items-center gap-2.5 max-w-full rounded-full bg-white border border-ivory-300 shadow-lg shadow-charcoal-950/15 px-3 py-2 text-[13px] font-bold text-charcoal-900 active:scale-[0.98] transition-transform disabled:opacity-50 ${
+                className={`ms-dial-item ms-press ${originClass} flex items-center gap-2.5 max-w-full rounded-full bg-white border border-ivory-300 shadow-ms-menu px-3 py-2 text-[13px] font-bold text-charcoal-900 disabled:opacity-50 ${
                   isLeftAligned ? 'flex-row' : 'flex-row-reverse'
                 }`}
               >
@@ -424,10 +432,10 @@ export const DraggableFab: React.FC<DraggableFabProps> = ({
         onPointerCancel={finishDrag}
         onClick={handleClick}
         onContextMenu={(e) => e.preventDefault()}
-        className={`sm:hidden fixed z-30 touch-none select-none flex items-center justify-center gap-1.5 transition-transform ${
+        className={`sm:hidden fixed z-30 touch-none select-none flex items-center justify-center gap-1.5 transition-transform duration-150 ${
           pillLabel ? 'h-12 px-4 rounded-full text-[13.5px] font-bold' : 'w-[52px] h-[52px] rounded-full'
         } ${FAB_TONE_CLASSES[tone]} ${
-          isDragging ? 'scale-105 cursor-grabbing opacity-95' : 'active:scale-95 cursor-grab'
+          isDragging ? 'scale-105 cursor-grabbing opacity-95' : 'active:scale-[0.95] cursor-grab'
         } ${!isSpeedDial && disabled ? 'opacity-60' : ''}`}
       >
         {isSpeedDial && isOpen ? (

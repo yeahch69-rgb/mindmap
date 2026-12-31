@@ -285,11 +285,11 @@ export const NativeForceUpdateGate: React.FC<NativeForceUpdateGateProps> = ({ ch
               </div>
               <div className="w-full h-2.5 rounded-full bg-ivory-200 overflow-hidden">
                 <div
-                  className="h-full bg-forest-700 transition-all duration-200"
+                  className="w-full h-full bg-forest-700 origin-left transition-transform duration-200"
                   style={{
-                    width: `${
-                      progress.percent >= 0 ? Math.min(100, Math.max(5, progress.percent)) : 35
-                    }%`,
+                    transform: `scaleX(${
+                      (progress.percent >= 0 ? Math.min(100, Math.max(5, progress.percent)) : 35) / 100
+                    })`,
                   }}
                 />
               </div>

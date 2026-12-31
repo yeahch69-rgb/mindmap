@@ -551,7 +551,7 @@ export const ProjectDeadlineDetailModal: React.FC<ProjectDeadlineDetailModalProp
               </div>
 
               <div className="p-4 rounded-xl bg-white border border-ivory-300 shadow-2xs space-y-2">
-                <div className="text-[11px] font-bold text-charcoal-500 uppercase tracking-wide">
+                <div className="text-xs font-semibold text-charcoal-500">
                   {detail.source_kind === 'NEXT_ACTION'
                     ? L('다음 할 일 내용', '次のアクション内容', 'Next Step Details')
                     : L('마감 기록 전체 내용', '期限記録の内容', 'Deadline Record Details')}

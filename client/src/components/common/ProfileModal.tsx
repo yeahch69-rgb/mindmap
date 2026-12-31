@@ -1166,13 +1166,13 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                     </div>
                     <div className="w-full h-2 rounded-full bg-ivory-200 overflow-hidden">
                       <div
-                        className="h-full bg-forest-700 transition-all duration-200"
+                        className="w-full h-full bg-forest-700 origin-left transition-transform duration-200"
                         style={{
-                          width: `${
-                            updateProgress.percent >= 0
+                          transform: `scaleX(${
+                            (updateProgress.percent >= 0
                               ? Math.min(100, Math.max(4, updateProgress.percent))
-                              : 35
-                          }%`,
+                              : 35) / 100
+                          })`,
                         }}
                       />
                     </div>
@@ -1610,7 +1610,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                             }`}
                           >
                             {subItems.length > 0 && (
-                              <div className="text-[10px] font-bold text-forest-800 uppercase tracking-wide">
+                              <div className="text-[11px] font-semibold text-forest-800">
                                 {L(
                                   '카테고리 기본 설정 (개별 미지정 항목에 공통 적용)',
                                   'カテゴリ共通設定（個別未設定の項目に適用）',

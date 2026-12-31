@@ -175,7 +175,7 @@ export const HelpManualModal: React.FC<HelpManualModalProps> = ({
             role="tab"
             aria-selected={activeSubTab === 'current'}
             onClick={() => setActiveSubTab('current')}
-            className={`flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-lg text-sm font-bold transition-all cursor-pointer ${
+            className={`flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-lg text-sm font-bold transition-colors cursor-pointer ${
               activeSubTab === 'current'
                 ? 'bg-forest-800 text-white shadow-sm'
                 : 'text-charcoal-700 hover:bg-white/80'
@@ -190,7 +190,7 @@ export const HelpManualModal: React.FC<HelpManualModalProps> = ({
             role="tab"
             aria-selected={activeSubTab === 'common'}
             onClick={() => setActiveSubTab('common')}
-            className={`flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-lg text-sm font-bold transition-all cursor-pointer ${
+            className={`flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-lg text-sm font-bold transition-colors cursor-pointer ${
               activeSubTab === 'common'
                 ? 'bg-forest-800 text-white shadow-sm'
                 : 'text-charcoal-700 hover:bg-white/80'
@@ -216,7 +216,7 @@ export const HelpManualModal: React.FC<HelpManualModalProps> = ({
         </button>
 
         {/* 1. Overview Hero Card */}
-        <section className="rounded-2xl border border-forest-200/80 bg-gradient-to-br from-forest-50/80 via-white to-ivory-50 p-4 sm:p-5 space-y-3.5">
+        <section className="rounded-2xl border border-forest-200/80 bg-forest-50/70 p-4 sm:p-5 space-y-3.5">
           <div className="flex items-start gap-3 min-w-0">
             <div className="w-10 h-10 rounded-xl bg-forest-800 text-white flex items-center justify-center shadow-xs shrink-0">
               <ActiveIcon className="w-5 h-5" />

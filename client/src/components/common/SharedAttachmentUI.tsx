@@ -150,10 +150,11 @@ export const AttachmentLightbox: React.FC<AttachmentLightboxProps> = ({
           <button
             type="button"
             onClick={() => onChangeIndex((activeIndex - 1 + images.length) % images.length)}
+            aria-label={L('이전 사진', '前の写真', 'Previous photo')}
             className="absolute left-1 sm:left-3 z-10 p-2 sm:p-2.5 rounded-full bg-black/55 hover:bg-black/80 text-white transition-colors"
             title={L('이전 사진', '前の写真', 'Previous photo')}
           >
-            <ChevronLeft className="w-5 h-5" />
+            <ChevronLeft className="w-5 h-5" aria-hidden="true" />
           </button>
         )}
 
@@ -167,10 +168,11 @@ export const AttachmentLightbox: React.FC<AttachmentLightboxProps> = ({
           <button
             type="button"
             onClick={() => onChangeIndex((activeIndex + 1) % images.length)}
+            aria-label={L('다음 사진', '次の写真', 'Next photo')}
             className="absolute right-1 sm:right-3 z-10 p-2 sm:p-2.5 rounded-full bg-black/55 hover:bg-black/80 text-white transition-colors"
             title={L('다음 사진', '次の写真', 'Next photo')}
           >
-            <ChevronRight className="w-5 h-5" />
+            <ChevronRight className="w-5 h-5" aria-hidden="true" />
           </button>
         )}
       </div>
@@ -242,6 +244,9 @@ export const AttachmentGallery: React.FC<AttachmentGalleryProps> = ({
           {images.map((img, idx) => (
             <div
               key={img.id}
+              role="button"
+              tabIndex={0}
+              aria-label={L(`${img.original_name} 확대 보기`, `${img.original_name}を拡大`, `Preview ${img.original_name}`)}
               className={`group relative overflow-hidden rounded-lg border border-slate-200 bg-slate-100 cursor-pointer ${
                 compact ? 'w-20 h-20 sm:w-24 sm:h-24' : 'aspect-[4/3]'
               }`}
@@ -249,21 +254,32 @@ export const AttachmentGallery: React.FC<AttachmentGalleryProps> = ({
                 e.stopPropagation();
                 setLightboxIdx(idx);
               }}
+              onKeyDown={(e) => {
+                if (e.target !== e.currentTarget) return;
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setLightboxIdx(idx);
+                }
+              }}
             >
               <img
                 src={getAttachmentPreviewUrl(img)}
                 alt={img.original_name}
+                width={compact ? 96 : 320}
+                height={compact ? 96 : 240}
                 loading="lazy"
                 className="w-full h-full object-cover transition-transform duration-200 group-hover:scale-105"
               />
               <div className="absolute inset-0 bg-black/0 group-hover:bg-black/25 transition-colors flex items-center justify-center">
-                <ZoomIn className="w-5 h-5 text-white opacity-0 group-hover:opacity-100 transition-opacity drop-shadow" />
+                <ZoomIn className="w-5 h-5 text-white opacity-0 group-hover:opacity-100 transition-opacity drop-shadow" aria-hidden="true" />
               </div>
               {canDelete && onDelete && (
                 <button
                   type="button"
                   onClick={(e) => handleDeleteClick(e, img)}
                   disabled={deletingId === img.id}
+                  aria-label={L('첨부 삭제', '添付を削除', 'Remove attachment')}
                   className="absolute top-1 right-1 p-1 rounded-full bg-black/65 hover:bg-rose-600 text-white transition-colors"
                   title={L('첨부 삭제', '添付を削除', 'Remove attachment')}
                 >

@@ -211,12 +211,12 @@ const CalendarMonthPane = React.memo<CalendarMonthPaneProps>(
     return (
       <>
         {/* Weekday Header */}
-        <div className="grid grid-cols-7 border-b border-ivory-200 bg-ivory-50">
+        <div className="grid grid-cols-7 border-b border-ivory-200 bg-ivory-50/90">
           {weekdays.map((wd, idx) => (
             <div
               key={wd}
-              className={`py-2 text-center text-[11px] font-bold ${
-                idx === 0 ? 'text-rose-600' : idx === 6 ? 'text-sky-700' : 'text-charcoal-600'
+              className={`py-2 text-center text-[11px] font-semibold ${
+                idx === 0 ? 'text-rose-600' : idx === 6 ? 'text-sky-700' : 'text-charcoal-500'
               }`}
             >
               {wd}
@@ -282,26 +282,26 @@ const CalendarMonthPane = React.memo<CalendarMonthPaneProps>(
                         onDrop={isActive && isDraggingEvent ? (e) => onDateDrop?.(e, cell.ymd) : undefined}
                         className={`p-1 sm:p-1.5 transition-colors cursor-pointer flex flex-col justify-between ${
                           isCopySelected
-                            ? 'bg-emerald-100 shadow-[inset_0_0_0_2px_#059669]'
+                            ? 'bg-emerald-100 shadow-ms-copy'
                             : isDragOver
                             ? 'bg-sky-100'
                             : isSelected
-                              ? 'bg-forest-100'
+                              ? 'bg-forest-50/90 shadow-ms-selected'
                               : !cell.inCurrentMonth
-                                ? 'bg-ivory-50/70 hover:bg-ivory-100/70'
+                                ? 'bg-ivory-50/75 hover:bg-ivory-100/80'
                                 : hasAnniversary
-                                  ? 'bg-rose-50/35 hover:bg-rose-50/70'
+                                  ? 'bg-gold-100/45 hover:bg-gold-100/75'
                                   : 'bg-white hover:bg-ivory-50'
                         } ${hasPendingAction && !isDragOver && !isCopySelected ? 'hover:bg-emerald-100/80' : ''}`}
                       >
                         <div className="flex items-center justify-between gap-1 min-w-0">
                           <div className="flex items-center gap-1 min-w-0 flex-1">
                             <span
-                              className={`inline-flex items-center justify-center w-5 h-5 sm:w-6 sm:h-6 rounded-full text-[10px] sm:text-[11px] font-bold shrink-0 ${
+                              className={`inline-flex items-center justify-center w-5 h-5 sm:w-6 sm:h-6 rounded-full font-display text-[10px] sm:text-[11px] font-bold tabular-nums shrink-0 ${
                                 isToday
                                   ? isRedHoliday
-                                    ? 'bg-rose-600 text-white'
-                                    : 'bg-forest-800 text-white'
+                                    ? 'bg-rose-600 text-white shadow-xs'
+                                    : 'bg-forest-700 text-white shadow-xs'
                                   : !cell.inCurrentMonth
                                     ? isRedHoliday || cIdx === 0
                                       ? 'text-rose-300'
@@ -2129,22 +2129,23 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
         className="sticky top-12 z-20 h-0 overflow-visible pointer-events-none -mx-2 sm:-mx-3 lg:-mx-5"
       >
         <div
-          className={`transition-all duration-200 ${
+          style={{ transitionTimingFunction: 'var(--ease-out)' }}
+          className={`transition-[opacity,transform] duration-200 ${
             showStickyMonthBar
               ? 'opacity-100 translate-y-0 pointer-events-auto'
               : 'opacity-0 -translate-y-2 pointer-events-none'
           }`}
         >
-          <div className="bg-white/95 backdrop-blur border-b border-ivory-300 px-3 sm:px-5 py-1.5 shadow-xs flex items-center justify-between gap-2">
+          <div className="bg-white border-b border-ivory-300 px-3 sm:px-5 py-1.5 shadow-ms-sheet flex items-center justify-between gap-2">
             <button
               type="button"
               tabIndex={showStickyMonthBar ? 0 : -1}
               onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
-              className="flex items-center gap-1.5 min-w-0 max-w-[34%] text-left hover:opacity-80 transition"
+              className="flex items-center gap-1.5 min-w-0 max-w-[34%] text-left hover:opacity-80 transition-opacity"
               title={L('상단으로 이동', '上部へ戻る', 'Scroll to top')}
             >
               {isAllSpaces ? (
-                <span className="w-2.5 h-2.5 rounded-full shrink-0 bg-gradient-to-tr from-forest-700 via-sky-600 to-rose-500" />
+                <span className="w-2.5 h-2.5 rounded-full shrink-0 bg-forest-700" />
               ) : (
                 <span
                   className="w-2.5 h-2.5 rounded-full shrink-0"
@@ -2161,10 +2162,11 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
                 type="button"
                 tabIndex={showStickyMonthBar ? 0 : -1}
                 onClick={goPrevMonth}
-                className="p-1 rounded-md hover:bg-white text-charcoal-700 transition"
+                aria-label={L('이전 달', '前月', 'Previous month')}
+                className="p-1 rounded-md hover:bg-white text-charcoal-700 transition-colors"
                 title={L('이전 달', '前月', 'Previous month')}
               >
-                <ChevronLeft className="w-3.5 h-3.5" />
+                <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
               </button>
               <button
                 type="button"
@@ -2183,10 +2185,11 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
                 type="button"
                 tabIndex={showStickyMonthBar ? 0 : -1}
                 onClick={goNextMonth}
-                className="p-1 rounded-md hover:bg-white text-charcoal-700 transition"
+                aria-label={L('다음 달', '翌月', 'Next month')}
+                className="p-1 rounded-md hover:bg-white text-charcoal-700 transition-colors"
                 title={L('다음 달', '翌月', 'Next month')}
               >
-                <ChevronRight className="w-3.5 h-3.5" />
+                <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
               </button>
             </div>
 
@@ -2204,7 +2207,11 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
 
       {/* Toast feedback */}
       {toastMsg && (
-        <div className="fixed bottom-20 lg:bottom-6 left-4 right-4 sm:left-auto sm:max-w-sm z-50 px-4 py-2.5 rounded-xl bg-charcoal-900 text-white text-xs font-bold shadow-xl flex items-center gap-2 break-words">
+        <div
+          role="status"
+          aria-live="polite"
+          className="ms-toast fixed bottom-20 lg:bottom-6 left-4 right-4 sm:left-auto sm:max-w-sm z-50 px-4 py-2.5 rounded-xl bg-charcoal-900 text-white text-xs font-bold shadow-ms-modal flex items-center gap-2 break-words"
+        >
           <span>{toastMsg}</span>
         </div>
       )}
@@ -2213,17 +2220,18 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
       <div
         ref={toolbarRef}
         data-tour="calendar-space-month-bar"
-        className="!mt-0 bg-white rounded-2xl border border-ivory-300 px-3 sm:px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 shadow-2xs"
+        className="!mt-0 bg-white rounded-xl border border-ivory-300 px-3 sm:px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 shadow-ms-sheet"
       >
         {/* Left: Space Switcher (especially handy on mobile/tablet!) + Month controls */}
         <div className="flex flex-wrap items-center gap-2 min-w-0">
           <div className="flex items-center gap-1.5">
             {isAllSpaces ? (
-              <span className="w-3 h-3 rounded-full shrink-0 bg-gradient-to-tr from-forest-700 via-sky-600 to-rose-500" />
+              <span className="w-3 h-3 rounded-full shrink-0 bg-forest-700" />
             ) : (
               <span className="w-3 h-3 rounded-full shrink-0" style={{ backgroundColor: activeSpace!.color }} />
             )}
             <select
+              aria-label={L('공유 스페이스 선택', '共有スペース選択', 'Select shared space')}
               value={isAllSpaces ? '__ALL__' : activeSpace!.id}
               onChange={(e) => {
                 if (e.target.value === '__ALL__') {
@@ -2252,16 +2260,17 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
             </select>
           </div>
 
-          <div className="flex items-center gap-1 bg-ivory-100 rounded-xl p-0.5 border border-ivory-200">
+          <div className="flex items-center gap-1 bg-ivory-200/75 rounded-lg p-0.5">
             <button
               type="button"
               onClick={goPrevMonth}
-              className="p-1.5 rounded-lg hover:bg-white text-charcoal-700 transition"
+              aria-label={L('이전 달', '前月', 'Previous month')}
+              className="ms-press p-1.5 rounded-md hover:bg-white text-charcoal-700"
               title={L('이전 달', '前月', 'Previous month')}
             >
-              <ChevronLeft className="w-4 h-4" />
+              <ChevronLeft className="w-4 h-4" aria-hidden="true" />
             </button>
-            <span className="px-2 text-xs sm:text-sm font-bold text-charcoal-900 tabular-nums whitespace-nowrap">
+            <span className="font-display px-2.5 text-sm sm:text-base font-bold tracking-[-0.02em] text-charcoal-900 tabular-nums whitespace-nowrap">
               {language === 'en'
                 ? `${headerYM.year}-${String(headerYM.month0 + 1).padStart(2, '0')}`
                 : `${headerYM.year}년 ${headerYM.month0 + 1}월`}
@@ -2269,10 +2278,11 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
             <button
               type="button"
               onClick={goNextMonth}
-              className="p-1.5 rounded-lg hover:bg-white text-charcoal-700 transition"
+              aria-label={L('다음 달', '翌月', 'Next month')}
+              className="ms-press p-1.5 rounded-md hover:bg-white text-charcoal-700"
               title={L('다음 달', '翌月', 'Next month')}
             >
-              <ChevronRight className="w-4 h-4" />
+              <ChevronRight className="w-4 h-4" aria-hidden="true" />
             </button>
           </div>
 
@@ -2305,9 +2315,9 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
               )}
             >
               <span
-                className={`w-2.5 h-2.5 rounded-full shrink-0 transition ${
+                className={`w-2.5 h-2.5 rounded-full shrink-0 transition-colors ${
                   showSpaceDot
-                    ? 'bg-gradient-to-tr from-forest-700 via-sky-600 to-rose-500 ring-1 ring-white/80'
+                    ? 'bg-forest-700 ring-1 ring-white/80'
                     : 'border-2 border-dashed border-charcoal-400 bg-transparent'
                 }`}
               />
@@ -2499,7 +2509,7 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
         {/* Monthly Calendar Grid Card */}
         <div
           data-tour="calendar-month-grid"
-          className="no-select-surface bg-white rounded-2xl border border-ivory-300 overflow-hidden shadow-2xs select-none"
+          className="no-select-surface bg-white rounded-xl border border-ivory-300 overflow-hidden shadow-ms-sheet select-none"
         >
           {/* Swipeable 3-Pane Viewport (Weekday Header + Week Rows) */}
           <div
@@ -2619,30 +2629,36 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
           </div>
 
           {/* Subtle TimeTree Gesture Hint Footer */}
-          <div className="px-3 py-2 bg-ivory-50 border-t border-ivory-200 text-[11px] text-charcoal-500 flex flex-wrap items-center justify-between gap-2">
-            <span>
-              💡{' '}
-              {L(
-                '일정 길게 누르기(PC 우클릭/드래그) → 이동·복사 · 빈 날짜 길게 누르기(PC 우클릭) → 최근 10개 일정에서 빠른 복사',
-                '予定を長押し(右クリック/ドラッグ)で移動・コピー・空き日を長押しで最近の予定10件からコピー',
-                'Long-press / right-click event to Move or Copy · Long-press / right-click date to quick-copy from last 10 events'
-              )}
+          <div className="px-3.5 py-2 bg-ivory-50/90 border-t border-ivory-200 text-[11px] text-charcoal-500 flex flex-wrap items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5">
+              <Lightbulb className="w-3.5 h-3.5 text-gold-600 shrink-0" />
+              <span>
+                {L(
+                  '일정 길게 누르기(PC 우클릭/드래그) → 이동·복사 · 빈 날짜 길게 누르기(PC 우클릭) → 최근 10개 일정에서 빠른 복사',
+                  '予定を長押し(右クリック/ドラッグ)で移動・コピー・空き日を長押しで最近の予定10件からコピー',
+                  'Long-press / right-click event to Move or Copy · Long-press / right-click date to quick-copy from last 10 events'
+                )}
+              </span>
             </span>
-            {loading && <span className="font-bold text-forest-700">{L('동기화 중...', '同期中...', 'Syncing...')}</span>}
+            {loading && (
+              <span role="status" aria-live="polite" className="font-semibold text-forest-700">
+                {L('동기화 중…', '同期中…', 'Syncing…')}
+              </span>
+            )}
           </div>
         </div>
 
         {/* Selected Day Agenda Sidebar (Desktop >= 1280px; Mobile/Tablet uses Slide-Up Bottom Sheet) */}
         <div
           data-tour="calendar-day-agenda"
-          className="hidden xl:block xl:sticky xl:top-16 bg-white rounded-2xl border border-ivory-300 overflow-hidden shadow-2xs"
+          className="hidden xl:block xl:sticky xl:top-16 bg-white rounded-xl border border-ivory-300 overflow-hidden shadow-ms-sheet"
         >
-          <div className="px-4 py-3 bg-ivory-50 border-b border-ivory-200 flex items-center justify-between gap-2">
+          <div className="px-4 py-3 bg-ivory-50/90 border-b border-ivory-200 flex items-center justify-between gap-2">
             <div>
               <div className="flex items-center gap-1.5 flex-wrap">
                 <div
-                  className={`text-xs font-bold ${
-                    selectedDayHolidays.some((h) => h.isRedDay) ? 'text-rose-600' : 'text-forest-800'
+                  className={`font-display text-sm font-bold tracking-[-0.02em] tabular-nums ${
+                    selectedDayHolidays.some((h) => h.isRedDay) ? 'text-rose-600' : 'text-charcoal-900'
                   }`}
                 >
                   {selectedDate}

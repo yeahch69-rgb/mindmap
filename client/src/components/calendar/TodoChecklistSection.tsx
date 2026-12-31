@@ -244,10 +244,10 @@ export const TodoChecklistSection: React.FC<TodoChecklistSectionProps> = ({
       {progress.totalCount > 0 && (
         <div className="h-1.5 w-full bg-ivory-200 overflow-hidden">
           <div
-            className={`h-full transition-all duration-200 ${
+            className={`w-full h-full origin-left transition-transform duration-200 ${
               progress.isAllChecked ? 'bg-emerald-600' : 'bg-forest-700'
             }`}
-            style={{ width: `${percent}%` }}
+            style={{ transform: `scaleX(${percent / 100})` }}
           />
         </div>
       )}
@@ -359,16 +359,18 @@ export const TodoChecklistSection: React.FC<TodoChecklistSectionProps> = ({
                         }}
                         maxLength={200}
                         autoFocus
-                        className="flex-1 min-w-0 px-2 py-1 text-xs rounded-lg border border-forest-400 bg-white text-charcoal-900 focus:outline-none"
+                        aria-label={L('체크항목 수정', 'チェック項目を編集', 'Edit checklist item')}
+                        className="flex-1 min-w-0 px-2 py-1 text-xs rounded-lg border border-forest-400 bg-white text-charcoal-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-forest-600/35"
                       />
                       <button
                         type="button"
                         disabled={isBusy || !editingTitle.trim()}
                         onClick={() => void handleSaveEdit(item.id)}
+                        aria-label={L('저장', '保存', 'Save')}
                         className="p-1 rounded-lg bg-forest-800 hover:bg-forest-900 text-white shrink-0"
                         title={L('저장', '保存', 'Save')}
                       >
-                        <Check className="w-3.5 h-3.5" />
+                        <Check className="w-3.5 h-3.5" aria-hidden="true" />
                       </button>
                       <button
                         type="button"

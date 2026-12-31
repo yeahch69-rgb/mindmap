@@ -269,6 +269,8 @@ export const NativeShareModal: React.FC<NativeShareModalProps> = ({
                     <img
                       src={`data:${img.mimeType};base64,${img.base64}`}
                       alt={img.name}
+                      width={80}
+                      height={80}
                       className="w-full h-full object-cover"
                     />
                     <button
@@ -280,6 +282,7 @@ export const NativeShareModal: React.FC<NativeShareModalProps> = ({
                           return next;
                         })
                       }
+                      aria-label={L(`${img.name} 제외`, `${img.name}を除外`, `Remove ${img.name}`)}
                       className="absolute top-1 right-1 p-0.5 rounded-full bg-black/65 text-white hover:bg-rose-600"
                       title={L('제외', '除外', 'Remove')}
                     >

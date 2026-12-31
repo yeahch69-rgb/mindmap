@@ -2048,13 +2048,22 @@ export const ProjectJournal: React.FC<ProjectJournalProps> = ({
     return (
       <div
         key={p.id}
+        role="button"
+        tabIndex={0}
         onClick={() => navigateProjectSelection(p.id)}
-        className={`p-3 rounded-xl border transition cursor-pointer flex flex-col gap-2 ${
+        onKeyDown={(e) => {
+          if (e.target !== e.currentTarget) return;
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            navigateProjectSelection(p.id);
+          }
+        }}
+        className={`ms-card-interactive p-3.5 rounded-xl border cursor-pointer flex flex-col gap-2.5 ${
           isSelected
-            ? 'bg-forest-50/70 border-forest-700 ring-2 ring-forest-700/30 shadow-xs'
+            ? 'bg-forest-50/70 border-forest-600 ring-2 ring-forest-600/20 shadow-ms-hover'
             : p.is_stale
-            ? 'bg-amber-50/40 border-amber-300 hover:border-amber-400 shadow-2xs'
-            : 'bg-white border-ivory-300 hover:border-forest-400 shadow-2xs'
+            ? 'bg-amber-50/45 border-amber-300 hover:border-amber-400 shadow-ms-sheet'
+            : 'bg-white border-ivory-300 hover:border-forest-400 shadow-ms-sheet'
         }`}
       >
         {/* Top badges */}
@@ -2108,10 +2117,10 @@ export const ProjectJournal: React.FC<ProjectJournalProps> = ({
           </div>
 
           <span
-            className={`text-[11px] font-mono font-bold px-1.5 py-0.5 rounded whitespace-nowrap ${
+            className={`text-[11px] font-display font-bold tabular-nums px-2 py-0.5 rounded-md whitespace-nowrap ${
               p.is_stale
                 ? 'bg-rose-100 text-rose-800 border border-rose-300'
-                : 'bg-ivory-100 text-charcoal-600'
+                : 'bg-ivory-100 text-charcoal-600 border border-ivory-200'
             }`}
           >
             D+{p.days_since_update ?? 0}
@@ -2119,15 +2128,15 @@ export const ProjectJournal: React.FC<ProjectJournalProps> = ({
         </div>
 
         {/* Title & Intent */}
-        <div className="flex items-start gap-2">
+        <div className="flex items-start gap-2.5">
           <span
-            className="inline-flex items-center justify-center w-6 h-6 rounded-lg text-xs shrink-0 mt-0.5 shadow-2xs"
-            style={{ backgroundColor: `${p.color || '#1B4D3E'}1A`, border: `1px solid ${p.color || '#1B4D3E'}40` }}
+            className="inline-flex items-center justify-center w-6 h-6 rounded-lg text-xs shrink-0 mt-0.5"
+            style={{ backgroundColor: `${p.color || '#163C2E'}18`, border: `1px solid ${p.color || '#163C2E'}38` }}
           >
             {p.emoji || DEFAULT_PROJECT_EMOJI}
           </span>
           <div className="min-w-0 flex-1">
-            <h3 className="font-bold text-sm text-charcoal-900 leading-snug break-words">
+            <h3 className="font-display font-bold text-sm tracking-[-0.015em] text-charcoal-900 leading-snug break-words">
               {tr.getText(`jproj-${p.id}`, 'title', p.title)}
             </h3>
             {p.resolved_partner_name && (
@@ -2155,35 +2164,34 @@ export const ProjectJournal: React.FC<ProjectJournalProps> = ({
 
         {/* Next Step or Missing Alert */}
         {p.next_action ? (
-          <div className="px-2 py-1.5 rounded-lg bg-ivory-50 border border-ivory-200 text-xs flex items-start gap-1.5">
+          <div className="px-2.5 py-1.5 rounded-lg bg-ivory-50 border border-ivory-200 text-xs flex items-start gap-1.5">
             <ArrowRight className="w-3.5 h-3.5 text-forest-700 shrink-0 mt-0.5" />
             <div className="min-w-0 flex-1">
-              <span className="font-bold text-charcoal-900 break-words">
+              <span className="font-semibold text-charcoal-900 break-words">
                 {tr.getText(`jproj-${p.id}`, 'next_action', p.next_action)}
               </span>
               {p.next_action_date && (
-                <span className={`ml-1.5 font-mono text-[11px] font-bold ${p.is_overdue_next_action ? 'text-rose-600' : 'text-charcoal-500'}`}>
+                <span className={`ml-1.5 tabular-nums text-[11px] font-semibold ${p.is_overdue_next_action ? 'text-rose-600' : 'text-charcoal-500'}`}>
                   ({p.next_action_date})
                 </span>
               )}
             </div>
           </div>
         ) : p.turn_state !== 'DONE' && p.turn_state !== 'HOLD' ? (
-          <div className="px-2 py-1 rounded-lg bg-rose-50 border border-rose-200 text-[11px] font-bold text-rose-700 flex items-center gap-1">
-            <AlertTriangle className="w-3 h-3 shrink-0" />
+          <div className="px-2.5 py-1.5 rounded-lg bg-rose-50 border border-rose-200 text-[11px] font-semibold text-rose-700 flex items-center gap-1.5">
+            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
             <span>{L('Next Step 미지정 (방치 위험)', 'Next Step未設定', 'Missing Next Step')}</span>
           </div>
         ) : null}
 
         {/* Footer stats */}
-        <div className="flex items-center justify-between text-[11px] text-charcoal-500 pt-1 border-t border-ivory-100">
-          <div className="flex items-center gap-2 font-mono">
+        <div className="flex items-center justify-between text-[11px] text-charcoal-500 pt-1.5 border-t border-ivory-200/80 tabular-nums">
+          <div className="flex items-center gap-3 font-medium">
             <span>{L(`기록 ${p.entry_count || 0}`, `記録 ${p.entry_count || 0}`, `Logs ${p.entry_count || 0}`)}</span>
-            <span>·</span>
             <span>{L(`아이디어 ${p.open_idea_count || 0}`, `アイデア ${p.open_idea_count || 0}`, `Ideas ${p.open_idea_count || 0}`)}</span>
           </div>
           {p.latest_entry_date && (
-            <span className="font-mono">{p.latest_entry_date}</span>
+            <span className="text-charcoal-400">{p.latest_entry_date}</span>
           )}
         </div>
       </div>
@@ -2191,7 +2199,7 @@ export const ProjectJournal: React.FC<ProjectJournalProps> = ({
   };
 
   return (
-    <div className="w-full max-w-full space-y-2.5 sm:space-y-3 overflow-x-hidden pb-6">
+    <div className="w-full max-w-full space-y-2.5 sm:space-y-3 overflow-x-clip pb-6">
       {/* Smartphone-only FAB (shown only on project list view) */}
       {!selectedProjectId && (
         <DraggableFab
@@ -2224,15 +2232,15 @@ export const ProjectJournal: React.FC<ProjectJournalProps> = ({
       )}
 
       {/* Page Header */}
-      <div className="hidden sm:flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-[#E6E2D8]">
+      <div className="hidden sm:flex flex-col sm:flex-row sm:items-end justify-between gap-3 pb-3.5 border-b border-ivory-300">
         <div>
-          <div className="flex items-center gap-2">
-            <BookMarked className="w-6 h-6 text-forest-700 shrink-0" />
-            <h1 className="text-xl font-bold text-charcoal-900 break-keep">
+          <div className="flex items-center gap-2.5">
+            <BookMarked className="w-5 h-5 text-forest-700 shrink-0" />
+            <h1 className="font-display text-xl font-bold tracking-[-0.025em] text-charcoal-900 break-keep">
               {L('프로젝트 마인드맵', 'プロジェクトマインドマップ', 'Project Mindmap')}
             </h1>
           </div>
-          <p className="text-xs text-charcoal-500 mt-0.5 break-keep">
+          <p className="text-xs text-charcoal-500 mt-1 break-keep">
             {L(
               '개인 비공개 중장기 프로젝트의 의도·생각 보존 및 협업 상대와의 대화·턴·방치 관리',
               '個人非公開の中長期プロジェクトの意図保存と、協業相手との対話・ターン・放置管理',
@@ -2295,20 +2303,26 @@ export const ProjectJournal: React.FC<ProjectJournalProps> = ({
 
       {/* 3-Second Quick Capture Inbox Bar */}
       <div data-tour="mindmap-quick-inbox" className="!mt-0 sm:!mt-3 space-y-2.5">
-        <form onSubmit={handleAddInbox} className="flex items-center gap-2">
+        <form
+          onSubmit={handleAddInbox}
+          className="flex items-center gap-2 p-1.5 bg-white border border-ivory-300 rounded-xl shadow-ms-sheet focus-within:border-forest-600 focus-within:ring-2 focus-within:ring-forest-600/15 transition-[border-color,box-shadow]"
+        >
           <div className="relative flex-1 min-w-0">
-            <Inbox className="w-4 h-4 text-forest-700 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <Inbox className="w-4 h-4 text-forest-700 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               ref={inboxInputRef}
               type="text"
+              name="quickInbox"
+              autoComplete="off"
+              aria-label={L('3초 빠른 메모 입력', '3秒メモ入力', '3-second quick capture')}
               value={inboxText}
               onChange={(e) => setInboxText(e.target.value)}
               placeholder={L(
-                '3초 빠른 메모: 떠오른 아이디어·상대방 한마디·할 일을 분류 없이 일단 던져두세요 (본인만 보임)',
-                '3秒メモ：思いつきや相手の言葉をまずここに入力（本人のみ閲覧可）',
-                '3-sec quick capture: jot down an idea or quote first (private to you)'
+                '3초 빠른 메모: 떠오른 아이디어·상대방 한마디·할 일을 분류 없이 일단 던져두세요 (본인만 보임)…',
+                '3秒メモ：思いつきや相手の言葉をまずここに入力（本人のみ閲覧可）…',
+                '3-sec quick capture: jot down an idea or quote first (private to you)…'
               )}
-              className="w-full pl-9 pr-3 py-2 bg-ivory-50 border border-ivory-300 rounded-lg text-xs font-medium text-charcoal-900 focus:outline-none focus:ring-2 focus:ring-forest-600/40"
+              className="w-full pl-9 pr-3 py-1.5 bg-transparent border-0 rounded-lg text-xs font-medium text-charcoal-900 focus:outline-none"
             />
           </div>
           <Button type="submit" variant="primary" size="sm" isLoading={isSavingInbox} className="shrink-0 whitespace-nowrap">
@@ -2354,10 +2368,11 @@ export const ProjectJournal: React.FC<ProjectJournalProps> = ({
                       <button
                         type="button"
                         onClick={() => handleDeleteInbox(item.id)}
+                        aria-label={L('인박스 메모 삭제', 'インボックス削除', 'Delete inbox item')}
                         className="p-1 text-charcoal-400 hover:text-rose-600 rounded"
                         title={L('삭제', '削除', 'Delete')}
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
+                        <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                       </button>
                     </div>
                   </div>
@@ -2415,56 +2430,59 @@ export const ProjectJournal: React.FC<ProjectJournalProps> = ({
           </span>
         </div>
       )}
-      {/* 4-Card Forget-Prevention Dashboard */}
-      <div data-tour="mindmap-turn-dashboard" className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-3">
+      {/* Unified 4-Column Turn Ledger Strip (No 4 separate icon-tile boxes) */}
+      <div
+        data-tour="mindmap-turn-dashboard"
+        className="bg-white rounded-xl border border-ivory-300 shadow-ms-sheet grid grid-cols-2 sm:grid-cols-4 divide-x divide-y sm:divide-y-0 divide-ivory-200 overflow-hidden"
+      >
         <button
           type="button"
           onClick={() => setTurnFilter(prev => prev === 'MY_TURN' ? 'ALL' : 'MY_TURN')}
-          className={`p-2.5 sm:p-3 rounded-xl border text-left transition flex items-center justify-between gap-2 ${
+          className={`px-4 py-3 text-left transition-colors flex items-center justify-between gap-2 ${
             turnFilter === 'MY_TURN'
-              ? 'bg-rose-50 border-rose-400 ring-2 ring-rose-400/40'
-              : 'bg-white border-ivory-300 hover:border-rose-300'
+              ? 'bg-rose-50 text-rose-950'
+              : 'hover:bg-ivory-50 text-charcoal-800'
           }`}
         >
-          <span className="text-xs font-bold text-rose-900 flex items-center gap-1.5">
-            <Flame className="w-4 h-4 text-rose-600 shrink-0" />
+          <span className="text-xs font-semibold flex items-center gap-2">
+            <Flame className="w-4 h-4 text-rose-600 shrink-0" aria-hidden="true" />
             <span>{L('내 턴', '自分のターン', 'My Turn')}</span>
           </span>
-          <span className="text-lg font-black font-mono text-rose-700">{counters.myTurn}</span>
+          <span className="font-display text-lg font-bold tabular-nums text-rose-700">{counters.myTurn}</span>
         </button>
 
         <button
           type="button"
           onClick={() => setTurnFilter(prev => prev === 'THEIR_TURN' ? 'ALL' : 'THEIR_TURN')}
-          className={`p-2.5 sm:p-3 rounded-xl border text-left transition flex items-center justify-between gap-2 ${
+          className={`px-4 py-3 text-left transition-colors flex items-center justify-between gap-2 ${
             turnFilter === 'THEIR_TURN'
-              ? 'bg-sky-50 border-sky-400 ring-2 ring-sky-400/40'
-              : 'bg-white border-ivory-300 hover:border-sky-300'
+              ? 'bg-sky-50 text-sky-950'
+              : 'hover:bg-ivory-50 text-charcoal-800'
           }`}
         >
-          <span className="text-xs font-bold text-sky-900 flex items-center gap-1.5">
-            <Hourglass className="w-4 h-4 text-sky-600 shrink-0" />
+          <span className="text-xs font-semibold flex items-center gap-2">
+            <Hourglass className="w-4 h-4 text-sky-600 shrink-0" aria-hidden="true" />
             <span>{L('상대 대기', '相手待ち', 'Waiting')}</span>
           </span>
-          <span className="text-lg font-black font-mono text-sky-700">{counters.theirTurn}</span>
+          <span className="font-display text-lg font-bold tabular-nums text-sky-700">{counters.theirTurn}</span>
         </button>
 
         <button
           type="button"
           onClick={() => setTurnFilter(prev => prev === 'STALE' ? 'ALL' : 'STALE')}
-          className={`p-2.5 sm:p-3 rounded-xl border text-left transition flex items-center justify-between gap-2 ${
+          className={`px-4 py-3 text-left transition-colors flex items-center justify-between gap-2 ${
             turnFilter === 'STALE'
-              ? 'bg-amber-50 border-amber-400 ring-2 ring-amber-400/40'
+              ? 'bg-amber-50 text-amber-950'
               : counters.stale > 0
-              ? 'bg-amber-50/60 border-amber-300 hover:border-amber-400'
-              : 'bg-white border-ivory-300'
+              ? 'bg-amber-50/40 hover:bg-amber-50/80 text-charcoal-800'
+              : 'hover:bg-ivory-50 text-charcoal-800'
           }`}
         >
-          <span className="text-xs font-bold text-amber-900 flex items-center gap-1.5">
-            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+          <span className="text-xs font-semibold flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" aria-hidden="true" />
             <span>{L('방치·미정', '放置・未定', 'Stale/Alert')}</span>
           </span>
-          <span className={`text-lg font-black font-mono ${counters.stale > 0 ? 'text-amber-700' : 'text-charcoal-900'}`}>
+          <span className={`font-display text-lg font-bold tabular-nums ${counters.stale > 0 ? 'text-amber-700' : 'text-charcoal-900'}`}>
             {counters.stale}
           </span>
         </button>
@@ -2472,41 +2490,42 @@ export const ProjectJournal: React.FC<ProjectJournalProps> = ({
         <button
           type="button"
           onClick={() => setTurnFilter(prev => prev === 'CLOSED' ? 'ALL' : 'CLOSED')}
-          className={`p-2.5 sm:p-3 rounded-xl border text-left transition flex items-center justify-between gap-2 ${
+          className={`px-4 py-3 text-left transition-colors flex items-center justify-between gap-2 ${
             turnFilter === 'CLOSED'
-              ? 'bg-emerald-50 border-emerald-400 ring-2 ring-emerald-400/40'
-              : 'bg-white border-ivory-300 hover:border-emerald-300'
+              ? 'bg-emerald-50 text-emerald-950'
+              : 'hover:bg-ivory-50 text-charcoal-800'
           }`}
         >
-          <span className="text-xs font-bold text-emerald-900 flex items-center gap-1.5">
-            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+          <span className="text-xs font-semibold flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" aria-hidden="true" />
             <span>{L('완료·보류', '完了・保留', 'Done/Hold')}</span>
           </span>
-          <span className="text-lg font-black font-mono text-emerald-700">{counters.closed}</span>
+          <span className="font-display text-lg font-bold tabular-nums text-emerald-700">{counters.closed}</span>
         </button>
       </div>
 
       {/* Filter & View Toolbar */}
-      <div className="bg-white p-2 sm:p-2.5 lg:p-3 rounded-xl border border-ivory-300 shadow-2xs flex flex-col sm:flex-row sm:flex-nowrap sm:items-center sm:justify-between gap-1.5 sm:gap-2 text-xs">
-        <div className="flex items-center gap-1.5 flex-nowrap w-full sm:flex-1 sm:min-w-0">
+      <div className="bg-white p-2 sm:p-2.5 rounded-xl border border-ivory-300 shadow-ms-sheet flex flex-col sm:flex-row sm:flex-nowrap sm:items-center sm:justify-between gap-2 text-xs">
+        <div className="flex items-center gap-2 flex-nowrap w-full sm:flex-1 sm:min-w-0">
           {/* Mode Filter */}
-          <div className="bg-ivory-100 p-0.5 rounded-lg border border-ivory-300 flex items-center font-bold shrink-0">
+          <div className="bg-ivory-200/75 p-0.5 rounded-lg flex items-center font-semibold shrink-0">
             {(
               [
-                { id: 'ALL', emoji: '', label: L('전체', 'すべて', 'All') },
-                { id: 'SOLO', emoji: '🔒', label: L('개인', '個人', 'Solo') },
-                { id: 'COLLAB', emoji: '🤝', label: L('협업', '協業', 'Collab') },
+                { id: 'ALL', label: L('전체', 'すべて', 'All') },
+                { id: 'SOLO', label: L('개인', '個人', 'Solo') },
+                { id: 'COLLAB', label: L('협업', '協業', 'Collab') },
               ] as const
             ).map(m => (
               <button
                 key={m.id}
                 type="button"
                 onClick={() => setModeFilter(m.id)}
-                className={`px-2 md:px-2.5 py-1 rounded-md transition whitespace-nowrap ${
-                  modeFilter === m.id ? 'bg-forest-800 text-white shadow-2xs' : 'text-charcoal-700'
+                className={`px-2.5 py-1 rounded-md transition-colors whitespace-nowrap ${
+                  modeFilter === m.id
+                    ? 'bg-white text-charcoal-900 font-bold shadow-ms-pill'
+                    : 'text-charcoal-500 hover:text-charcoal-900'
                 }`}
               >
-                {m.emoji && <span className="hidden md:inline mr-1">{m.emoji}</span>}
                 <span>{m.label}</span>
               </button>
             ))}
@@ -2515,11 +2534,14 @@ export const ProjectJournal: React.FC<ProjectJournalProps> = ({
           <div className="relative flex-1 min-w-0 lg:max-w-sm">
             <Search className="w-3.5 h-3.5 text-charcoal-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
-              type="text"
+              type="search"
+              name="projectSearch"
+              autoComplete="off"
+              aria-label={L('프로젝트 검색', 'プロジェクト検索', 'Search projects')}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder={L('제목·의도·상대방 검색...', '検索...', 'Search...')}
-              className="w-full pl-7 pr-2.5 py-1 bg-ivory-50 border border-ivory-300 rounded-lg text-xs font-medium"
+              placeholder={L('제목·의도·상대방 검색…', '検索…', 'Search…')}
+              className="w-full pl-8 pr-2.5 py-1.5 bg-ivory-50 border border-ivory-200 rounded-lg text-xs font-medium focus:bg-white focus:border-forest-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-forest-600/25 transition-colors"
             />
           </div>
 
@@ -2527,7 +2549,7 @@ export const ProjectJournal: React.FC<ProjectJournalProps> = ({
             <button
               type="button"
               onClick={() => setTurnFilter('ALL')}
-              className="px-2 py-1 rounded-lg bg-rose-50 text-rose-700 border border-rose-200 font-bold whitespace-nowrap shrink-0"
+              className="px-2.5 py-1 rounded-lg bg-rose-50 text-rose-700 border border-rose-200 font-semibold whitespace-nowrap shrink-0"
             >
               <span className="sm:hidden">{L('해제', '解除', 'Reset')}</span>
               <span className="hidden sm:inline">{L('필터 해제', '解除', 'Reset')}</span>
@@ -2538,13 +2560,15 @@ export const ProjectJournal: React.FC<ProjectJournalProps> = ({
         {/* View Mode Switcher */}
         <div
           data-tour="mindmap-view-switcher"
-          className="w-full sm:w-auto bg-ivory-100 p-0.5 rounded-lg border border-ivory-300 grid grid-cols-3 sm:flex items-center font-bold shrink-0"
+          className="w-full sm:w-auto bg-ivory-200/75 p-0.5 rounded-lg grid grid-cols-3 sm:flex items-center font-semibold shrink-0"
         >
           <button
             type="button"
             onClick={() => setViewMode('BOARD')}
-            className={`px-1.5 sm:px-2 md:px-2.5 py-1 rounded-md flex items-center justify-center gap-1 transition whitespace-nowrap ${
-              viewMode === 'BOARD' ? 'bg-forest-800 text-white shadow-2xs' : 'text-charcoal-700'
+            className={`px-2 sm:px-2.5 py-1 rounded-md flex items-center justify-center gap-1 transition-colors whitespace-nowrap ${
+              viewMode === 'BOARD'
+                ? 'bg-white text-charcoal-900 font-bold shadow-ms-pill'
+                : 'text-charcoal-500 hover:text-charcoal-900'
             }`}
           >
             <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
@@ -2553,8 +2577,10 @@ export const ProjectJournal: React.FC<ProjectJournalProps> = ({
           <button
             type="button"
             onClick={() => setViewMode('PRIORITY')}
-            className={`px-1.5 sm:px-2 md:px-2.5 py-1 rounded-md flex items-center justify-center gap-1 transition whitespace-nowrap ${
-              viewMode === 'PRIORITY' ? 'bg-forest-800 text-white shadow-2xs' : 'text-charcoal-700'
+            className={`px-2 sm:px-2.5 py-1 rounded-md flex items-center justify-center gap-1 transition-colors whitespace-nowrap ${
+              viewMode === 'PRIORITY'
+                ? 'bg-white text-charcoal-900 font-bold shadow-ms-pill'
+                : 'text-charcoal-500 hover:text-charcoal-900'
             }`}
           >
             <ListOrdered className="w-3.5 h-3.5 shrink-0" />
@@ -2563,8 +2589,10 @@ export const ProjectJournal: React.FC<ProjectJournalProps> = ({
           <button
             type="button"
             onClick={() => setViewMode('VISUAL')}
-            className={`px-1.5 sm:px-2 md:px-2.5 py-1 rounded-md flex items-center justify-center gap-1 transition whitespace-nowrap ${
-              viewMode === 'VISUAL' ? 'bg-forest-800 text-white shadow-2xs' : 'text-charcoal-700'
+            className={`px-2 sm:px-2.5 py-1 rounded-md flex items-center justify-center gap-1 transition-colors whitespace-nowrap ${
+              viewMode === 'VISUAL'
+                ? 'bg-white text-charcoal-900 font-bold shadow-ms-pill'
+                : 'text-charcoal-500 hover:text-charcoal-900'
             }`}
           >
             <BarChart3 className="w-3.5 h-3.5 shrink-0" />
@@ -2731,29 +2759,33 @@ export const ProjectJournal: React.FC<ProjectJournalProps> = ({
               </Button>
             </div>
           ) : viewMode === 'BOARD' ? (
-            /* 4-Column Turn Swimlanes across full width */
-            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">
+            /* 4-Column Open Turn Swimlanes (No card-inside-a-card borders) */
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4 items-start">
               {(
                 [
-                  { state: 'MY_TURN' as TurnState, title: L('🔥 내 턴 (할 일)', '🔥 自分のターン', '🔥 My Turn'), headerCls: 'bg-rose-50 text-rose-900 border-rose-200' },
-                  { state: 'THEIR_TURN' as TurnState, title: L('⏳ 상대방 대기 중', '⏳ 相手待ち', '⏳ Waiting For'), headerCls: 'bg-sky-50 text-sky-900 border-sky-200' },
-                  { state: 'HOLD' as TurnState, title: L('⏸️ 보류 / 장기 숙성', '⏸️ 保留・長期', '⏸️ On Hold'), headerCls: 'bg-stone-100 text-stone-800 border-stone-300' },
-                  { state: 'DONE' as TurnState, title: L('✅ 완료 아카이브', '✅ 完了アーカイブ', '✅ Completed'), headerCls: 'bg-emerald-50 text-emerald-900 border-emerald-200' },
+                  { state: 'MY_TURN' as TurnState, icon: Flame, iconCls: 'text-rose-600', ruleCls: 'border-rose-500', title: L('내 턴 (할 일)', '自分のターン', 'My Turn') },
+                  { state: 'THEIR_TURN' as TurnState, icon: Hourglass, iconCls: 'text-sky-600', ruleCls: 'border-sky-500', title: L('상대방 대기 중', '相手待ち', 'Waiting For') },
+                  { state: 'HOLD' as TurnState, icon: PauseCircle, iconCls: 'text-charcoal-500', ruleCls: 'border-charcoal-400', title: L('보류 / 장기 숙성', '保留・長期', 'On Hold') },
+                  { state: 'DONE' as TurnState, icon: CheckCircle2, iconCls: 'text-emerald-600', ruleCls: 'border-emerald-600', title: L('완료 아카이브', '完了アーカイブ', 'Completed') },
                 ]
               ).map(col => {
                 const colItems = filteredProjects.filter(p => p.turn_state === col.state);
+                const ColIcon = col.icon;
                 return (
-                  <div key={col.state} className="bg-ivory-50/70 rounded-xl border border-ivory-300 p-2.5 space-y-2">
-                    <div className={`px-2.5 py-1.5 rounded-lg border text-xs font-black flex items-center justify-between ${col.headerCls}`}>
-                      <span>{col.title}</span>
-                      <span className="font-mono">{colItems.length}</span>
+                  <div key={col.state} className="space-y-2.5">
+                    <div className={`pb-2 border-b-2 ${col.ruleCls} text-xs font-bold text-charcoal-900 flex items-center justify-between`}>
+                      <span className="inline-flex items-center gap-1.5">
+                        <ColIcon className={`w-3.5 h-3.5 shrink-0 ${col.iconCls}`} aria-hidden="true" />
+                        <span>{col.title}</span>
+                      </span>
+                      <span className="font-display tabular-nums text-charcoal-500">{colItems.length}</span>
                     </div>
                     {colItems.length === 0 ? (
-                      <div className="py-6 text-center text-[11px] text-charcoal-400">
+                      <div className="py-7 text-center text-[11px] text-charcoal-400 border border-dashed border-ivory-300 rounded-xl">
                         {L('항목 없음', 'なし', 'Empty')}
                       </div>
                     ) : (
-                      <div className="space-y-2">{colItems.map(renderProjectCard)}</div>
+                      <div className="space-y-2.5">{colItems.map(renderProjectCard)}</div>
                     )}
                   </div>
                 );
@@ -2773,7 +2805,7 @@ export const ProjectJournal: React.FC<ProjectJournalProps> = ({
       {/* Option 1 + Notion Width Toggle: Centered (896px) <-> Full Width */}
       {selectedProjectId && (
         <div
-          className={`border-t border-ivory-200 lg:border-t-0 pt-3 lg:pt-0 space-y-3 sm:space-y-4 transition-all duration-200 ${
+          className={`border-t border-ivory-200 lg:border-t-0 pt-3 lg:pt-0 space-y-3 sm:space-y-4 ${
             isCurrentFullWidth ? 'w-full max-w-full' : 'w-full max-w-4xl mx-auto'
           }`}
         >

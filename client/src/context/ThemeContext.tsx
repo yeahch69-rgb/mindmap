@@ -5,8 +5,8 @@ export type ThemeMode = 'light' | 'dark' | 'system';
 export type ResolvedTheme = 'light' | 'dark';
 
 const THEME_KEY = 'pj_theme';
-const LIGHT_THEME_COLOR = '#1B4332';
-const DARK_THEME_COLOR = '#111614';
+const LIGHT_THEME_COLOR = '#163C2E';
+const DARK_THEME_COLOR = '#0E1311';
 
 function readStoredTheme(): ThemeMode {
   try {

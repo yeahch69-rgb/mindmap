@@ -644,10 +644,11 @@ export const SpaceSettingsModal: React.FC<SpaceSettingsModalProps> = ({
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               {labels.map((lb, idx) => (
-                <div key={lb.key} className="flex items-center gap-2 bg-white px-2.5 py-1.5 rounded-lg border border-ivory-200">
+                <div key={lb.key} className="flex items-center gap-2 bg-white px-2.5 py-1.5 rounded-lg border border-ivory-200 focus-within:border-forest-600 focus-within:ring-2 focus-within:ring-forest-600/20">
                   <span className="w-3.5 h-3.5 rounded-full shrink-0" style={{ backgroundColor: lb.color }} />
                   <input
                     type="text"
+                    aria-label={L(`카테고리 ${idx + 1} 이름`, `カテゴリー${idx + 1}名`, `Category ${idx + 1} name`)}
                     value={lb.name}
                     onChange={(e) => updateLabelName(idx, e.target.value)}
                     className="flex-1 min-w-0 text-xs bg-transparent focus:outline-none text-charcoal-800 font-medium"

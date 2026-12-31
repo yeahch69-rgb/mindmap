@@ -382,7 +382,7 @@ export const TodoEventOptionsSection: React.FC<TodoEventOptionsSectionProps> = (
                     if (e.key === 'Enter') e.preventDefault();
                   }}
                   maxLength={200}
-                  className="flex-1 min-w-0 px-1.5 py-0.5 text-xs font-medium text-charcoal-900 bg-transparent rounded focus:outline-none focus:bg-ivory-50"
+                  className="flex-1 min-w-0 px-1.5 py-0.5 text-xs font-medium text-charcoal-900 bg-transparent rounded focus:outline-none focus:bg-ivory-50 focus-visible:ring-2 focus-visible:ring-forest-600/35"
                 />
                 <div className="flex items-center gap-0.5 shrink-0">
                   {checklistDrafts.length > 1 && (

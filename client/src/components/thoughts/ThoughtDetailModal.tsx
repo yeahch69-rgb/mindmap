@@ -1167,8 +1167,8 @@ export const ThoughtDetailModal: React.FC<ThoughtDetailModalProps> = ({
                 {checklist.length > 0 && (
                   <div className="w-full h-2 rounded-full bg-emerald-100 overflow-hidden">
                     <div
-                      className="h-full bg-emerald-600 rounded-full transition-all"
-                      style={{ width: `${Math.round((doneCount / checklist.length) * 100)}%` }}
+                      className="w-full h-full bg-emerald-600 rounded-full origin-left transition-transform duration-200"
+                      style={{ transform: `scaleX(${doneCount / Math.max(1, checklist.length)})` }}
                     />
                   </div>
                 )}
@@ -1287,7 +1287,8 @@ export const ThoughtDetailModal: React.FC<ThoughtDetailModalProps> = ({
                                       e.target.value ? Number(e.target.value) : null
                                     )
                                   }
-                                  className="text-[11px] font-bold text-charcoal-700 bg-transparent focus:outline-none max-w-[115px] cursor-pointer"
+                                  aria-label={L('담당자 지정', '担当者指定', 'Assign member')}
+                                  className="text-[11px] font-bold text-charcoal-700 bg-transparent rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-forest-600/35 max-w-[115px] cursor-pointer"
                                   title={L('담당자 지정', '担当者指定', 'Assign member')}
                                 >
                                   <option value="">{L('미지정', '未割当', 'Unassigned')}</option>

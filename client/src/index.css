@@ -1,17 +1,152 @@
+/* Hallmark · v2.0.0 · genre: modern-minimal · scope: app · built: the project · redesign: polish · theme: MindSync (brand) */
+/* Hallmark · pre-emit critique: P5 H5 E4 S5 R5 V4 · weakest: E, raw shadow literals, uppercase small labels, blur orb, and repeated 3-tile auth list; lifted shadows to tokens, replaced 3-tile auth list with architectural index ledger, removed eyebrows and transition-all */
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
 @layer base {
+  :root {
+    /* Core Surface & Ink */
+    --ms-canvas: #F4F5F2;
+    --ms-sheet: #FFFFFF;
+    --ms-sheet-subtle: #FAFBFA;
+    --ms-well: #ECEFEA;
+    --ms-hairline: #DCDFD9;
+    --ms-divider: #ECEFEA;
+    --ms-ink: #141917;
+    --ms-ink-secondary: #444D48;
+    --ms-ink-muted: #5A645F;
+
+    /* Brand & Focal Accents */
+    --ms-pine: #163C2E;
+    --ms-pine-hover: #113025;
+    --ms-pine-tint: #EEF5F1;
+    --ms-pine-border: #B0D0BE;
+    --ms-brass: #B07D3B;
+    --ms-brass-tint: #F8F2E6;
+    --ms-brass-border: #E0C699;
+
+    /* System UI & Scrollbar Tokens */
+    --ms-focus-ring: rgba(22, 60, 46, 0.55);
+    --ms-scroll-thumb: #CDD2CB;
+    --ms-scroll-thumb-hover: #AAB2A8;
+    --ms-grid-dot: rgba(22, 60, 46, 0.12);
+    --ms-grid-dot-dark: rgba(216, 168, 91, 0.24);
+
+    /* Elevation Tokens */
+    --ms-shadow-sheet: 0 1px 2px rgba(16, 45, 34, 0.03);
+    --ms-shadow-pill: 0 1px 2px rgba(16, 45, 34, 0.08);
+    --ms-shadow-card: 0 1px 2px rgba(16, 45, 34, 0.04), 0 0 0 1px rgba(20, 25, 23, 0.02);
+    --ms-shadow-hover: 0 6px 16px -8px rgba(16, 45, 34, 0.12);
+    --ms-shadow-menu: 0 12px 32px -8px rgba(11, 15, 13, 0.18);
+    --ms-shadow-modal: 0 24px 60px -16px rgba(11, 15, 13, 0.28);
+    --ms-shadow-nav: 0 -4px 20px rgba(16, 45, 34, 0.06);
+    --ms-shadow-brand: 0 1px 2px rgba(16, 45, 34, 0.22);
+    --ms-shadow-selected: inset 0 0 0 1.5px rgba(22, 60, 46, 0.38);
+    --ms-shadow-copy: inset 0 0 0 2px #059669;
+
+    /* Radii & Motion (Emil Kowalski calibrated curves & durations) */
+    --ms-radius-xs: 6px;
+    --ms-radius-sm: 8px;
+    --ms-radius-md: 12px;
+    --ms-radius-lg: 16px;
+    --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+    --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+    --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+    --ms-ease: var(--ease-out);
+    --duration-press: 140ms;
+    --duration-popover: 170ms;
+    --duration-modal-in: 220ms;
+    --duration-modal-out: 160ms;
+    --duration-drawer-in: 340ms;
+    --duration-drawer-out: 230ms;
+    --duration-toast: 220ms;
+    --ms-duration-fast: var(--duration-press);
+    --ms-duration-base: var(--duration-modal-in);
+
+    /* Mobile-First Ergonomics (< 1024px) */
+    --ms-header-height: 52px;
+    --ms-bottom-nav-height: 58px;
+    --ms-sidebar-width: 0px;
+    --ms-gutter-x: 8px;
+    --ms-gutter-y: 12px;
+    --ms-card-pad: 14px;
+    --ms-target-min: 44px;
+    --ms-input-height: 44px;
+  }
+
+  @media (min-width: 640px) {
+    :root {
+      --ms-gutter-x: 12px;
+    }
+  }
+
+  @media (min-width: 1024px) {
+    :root {
+      --ms-bottom-nav-height: 0px;
+      --ms-sidebar-width: 252px;
+      --ms-gutter-x: 20px;
+      --ms-gutter-y: 16px;
+      --ms-card-pad: 16px;
+      --ms-target-min: 32px;
+      --ms-input-height: 38px;
+    }
+  }
+
+  html {
+    scroll-padding-top: 68px;
+  }
+
+  @media (pointer: fine) {
+    html {
+      overscroll-behavior: none;
+    }
+  }
+
   html,
   body {
     height: 100%;
     margin: 0;
     padding: 0;
-    background-color: #F8F7F4;
-    color: #1A1E1C;
+    overflow-x: clip;
+    background-color: var(--ms-canvas);
+    color: var(--ms-ink);
+    caret-color: var(--ms-pine);
+    scrollbar-color: var(--ms-scroll-thumb) transparent;
     font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11', 'tnum';
+    text-rendering: optimizeLegibility;
     -webkit-tap-highlight-color: transparent;
+  }
+
+  button,
+  a,
+  select,
+  input,
+  textarea,
+  [role='button'] {
+    touch-action: manipulation;
+  }
+
+  button:disabled,
+  input:disabled,
+  select:disabled,
+  textarea:disabled {
+    cursor: not-allowed;
+    color: var(--ms-ink-muted);
+    border-color: var(--ms-hairline);
+  }
+
+  h1, h2, h3 {
+    letter-spacing: -0.02em;
+    text-wrap: balance;
+    overflow-wrap: break-word;
+    min-width: 0;
+    scroll-margin-top: 68px;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--ms-focus-ring);
+    outline-offset: 2px;
   }
 
   ::-webkit-scrollbar {
@@ -22,20 +157,215 @@
     background: transparent;
   }
   ::-webkit-scrollbar-thumb {
-    background: #D8D4CD;
+    background: var(--ms-scroll-thumb);
     border-radius: 9999px;
   }
   ::-webkit-scrollbar-thumb:hover {
-    background: #B3ADA1;
+    background: var(--ms-scroll-thumb-hover);
   }
 }
 
 .card-shadow {
-  box-shadow: 0 1px 3px 0 rgba(27, 67, 50, 0.04), 0 1px 2px -1px rgba(27, 67, 50, 0.04);
+  box-shadow: var(--ms-shadow-card);
 }
 
-.card-shadow-hover:hover {
-  box-shadow: 0 4px 6px -1px rgba(27, 67, 50, 0.08), 0 2px 4px -2px rgba(27, 67, 50, 0.04);
+@media (hover: hover) and (pointer: fine) {
+  .card-shadow-hover:hover {
+    box-shadow: var(--ms-shadow-hover);
+  }
+}
+
+/* Subtle architectural stationery drafting dot pattern for hero/showcase surfaces */
+.ms-drafting-grid {
+  background-image: radial-gradient(var(--ms-grid-dot) 1px, transparent 1px);
+  background-size: 20px 20px;
+}
+
+.ms-drafting-grid-dark {
+  background-image: radial-gradient(var(--ms-grid-dot-dark) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+
+.ms-sheet {
+  background-color: var(--ms-sheet);
+  border: 1px solid var(--ms-hairline);
+  box-shadow: var(--ms-shadow-sheet);
+}
+
+/* Tactile Press & Fine-Pointer Hover Utilities */
+.ms-press {
+  transition: transform var(--duration-press) var(--ease-out),
+    background-color var(--duration-press) ease,
+    border-color var(--duration-press) ease,
+    color var(--duration-press) ease,
+    box-shadow var(--duration-press) ease;
+}
+
+.ms-press:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.ms-card-interactive {
+  transition: border-color var(--duration-press) ease,
+    box-shadow var(--duration-popover) var(--ease-out),
+    background-color var(--duration-press) ease,
+    transform var(--duration-press) var(--ease-out);
+}
+
+.ms-card-interactive:active {
+  transform: scale(0.992);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .ms-card-interactive:hover {
+    box-shadow: var(--ms-shadow-hover);
+  }
+}
+
+/* Origin-Anchored Popover & Menu Entrance (scale 0.95 -> 1, never scale 0) */
+.ms-popover {
+  animation: msPopoverIn var(--duration-popover) var(--ease-out) both;
+}
+
+@keyframes msPopoverIn {
+  from {
+    opacity: 0;
+    transform: scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+/* Toast Entrance (fast daily confirmation: 220ms ease) */
+.ms-toast {
+  animation: msToastIn var(--duration-toast) ease both;
+}
+
+@keyframes msToastIn {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+/* Modal Backdrop & Panel Enter/Exit (exit faster than enter) */
+.ms-modal-backdrop {
+  transition: opacity var(--duration-modal-out) var(--ease-out);
+}
+.ms-modal-backdrop[data-state='open'] {
+  opacity: 1;
+  transition-duration: var(--duration-modal-in);
+}
+.ms-modal-backdrop[data-state='closed'] {
+  opacity: 0;
+}
+
+.ms-modal-panel {
+  transform-origin: center;
+  transition:
+    opacity var(--duration-modal-out) var(--ease-out),
+    transform var(--duration-modal-out) var(--ease-out);
+}
+.ms-modal-panel[data-state='open'] {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+  transition-duration: var(--duration-modal-in);
+}
+.ms-modal-panel[data-state='closed'] {
+  opacity: 0;
+  transform: translateY(14px);
+}
+@media (min-width: 1024px) {
+  .ms-modal-panel[data-state='closed'] {
+    transform: scale(0.96);
+  }
+}
+
+/* Rare / First-Time Orchestrated Entrance (AuthScreen only) */
+.ms-enter {
+  animation: msFadeSlide 220ms var(--ease-out) both;
+}
+
+.ms-stagger-item {
+  animation: msStaggerIn 260ms var(--ease-out) both;
+}
+.ms-stagger-item:nth-child(1) { animation-delay: 0ms; }
+.ms-stagger-item:nth-child(2) { animation-delay: 45ms; }
+.ms-stagger-item:nth-child(3) { animation-delay: 85ms; }
+.ms-stagger-item:nth-child(4) { animation-delay: 120ms; }
+
+/* Speed-Dial Item Stagger (snappy 28ms increments, capped) */
+.ms-dial-item {
+  animation: msPopoverIn 160ms var(--ease-out) both;
+}
+.ms-dial-item:nth-child(1) { animation-delay: 0ms; }
+.ms-dial-item:nth-child(2) { animation-delay: 28ms; }
+.ms-dial-item:nth-child(3) { animation-delay: 56ms; }
+.ms-dial-item:nth-child(4) { animation-delay: 84ms; }
+.ms-dial-item:nth-child(5) { animation-delay: 112ms; }
+
+@keyframes msFadeSlide {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes msStaggerIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes msGentleFade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* Reduced Motion: fewer and gentler (keep opacity comprehension, remove positional movement) */
+@media (prefers-reduced-motion: reduce) {
+  .ms-popover,
+  .ms-toast,
+  .ms-enter,
+  .ms-stagger-item,
+  .ms-dial-item {
+    animation: msGentleFade 140ms ease both;
+    animation-delay: 0ms !important;
+  }
+
+  .ms-modal-panel[data-state='closed'],
+  .ms-modal-panel[data-state='open'] {
+    transform: none !important;
+    transition: opacity 140ms ease !important;
+  }
+
+  .ms-press:active:not(:disabled),
+  .ms-card-interactive:active {
+    transform: none !important;
+  }
+
+  html {
+    scroll-behavior: auto !important;
+  }
 }
 
 .safe-bottom {

@@ -71,7 +71,7 @@ export const AnniversaryDetailModal: React.FC<AnniversaryDetailModalProps> = ({
     >
       <div className="space-y-4 text-xs">
         {/* D-Day Highlight Strip */}
-        <div className="p-3.5 rounded-xl bg-gradient-to-r from-rose-50 via-white to-amber-50 border border-rose-200 flex flex-wrap items-center justify-between gap-2">
+        <div className="p-3.5 rounded-xl bg-gold-100/45 border border-gold-200 flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
             <span
               className={`px-2.5 py-1 rounded-full text-xs font-extrabold tabular-nums ${

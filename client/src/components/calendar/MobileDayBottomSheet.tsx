@@ -138,6 +138,7 @@ export const MobileDayBottomSheet: React.FC<MobileDayBottomSheetProps> = ({
   const [dragDeltaY, setDragDeltaY] = useState(0);
   const [isDragging, setIsDragging] = useState(false);
   const startYRef = useRef<number | null>(null);
+  const lastDragRef = useRef<{ y: number; t: number; velocity: number }>({ y: 0, t: 0, velocity: 0 });
   const cardHoldTimerRef = useRef<number | null>(null);
   const cardHoldStartRef = useRef<{ x: number; y: number; lastX: number; lastY: number } | null>(null);
   const cardDragTriggeredRef = useRef(false);
@@ -189,7 +190,7 @@ export const MobileDayBottomSheet: React.FC<MobileDayBottomSheetProps> = ({
         // Keep DOM mounted while touch drag is active so Touch.target stays attached and never cancels mid-drag
         return;
       }
-      const timer = window.setTimeout(() => setMounted(false), 260);
+      const timer = window.setTimeout(() => setMounted(false), 240);
       return () => window.clearTimeout(timer);
     }
   }, [isOpen, isCardDragging]);
@@ -308,29 +309,50 @@ export const MobileDayBottomSheet: React.FC<MobileDayBottomSheetProps> = ({
 
   const handleDragStart = (clientY: number) => {
     startYRef.current = clientY;
+    lastDragRef.current = { y: clientY, t: performance.now(), velocity: 0 };
     setIsDragging(true);
     setDragDeltaY(0);
   };
 
   const handleDragMove = (clientY: number) => {
     if (startYRef.current === null) return;
-    const delta = clientY - startYRef.current;
-    // Allow slight upward drag for expand, free downward drag for collapse/close
-    setDragDeltaY(Math.max(-140, delta));
+    const now = performance.now();
+    const dt = Math.max(now - lastDragRef.current.t, 8);
+    lastDragRef.current = {
+      y: clientY,
+      t: now,
+      velocity: (clientY - lastDragRef.current.y) / dt,
+    };
+    const rawDelta = clientY - startYRef.current;
+    // Rubber-band damping when dragging upward past natural top edge
+    const damped = rawDelta < 0 ? -Math.min(72, Math.abs(rawDelta) * 0.42) : rawDelta;
+    setDragDeltaY(damped);
+  };
+
+  const handleDragCancel = () => {
+    startYRef.current = null;
+    setIsDragging(false);
+    setDragDeltaY(0);
   };
 
   const handleDragEnd = () => {
     if (startYRef.current === null) return;
     const delta = dragDeltaY;
+    const last = lastDragRef.current;
+    const velocity = performance.now() - last.t < 50 ? last.velocity : 0;
     startYRef.current = null;
     setIsDragging(false);
     setDragDeltaY(0);
 
-    if (delta < -45) {
+    const flickedUp = velocity < -0.35;
+    const flickedDown = velocity > 0.35;
+    const flickedBack = Math.sign(velocity) === -Math.sign(delta) && Math.abs(velocity) > 0.14;
+
+    if (!flickedBack && (flickedUp || delta < -36)) {
       setExpanded(true);
-    } else if (delta > 150) {
+    } else if (!flickedBack && (flickedDown && delta > 24 || delta > 140)) {
       onClose();
-    } else if (delta > 55) {
+    } else if (!flickedBack && (flickedDown || delta > 55)) {
       if (expanded) {
         setExpanded(false);
       } else {
@@ -341,7 +363,11 @@ export const MobileDayBottomSheet: React.FC<MobileDayBottomSheetProps> = ({
 
   if (!mounted) return null;
 
-  const targetHeight = expanded ? '88vh' : '56vh';
+  const targetHeight = expanded ? '88dvh' : '56dvh';
+  const effectiveHeight =
+    isDragging && dragDeltaY < 0
+      ? `calc(${targetHeight} + ${Math.abs(dragDeltaY)}px)`
+      : targetHeight;
   const translateStyle = !visible
     ? 'translateY(100%)'
     : isDragging && dragDeltaY > 0
@@ -357,22 +383,24 @@ export const MobileDayBottomSheet: React.FC<MobileDayBottomSheetProps> = ({
       {/* Backdrop */}
       <div
         onClick={onClose}
-        className={`fixed inset-0 bg-charcoal-950/45 backdrop-blur-[1px] transition-opacity duration-250 ${
-          visible ? 'opacity-100' : 'opacity-0 pointer-events-none'
+        className={`fixed inset-0 bg-charcoal-950/45 backdrop-blur-[1px] transition-opacity ${
+          visible ? 'opacity-100 duration-300' : 'opacity-0 duration-200 pointer-events-none'
         }`}
       />
 
       {/* Slide-Up Sheet */}
       <div
         style={{
-          height: targetHeight,
+          height: effectiveHeight,
           transform: translateStyle,
           transition: isDragging
             ? 'none'
-            : 'transform 260ms cubic-bezier(0.22, 1, 0.36, 1), height 240ms cubic-bezier(0.22, 1, 0.36, 1)',
+            : visible
+              ? 'transform var(--duration-drawer-in) var(--ease-drawer), height 240ms var(--ease-drawer)'
+              : 'transform var(--duration-drawer-out) var(--ease-drawer)',
           paddingBottom: 'env(safe-area-inset-bottom, 0px)',
         }}
-        className="relative z-10 w-full max-w-2xl mx-auto bg-white rounded-t-3xl shadow-[0_-12px_40px_rgba(0,0,0,0.2)] border-t border-ivory-300 flex flex-col overflow-hidden"
+        className="relative z-10 w-full max-w-2xl mx-auto bg-white rounded-t-3xl shadow-ms-modal border-t border-ivory-300 flex flex-col overflow-hidden overscroll-contain"
       >
         {/* Draggable Top Handle Bar */}
         <div
@@ -384,7 +412,7 @@ export const MobileDayBottomSheet: React.FC<MobileDayBottomSheetProps> = ({
             if (isDragging) handleDragMove(e.clientY);
           }}
           onPointerUp={handleDragEnd}
-          onPointerCancel={handleDragEnd}
+          onPointerCancel={handleDragCancel}
           className="pt-2.5 pb-1.5 flex flex-col items-center cursor-grab active:cursor-grabbing touch-none select-none shrink-0 bg-ivory-50"
         >
           <div className="w-11 h-1.5 rounded-full bg-charcoal-300" />
@@ -450,18 +478,20 @@ export const MobileDayBottomSheet: React.FC<MobileDayBottomSheetProps> = ({
               <button
                 type="button"
                 onClick={() => setExpanded((v) => !v)}
-                className="p-1.5 rounded-xl text-charcoal-500 hover:bg-ivory-200 transition"
+                aria-label={expanded ? L('반화면으로', '半画面へ', 'Half height') : L('전체 확장', '全画面へ', 'Expand')}
+                className="ms-press p-1.5 rounded-xl text-charcoal-500 hover:bg-ivory-200"
                 title={expanded ? L('반화면으로', '半画面へ', 'Half height') : L('전체 확장', '全画面へ', 'Expand')}
               >
-                {expanded ? <ChevronDown className="w-4 h-4" /> : <ChevronUp className="w-4 h-4" />}
+                {expanded ? <ChevronDown className="w-4 h-4" aria-hidden="true" /> : <ChevronUp className="w-4 h-4" aria-hidden="true" />}
               </button>
               <button
                 type="button"
                 onClick={onClose}
-                className="p-1.5 rounded-xl text-charcoal-500 hover:bg-ivory-200 transition"
+                aria-label={L('닫기', '閉じる', 'Close')}
+                className="ms-press p-1.5 rounded-xl text-charcoal-500 hover:bg-ivory-200"
                 title={L('닫기', '閉じる', 'Close')}
               >
-                <X className="w-4 h-4" />
+                <X className="w-4 h-4" aria-hidden="true" />
               </button>
             </div>
           </div>

@@ -67,7 +67,7 @@ export const CalendarAnniversaryBar: React.FC<CalendarAnniversaryBarProps> = ({
   return (
     <div
       data-tour="calendar-anniversary-bar"
-      className="bg-gradient-to-r from-rose-50/85 via-white to-amber-50/60 rounded-2xl border border-rose-200/90 shadow-2xs overflow-hidden"
+      className="bg-white rounded-xl border border-ivory-300 shadow-ms-sheet overflow-hidden"
     >
       {/* Header Row (Always Visible — Collapsible Toggle) */}
       <div className="px-3 sm:px-4 py-2 flex items-center justify-between gap-2">
@@ -77,13 +77,13 @@ export const CalendarAnniversaryBar: React.FC<CalendarAnniversaryBarProps> = ({
           className="flex items-center gap-2 min-w-0 flex-1 text-left group"
           aria-expanded={!collapsed}
         >
-          <span className="w-6 h-6 rounded-lg bg-rose-100 text-rose-700 flex items-center justify-center shrink-0">
+          <span className="w-6 h-6 rounded-lg bg-gold-100 text-gold-700 border border-gold-200 flex items-center justify-center shrink-0">
             <Cake className="w-3.5 h-3.5" />
           </span>
-          <span className="text-xs font-bold text-rose-950 shrink-0">
+          <span className="text-xs font-bold text-charcoal-900 shrink-0">
             {L('기념일 · D-Day', '記念日・D-Day', 'Anniversaries · D-Day')}
           </span>
-          <span className="px-1.5 py-0.5 rounded-full bg-rose-100 text-rose-800 text-[10px] font-bold shrink-0">
+          <span className="px-1.5 py-0.5 rounded-md bg-ivory-200/80 text-charcoal-700 text-[10px] font-bold tabular-nums shrink-0">
             {summaries.length}
           </span>
 
@@ -153,7 +153,7 @@ export const CalendarAnniversaryBar: React.FC<CalendarAnniversaryBarProps> = ({
 
       {/* Expanded Body */}
       {!collapsed && (
-        <div className="px-3 sm:px-4 pb-2.5 pt-1 border-t border-rose-100/90">
+        <div className="px-3 sm:px-4 pb-2.5 pt-2 border-t border-ivory-200 bg-ivory-50/50">
           {summaries.length === 0 ? (
             <div className="flex flex-wrap items-center justify-between gap-2 py-1 text-xs text-charcoal-500">
               <span>

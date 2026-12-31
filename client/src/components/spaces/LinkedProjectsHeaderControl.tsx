@@ -46,7 +46,7 @@ export const LinkedProjectsHeaderControl: React.FC<LinkedProjectsHeaderControlPr
       <button
         type="button"
         onClick={() => onJumpToMindmapProject(proj.id)}
-        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-900 border border-indigo-200 text-xs font-bold transition max-w-[200px]"
+        className="ms-press inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-900 border border-indigo-200 text-xs font-bold max-w-[200px]"
         title={L(
           `연동 프로젝트 열기: ${proj.title}`,
           `連携プロジェクトを開く: ${proj.title}`,
@@ -65,7 +65,7 @@ export const LinkedProjectsHeaderControl: React.FC<LinkedProjectsHeaderControlPr
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-900 border border-indigo-200 text-xs font-bold transition"
+        className="ms-press inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-900 border border-indigo-200 text-xs font-bold"
         title={L(
           `참여 중인 연동 프로젝트 ${accessibleProjects.length}개`,
           `参加中の連携プロジェクト ${accessibleProjects.length}件`,
@@ -85,8 +85,8 @@ export const LinkedProjectsHeaderControl: React.FC<LinkedProjectsHeaderControlPr
       </button>
 
       {open && (
-        <div className="absolute right-0 mt-1.5 w-64 rounded-xl bg-white border border-ivory-300 shadow-lg py-1.5 z-40">
-          <div className="px-3 py-1 text-[10px] font-bold text-charcoal-400 uppercase tracking-wider border-b border-ivory-100">
+        <div className="ms-popover origin-top-right absolute right-0 mt-1.5 w-64 rounded-xl bg-white border border-ivory-300 shadow-ms-menu py-1.5 z-40">
+          <div className="px-3 py-1.5 text-[11px] font-semibold text-charcoal-500 border-b border-ivory-200">
             {L('참여 중인 연동 프로젝트', '参加中の連携プロジェクト', 'Joined Linked Projects')}
           </div>
           <div className="max-h-60 overflow-y-auto divide-y divide-ivory-100">

@@ -655,7 +655,11 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
   return (
     <div className="space-y-3.5 pb-20 lg:pb-6">
       {toast && (
-        <div className="fixed bottom-20 lg:bottom-6 left-4 right-4 sm:left-auto sm:max-w-md z-50 px-4 py-2.5 rounded-xl bg-charcoal-900 text-white text-xs font-bold shadow-xl flex items-center justify-between gap-3">
+        <div
+          role="status"
+          aria-live="polite"
+          className="ms-toast fixed bottom-20 lg:bottom-6 left-4 right-4 sm:left-auto sm:max-w-md z-50 px-4 py-2.5 rounded-xl bg-charcoal-900 text-white text-xs font-bold shadow-ms-modal flex items-center justify-between gap-3"
+        >
           <span className="break-words">{toast.msg}</span>
           {toast.onUndo && (
             <button
@@ -678,18 +682,19 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
         </div>
       )}
 
-      {/* Top Space Header Bar (Mindmap) */}
+      {/* Top Space Header Bar */}
       <div
         data-tour="thoughts-space-bar"
-        className="bg-white rounded-2xl border border-ivory-300 px-3 sm:px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 shadow-2xs"
+        className="bg-white rounded-xl border border-ivory-300 px-3 sm:px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 shadow-ms-sheet"
       >
         <div className="flex items-center gap-2 min-w-0">
           {isAllSpaces ? (
-            <span className="w-3 h-3 rounded-full shrink-0 bg-gradient-to-tr from-forest-700 via-sky-600 to-rose-500" />
+            <span className="w-3 h-3 rounded-full shrink-0 bg-forest-700" />
           ) : (
             <span className="w-3 h-3 rounded-full shrink-0" style={{ backgroundColor: activeSpace!.color }} />
           )}
           <select
+            aria-label={L('공유 스페이스 선택', '共有スペース選択', 'Select shared space')}
             value={isAllSpaces ? '__ALL__' : activeSpace!.id}
             onChange={(e) => {
               if (e.target.value === '__ALL__') {
@@ -769,36 +774,38 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
       <form
         data-tour="thoughts-composer"
         onSubmit={handleQuickPost}
-        className={`bg-white rounded-2xl border-2 shadow-xs p-3.5 space-y-2.5 transition ${
+        className={`bg-white rounded-2xl border shadow-ms-card p-4 space-y-3 transition-[border-color,box-shadow] ${
           quickImportant
-            ? 'border-rose-300 focus-within:border-rose-500'
-            : 'border-forest-200 focus-within:border-forest-600'
+            ? 'border-rose-300 focus-within:border-rose-500 focus-within:ring-2 focus-within:ring-rose-500/15'
+            : 'border-ivory-300 focus-within:border-forest-600 focus-within:ring-2 focus-within:ring-forest-600/15'
         }`}
       >
         {/* Top Row: Type Selector + Optional Space Selector */}
-        <div className="flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b border-ivory-200">
-          <div data-tour="thoughts-type-selector" className="flex flex-wrap items-center gap-1.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-ivory-200">
+          <div data-tour="thoughts-type-selector" className="flex flex-wrap items-center gap-1 bg-ivory-200/75 p-0.5 rounded-lg">
             {(
               [
-                { id: 'NOTE', label: L('📝 메모·자료', '📝 メモ・資料', '📝 Note') },
-                { id: 'IDEA', label: L('💡 생각·토론', '💡 アイデア・議論', '💡 Idea') },
-                { id: 'CHECKLIST', label: L('✅ 할 일·체크리스트', '✅ チェックリスト', '✅ Checklist') },
-                { id: 'SCHEDULE', label: L('📅 일정 조율', '📅 日程調整', '📅 Schedule') },
+                { id: 'NOTE', icon: FileText, label: L('메모·자료', 'メモ・資料', 'Note') },
+                { id: 'IDEA', icon: Lightbulb, label: L('생각·토론', 'アイデア・議論', 'Idea') },
+                { id: 'CHECKLIST', icon: CheckSquare, label: L('할 일·체크리스트', 'チェックリスト', 'Checklist') },
+                { id: 'SCHEDULE', icon: Calendar, label: L('일정 조율', '日程調整', 'Schedule') },
               ] as const
             ).map((opt) => {
               const active = quickType === opt.id;
+              const OptIcon = opt.icon;
               return (
                 <button
                   key={opt.id}
                   type="button"
                   onClick={() => setQuickType(opt.id)}
-                  className={`px-2.5 py-1 rounded-full text-xs font-bold border transition ${
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold transition-colors ${
                     active
-                      ? 'bg-forest-800 text-white border-forest-900 shadow-2xs'
-                      : 'bg-ivory-50 text-charcoal-700 border-ivory-300 hover:bg-ivory-100'
+                      ? 'bg-white text-charcoal-900 font-bold shadow-ms-pill'
+                      : 'text-charcoal-600 hover:text-charcoal-900'
                   }`}
                 >
-                  {opt.label}
+                  <OptIcon className={`w-3.5 h-3.5 shrink-0 ${active ? 'text-forest-700' : 'text-charcoal-400'}`} />
+                  <span>{opt.label}</span>
                 </button>
               );
             })}
@@ -811,6 +818,7 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
                 style={{ backgroundColor: effectiveComposerSpace.color }}
               />
               <select
+                aria-label={L('작성할 스페이스 선택', '投稿先スペース選択', 'Select target space')}
                 value={effectiveComposerSpace.id}
                 onChange={(e) => setComposerSpaceId(Number(e.target.value))}
                 className="text-xs font-bold text-charcoal-900 bg-ivory-50 border border-ivory-300 rounded-lg px-2 py-1 focus:outline-none focus:ring-2 focus:ring-forest-600 max-w-[200px]"
@@ -827,13 +835,18 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
 
         <input
           type="text"
+          name="thoughtTitle"
+          autoComplete="off"
+          aria-label={L('메모 제목 (선택)', 'メモタイトル（任意）', 'Note title (optional)')}
           value={quickTitle}
           onChange={(e) => setQuickTitle(e.target.value)}
-          placeholder={L('제목 (비워두어도 괜찮아요)', 'タイトル（省略可）', 'Optional title...')}
+          placeholder={L('제목 (비워두어도 괜찮아요)…', 'タイトル（省略可）…', 'Optional title…')}
           className="w-full px-3 py-1.5 text-xs font-bold rounded-lg bg-ivory-50 border border-ivory-200 focus:outline-none focus:ring-2 focus:ring-forest-500"
         />
 
         <textarea
+          name="thoughtContent"
+          aria-label={L('메모 내용', 'メモ内容', 'Note content')}
           rows={quickType === 'CHECKLIST' ? 1 : 2}
           value={quickContent}
           onChange={(e) => setQuickContent(e.target.value)}
@@ -948,9 +961,12 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
               <Hash className="w-3.5 h-3.5 text-charcoal-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
+                name="thoughtTags"
+                autoComplete="off"
+                aria-label={L('태그 입력', 'タグ入力', 'Tags')}
                 value={quickTagsText}
                 onChange={(e) => setQuickTagsText(e.target.value)}
-                placeholder={L('태그 (쉼표로 구분)', 'タグ（カンマ区切り）', 'tags (comma separated)')}
+                placeholder={L('태그 (쉼표로 구분)…', 'タグ（カンマ区切り）…', 'tags (comma separated)…')}
                 className="w-full pl-7 pr-2.5 py-1.5 text-xs rounded-lg bg-ivory-50 border border-ivory-200 focus:outline-none focus:ring-1 focus:ring-forest-500"
               />
             </div>
@@ -994,40 +1010,48 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
           <div className="flex flex-wrap items-center gap-1.5">
             {(
               [
-                { id: 'ALL', label: L('전체', 'すべて', 'All'), count: counts.ALL },
-                { id: 'IMPORTANT', label: L('❗ 중요', '❗ 重要', '❗ Important'), count: counts.IMPORTANT },
-                { id: 'NOTE', label: L('📝 메모', '📝 メモ', '📝 Notes'), count: counts.NOTE },
-                { id: 'IDEA', label: L('💡 생각·토론', '💡 議論', '💡 Ideas'), count: counts.IDEA },
-                { id: 'CHECKLIST', label: L('✅ 체크리스트', '✅ リスト', '✅ Checklists'), count: counts.CHECKLIST },
-                { id: 'SCHEDULE', label: L('📅 일정', '📅 日程', '📅 Schedule'), count: counts.SCHEDULE },
-                { id: 'ARCHIVED', label: L('📦 보관함', '📦 アーカイブ', '📦 Archive'), count: counts.ARCHIVED },
+                { id: 'ALL', icon: null, label: L('전체', 'すべて', 'All'), count: counts.ALL },
+                { id: 'IMPORTANT', icon: AlertCircle, label: L('중요', '重要', 'Important'), count: counts.IMPORTANT },
+                { id: 'NOTE', icon: FileText, label: L('메모', 'メモ', 'Notes'), count: counts.NOTE },
+                { id: 'IDEA', icon: Lightbulb, label: L('생각·토론', '議論', 'Ideas'), count: counts.IDEA },
+                { id: 'CHECKLIST', icon: CheckSquare, label: L('체크리스트', 'リスト', 'Checklists'), count: counts.CHECKLIST },
+                { id: 'SCHEDULE', icon: Calendar, label: L('일정', '日程', 'Schedule'), count: counts.SCHEDULE },
+                { id: 'ARCHIVED', icon: Archive, label: L('보관함', 'アーカイブ', 'Archive'), count: counts.ARCHIVED },
               ] as const
             ).map((tab) => {
               const isActive = mainFilter === tab.id;
               const isImportantTab = tab.id === 'IMPORTANT';
               const isArchiveTab = tab.id === 'ARCHIVED';
+              const TabIcon = tab.icon;
               return (
                 <button
                   key={tab.id}
                   type="button"
                   onClick={() => handleSelectMainFilter(tab.id)}
-                  className={`px-2.5 py-1 rounded-full text-xs font-bold border transition inline-flex items-center gap-1 ${
+                  className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-colors inline-flex items-center gap-1.5 ${
                     isActive
                       ? isImportantTab
-                        ? 'bg-rose-700 text-white border-rose-800 shadow-2xs'
+                        ? 'bg-rose-700 text-white border-rose-800 shadow-xs'
                         : isArchiveTab
-                          ? 'bg-charcoal-700 text-white border-charcoal-800 shadow-2xs'
-                          : 'bg-forest-800 text-white border-forest-900 shadow-2xs'
+                          ? 'bg-charcoal-800 text-white border-charcoal-900 shadow-xs'
+                          : 'bg-forest-700 text-white border-forest-800 shadow-xs'
                       : isImportantTab
                         ? 'bg-rose-50/70 text-rose-800 border-rose-200 hover:bg-rose-100/70'
                         : isArchiveTab
-                          ? 'bg-ivory-100 text-charcoal-600 border-ivory-300 hover:bg-ivory-200'
+                          ? 'bg-ivory-200/70 text-charcoal-600 border-ivory-300 hover:bg-ivory-200'
                           : 'bg-white text-charcoal-700 border-ivory-300 hover:bg-ivory-50'
                   }`}
                 >
+                  {TabIcon && (
+                    <TabIcon
+                      className={`w-3.5 h-3.5 shrink-0 ${
+                        isActive ? 'text-white/90' : isImportantTab ? 'text-rose-600' : 'text-charcoal-400'
+                      }`}
+                    />
+                  )}
                   <span>{tab.label}</span>
                   <span
-                    className={`text-[10px] ${
+                    className={`text-[10px] tabular-nums ${
                       isActive
                         ? isImportantTab
                           ? 'text-rose-200'
@@ -1049,10 +1073,13 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
           <div className="relative w-full sm:w-56">
             <Search className="w-3.5 h-3.5 text-charcoal-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
-              type="text"
+              type="search"
+              name="thoughtsSearch"
+              autoComplete="off"
+              aria-label={L('메모 검색', 'メモ検索', 'Search memos')}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder={L('메모·체크항목·태그 검색', 'メモ・項目・タグ検索...', 'Search memos & items...')}
+              placeholder={L('메모·체크항목·태그 검색…', 'メモ・項目・タグ検索…', 'Search memos & items…')}
               className="w-full pl-8 pr-3 py-1.5 text-xs rounded-xl bg-white border border-ivory-300 focus:outline-none focus:ring-2 focus:ring-forest-500"
             />
           </div>
@@ -1156,8 +1183,8 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
 
       {/* Thoughts Card Grid */}
       {loading && thoughts.length === 0 ? (
-        <div className="py-16 text-center text-xs text-charcoal-500">
-          {L('공유 메모를 불러오는 중...', '読み込み中...', 'Loading shared memos...')}
+        <div role="status" aria-live="polite" className="py-16 text-center text-xs text-charcoal-500">
+          {L('공유 메모를 불러오는 중…', '読み込み中…', 'Loading shared memos…')}
         </div>
       ) : filteredThoughts.length === 0 ? (
         <div
@@ -1245,20 +1272,31 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
             return (
               <article
                 key={t.id}
+                role="button"
+                tabIndex={0}
                 onClick={() => {
                   setDetailInitialEditMode(false);
                   setDetailThoughtSpaceId(t.space_id);
                   setDetailThoughtId(t.id);
                 }}
-                className={`rounded-2xl border p-4 flex flex-col justify-between gap-3 cursor-pointer transition hover:shadow-md ${
+                onKeyDown={(e) => {
+                  if (e.target !== e.currentTarget) return;
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    setDetailInitialEditMode(false);
+                    setDetailThoughtSpaceId(t.space_id);
+                    setDetailThoughtId(t.id);
+                  }
+                }}
+                className={`ms-card-interactive rounded-xl border p-4 flex flex-col justify-between gap-3 cursor-pointer shadow-ms-sheet ${
                   isArchived
-                    ? 'bg-ivory-50/70 border-ivory-300 opacity-90 hover:border-charcoal-400'
+                    ? 'bg-ivory-50/75 border-ivory-300 opacity-90 hover:border-charcoal-400'
                     : t.is_important && t.is_pinned
-                      ? 'bg-rose-50/25 border-rose-300 ring-1 ring-amber-300/80 hover:border-rose-400'
+                      ? 'bg-rose-50/25 border-rose-300 ring-1 ring-gold-300/80 hover:border-rose-400'
                       : t.is_important
                         ? 'bg-rose-50/25 border-rose-300 hover:border-rose-400'
                         : t.is_pinned
-                          ? 'bg-white border-amber-300 ring-1 ring-amber-200/70 hover:border-forest-400'
+                          ? 'bg-white border-gold-300 ring-1 ring-gold-200/70 hover:border-forest-400'
                           : 'bg-white border-ivory-300 hover:border-forest-400'
                 }`}
               >
@@ -1430,8 +1468,8 @@ export const SharedThoughtsPage: React.FC<SharedThoughtsPageProps> = ({
                           </div>
                           <div className="w-full h-1.5 rounded-full bg-emerald-100 overflow-hidden">
                             <div
-                              className="h-full bg-emerald-600 rounded-full transition-all"
-                              style={{ width: `${Math.round((doneCount / checklist.length) * 100)}%` }}
+                              className="w-full h-full bg-emerald-600 rounded-full origin-left transition-transform duration-200"
+                              style={{ transform: `scaleX(${doneCount / Math.max(1, checklist.length)})` }}
                             />
                           </div>
                           <div className="space-y-1">

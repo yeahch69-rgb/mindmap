@@ -5,29 +5,66 @@
 
 html.dark {
   color-scheme: dark;
-  background-color: #111614;
-  color: #edf2ee;
+  --ms-canvas: #0E1311;
+  --ms-sheet: #151C19;
+  --ms-sheet-subtle: #121815;
+  --ms-well: #1D2622;
+  --ms-hairline: #28342F;
+  --ms-divider: #202925;
+  --ms-ink: #ECF1EE;
+  --ms-ink-secondary: #A1B0A8;
+  --ms-ink-muted: #8FA097;
+  --ms-pine: #6BC297;
+  --ms-pine-hover: #7ED0A7;
+  --ms-pine-tint: rgba(42, 102, 76, 0.24);
+  --ms-pine-border: rgba(116, 198, 157, 0.34);
+  --ms-brass: #D8A85B;
+  --ms-brass-tint: rgba(176, 125, 59, 0.18);
+  --ms-brass-border: rgba(216, 168, 91, 0.34);
+  --ms-focus-ring: rgba(107, 194, 151, 0.65);
+  --ms-scroll-thumb: #2E3B35;
+  --ms-scroll-thumb-hover: #40524A;
+  --ms-grid-dot: rgba(107, 194, 151, 0.14);
+  --ms-shadow-sheet: 0 1px 3px rgba(0, 0, 0, 0.38);
+  --ms-shadow-pill: 0 1px 2px rgba(0, 0, 0, 0.42);
+  --ms-shadow-card: 0 1px 3px rgba(0, 0, 0, 0.4), 0 1px 2px -1px rgba(0, 0, 0, 0.28);
+  --ms-shadow-hover: 0 8px 20px -4px rgba(0, 0, 0, 0.5);
+  --ms-shadow-menu: 0 14px 36px -8px rgba(0, 0, 0, 0.6);
+  --ms-shadow-modal: 0 24px 60px -16px rgba(0, 0, 0, 0.68);
+  --ms-shadow-nav: 0 -4px 20px rgba(0, 0, 0, 0.45);
+  --ms-shadow-brand: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --ms-shadow-selected: inset 0 0 0 1.5px rgba(107, 194, 151, 0.5);
+  background-color: var(--ms-canvas);
+  color: var(--ms-ink);
 }
 
 html.dark body {
-  background-color: #111614;
-  color: #edf2ee;
+  background-color: var(--ms-canvas);
+  color: var(--ms-ink);
+}
+
+html.dark :focus-visible {
+  outline-color: rgba(107, 194, 151, 0.65);
+}
+
+html.dark .ms-drafting-grid {
+  background-image: radial-gradient(rgba(107, 194, 151, 0.14) 1px, transparent 1px);
 }
 
 /* Scrollbars */
 html.dark ::-webkit-scrollbar-thumb {
-  background: #33403a;
+  background: #2E3B35;
 }
 html.dark ::-webkit-scrollbar-thumb:hover {
-  background: #46574f;
+  background: #40524A;
 }
 
 /* Card Elevation */
 html.dark .card-shadow {
-  box-shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.35), 0 1px 2px -1px rgba(0, 0, 0, 0.25);
+  box-shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.4), 0 1px 2px -1px rgba(0, 0, 0, 0.28);
 }
 html.dark .card-shadow-hover:hover {
-  box-shadow: 0 6px 14px -3px rgba(0, 0, 0, 0.45), 0 2px 6px -2px rgba(0, 0, 0, 0.3);
+  box-shadow: 0 8px 20px -4px rgba(0, 0, 0, 0.5), 0 2px 6px -2px rgba(0, 0, 0, 0.34);
 }
 
 /* Native inputs / selects / textareas */
@@ -35,6 +72,12 @@ html.dark input,
 html.dark textarea,
 html.dark select {
   color-scheme: dark;
+}
+html.dark select,
+html.dark select option,
+html.dark select optgroup {
+  background-color: #151C19;
+  color: #ECF1EE;
 }
 html.dark input::placeholder,
 html.dark textarea::placeholder {
@@ -47,68 +90,78 @@ html.dark textarea::placeholder {
 /* ========================================================================= */
 html.dark .bg-white,
 html.dark .focus\:bg-white:focus {
-  background-color: #1a211e;
+  background-color: #151C19;
 }
 html.dark .bg-white\/95 {
-  background-color: rgba(26, 33, 30, 0.95);
+  background-color: rgba(21, 28, 25, 0.94);
 }
 html.dark .bg-white\/90 {
-  background-color: rgba(26, 33, 30, 0.9);
+  background-color: rgba(21, 28, 25, 0.88);
+}
+html.dark .bg-white\/85 {
+  background-color: rgba(21, 28, 25, 0.84);
 }
 html.dark .bg-white\/80 {
-  background-color: rgba(26, 33, 30, 0.8);
+  background-color: rgba(21, 28, 25, 0.78);
 }
 html.dark .bg-white\/70 {
-  background-color: rgba(26, 33, 30, 0.72);
+  background-color: rgba(21, 28, 25, 0.7);
 }
 html.dark .bg-white\/60 {
-  background-color: rgba(26, 33, 30, 0.6);
+  background-color: rgba(21, 28, 25, 0.6);
 }
 html.dark .hover\:bg-white:hover {
-  background-color: #242e2a;
+  background-color: #1F2925;
 }
 html.dark .hover\:bg-white\/80:hover {
-  background-color: rgba(36, 46, 42, 0.85);
+  background-color: rgba(31, 41, 37, 0.85);
 }
 
 html.dark .bg-ivory-50 {
-  background-color: #161c19;
+  background-color: #121815;
 }
 html.dark .bg-ivory-50\/90 {
-  background-color: rgba(22, 28, 25, 0.9);
+  background-color: rgba(18, 24, 21, 0.9);
 }
 html.dark .bg-ivory-50\/80 {
-  background-color: rgba(22, 28, 25, 0.82);
+  background-color: rgba(18, 24, 21, 0.82);
 }
+html.dark .bg-ivory-50\/75,
 html.dark .bg-ivory-50\/70 {
-  background-color: rgba(22, 28, 25, 0.74);
+  background-color: rgba(18, 24, 21, 0.74);
 }
 html.dark .bg-ivory-50\/60 {
-  background-color: rgba(22, 28, 25, 0.64);
+  background-color: rgba(18, 24, 21, 0.64);
 }
 html.dark .bg-ivory-50\/50 {
-  background-color: rgba(22, 28, 25, 0.55);
+  background-color: rgba(18, 24, 21, 0.55);
 }
 html.dark .bg-ivory-50\/40 {
-  background-color: rgba(22, 28, 25, 0.44);
+  background-color: rgba(18, 24, 21, 0.44);
 }
 html.dark .bg-ivory-100 {
-  background-color: #111614;
+  background-color: #0E1311;
 }
 html.dark .bg-ivory-100\/70 {
-  background-color: rgba(17, 22, 20, 0.75);
+  background-color: rgba(14, 19, 17, 0.75);
 }
-html.dark .bg-ivory-200 {
-  background-color: #232c28;
+html.dark .bg-ivory-200,
+html.dark .bg-ivory-200\/90 {
+  background-color: #1D2622;
 }
-html.dark .bg-ivory-200\/80 {
-  background-color: rgba(35, 44, 40, 0.82);
+html.dark .bg-ivory-200\/80,
+html.dark .bg-ivory-200\/75,
+html.dark .bg-ivory-200\/70 {
+  background-color: rgba(29, 38, 34, 0.82);
+}
+html.dark .bg-ivory-200\/45 {
+  background-color: rgba(29, 38, 34, 0.5);
 }
 html.dark .bg-ivory-300 {
-  background-color: #2d3833;
+  background-color: #28342F;
 }
 html.dark .bg-ivory-400 {
-  background-color: #3a4842;
+  background-color: #35453E;
 }
 
 html.dark .hover\:bg-ivory-50:hover {
@@ -123,10 +176,13 @@ html.dark .hover\:bg-ivory-50\/40:hover {
 html.dark .hover\:bg-ivory-100:hover {
   background-color: #25302b;
 }
+html.dark .hover\:bg-ivory-100\/80:hover,
 html.dark .hover\:bg-ivory-100\/70:hover {
   background-color: rgba(37, 48, 43, 0.78);
 }
-html.dark .hover\:bg-ivory-200:hover {
+html.dark .hover\:bg-ivory-200:hover,
+html.dark .hover\:bg-ivory-200\/80:hover,
+html.dark .hover\:bg-ivory-200\/70:hover {
   background-color: #2c3832;
 }
 html.dark .hover\:bg-ivory-300:hover,
@@ -259,6 +315,7 @@ html.dark .text-slate-400 {
 /* Solid buttons bg-forest-700/800/900 stay rich green with white text.      */
 /* ========================================================================= */
 html.dark .bg-forest-50,
+html.dark .bg-forest-50\/90,
 html.dark .bg-forest-50\/80,
 html.dark .bg-forest-50\/75,
 html.dark .bg-forest-50\/70,
@@ -273,7 +330,8 @@ html.dark .bg-forest-200,
 html.dark .bg-forest-200\/70 {
   background-color: rgba(45, 106, 79, 0.44);
 }
-html.dark .hover\:bg-forest-50:hover {
+html.dark .hover\:bg-forest-50:hover,
+html.dark .hover\:bg-forest-50\/70:hover {
   background-color: rgba(45, 106, 79, 0.32);
 }
 html.dark .hover\:bg-forest-100:hover {
@@ -293,7 +351,8 @@ html.dark .bg-forest-900,
 html.dark .hover\:bg-forest-900:hover {
   background-color: #1f503b;
 }
-html.dark .border-forest-200 {
+html.dark .border-forest-200,
+html.dark .border-forest-200\/80 {
   border-color: rgba(116, 198, 157, 0.34);
 }
 html.dark .border-forest-300 {
@@ -643,6 +702,28 @@ html.dark .text-purple-800 {
 html.dark .text-violet-900,
 html.dark .text-violet-950 {
   color: #ede9fe;
+}
+
+html.dark .bg-gold-100,
+html.dark .bg-gold-100\/45 {
+  background-color: rgba(176, 125, 59, 0.16);
+}
+html.dark .hover\:bg-gold-100\/75:hover,
+html.dark .hover\:bg-gold-200:hover {
+  background-color: rgba(176, 125, 59, 0.26);
+}
+html.dark .border-gold-200,
+html.dark .border-gold-300 {
+  border-color: rgba(216, 168, 91, 0.34);
+}
+html.dark .ring-gold-200\/70,
+html.dark .ring-gold-300\/80 {
+  --tw-ring-color: rgba(216, 168, 91, 0.38);
+}
+html.dark .text-gold-600,
+html.dark .text-gold-700,
+html.dark .text-gold-800 {
+  color: #E2BA78;
 }
 
 /* Teal */

@@ -805,7 +805,7 @@ export const SpaceAnniversariesSection: React.FC<SpaceAnniversariesSectionProps>
                   }}
                   placeholder="n"
                   aria-label={L('직접 입력 일수 (n일 전)', '任意の日数 (n日前)', 'Custom days before')}
-                  className="w-16 px-2 py-1 text-xs font-bold text-charcoal-900 bg-transparent focus:outline-none tabular-nums"
+                  className="w-16 px-2 py-1 text-xs font-bold text-charcoal-900 bg-transparent focus:outline-none focus-visible:ring-2 focus-visible:ring-forest-600/35 rounded tabular-nums"
                 />
                 <span className="pr-2 text-[11px] font-semibold text-charcoal-500 select-none">
                   {L('일 전', '日前', 'd before')}

@@ -178,7 +178,7 @@ export const ProposeDateModal: React.FC<ProposeDateModalProps> = ({
 
           {/* Source Thought Preview */}
           <div className="p-3 rounded-xl bg-forest-50 border border-forest-200 space-y-1">
-            <div className="text-[10px] font-bold text-forest-700 uppercase">
+            <div className="text-[11px] font-semibold text-forest-700">
               {L('연결되는 생각', '元となるアイデア', 'Linked Thought')}
             </div>
             {thought.title && <div className="text-xs font-bold text-forest-950">{thought.title}</div>}

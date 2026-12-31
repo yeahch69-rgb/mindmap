@@ -1,0 +1,140 @@
+/* ========================================================================= */
+/* MindSync Design System — Canonical CSS Custom Properties                  */
+/* Generated for Architectural Stationery Studio (PC & Mobile Responsive)    */
+/* ========================================================================= */
+
+:root {
+  /* Core Surface & Ink Tokens (Light) */
+  --ms-canvas: #F4F5F2;
+  --ms-sheet: #FFFFFF;
+  --ms-sheet-subtle: #FAFBFA;
+  --ms-well: #ECEFEA;
+  --ms-hairline: #DCDFD9;
+  --ms-divider: #ECEFEA;
+  --ms-ink: #141917;
+  --ms-ink-secondary: #444D48;
+  --ms-ink-muted: #5A645F;
+
+  /* Brand & Focal Accents (Light) */
+  --ms-pine: #163C2E;
+  --ms-pine-hover: #113025;
+  --ms-pine-tint: #EEF5F1;
+  --ms-pine-border: #B0D0BE;
+  --ms-brass: #B07D3B;
+  --ms-brass-tint: #F8F2E6;
+  --ms-brass-border: #E0C699;
+
+  /* Functional Semantic Status (Light) */
+  --ms-status-urgent: #BE123C;
+  --ms-status-urgent-bg: #FFF1F2;
+  --ms-status-waiting: #0369A1;
+  --ms-status-waiting-bg: #F0F9FF;
+  --ms-status-warning: #B45309;
+  --ms-status-warning-bg: #FFFBEB;
+  --ms-status-done: #047857;
+  --ms-status-done-bg: #ECFDF5;
+
+  /* Typography */
+  --ms-font-display: 'Plus Jakarta Sans', 'Pretendard JP', 'Pretendard', 'Noto Sans JP', system-ui, sans-serif;
+  --ms-font-sans: 'Plus Jakarta Sans', 'Pretendard JP', 'Pretendard', 'Noto Sans JP', -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  --ms-font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  /* Spacing Rhythm (4/8px scale) */
+  --ms-space-1: 4px;
+  --ms-space-2: 8px;
+  --ms-space-3: 12px;
+  --ms-space-4: 16px;
+  --ms-space-5: 20px;
+  --ms-space-6: 24px;
+  --ms-space-8: 32px;
+  --ms-space-12: 48px;
+
+  /* Radii Hierarchy */
+  --ms-radius-xs: 6px;
+  --ms-radius-sm: 8px;
+  --ms-radius-md: 12px;
+  --ms-radius-lg: 16px;
+  --ms-radius-full: 9999px;
+
+  /* Elevation */
+  --ms-shadow-sheet: 0 1px 2px rgba(16, 45, 34, 0.03);
+  --ms-shadow-hover: 0 6px 16px -8px rgba(16, 45, 34, 0.12);
+  --ms-shadow-menu: 0 12px 32px -8px rgba(11, 15, 13, 0.16);
+  --ms-shadow-modal: 0 24px 60px -16px rgba(11, 15, 13, 0.28);
+
+  /* Motion */
+  --ms-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --ms-duration-fast: 150ms;
+  --ms-duration-base: 220ms;
+
+  /* Platform-Adaptive Ergonomics — Mobile First (< 1024px) */
+  --ms-header-height: 52px;
+  --ms-bottom-nav-height: 58px;
+  --ms-sidebar-width: 0px;
+  --ms-gutter-x: 8px;
+  --ms-gutter-y: 12px;
+  --ms-card-pad: 14px;
+  --ms-target-min: 44px;
+  --ms-input-height: 44px;
+  --ms-btn-sm-height: 38px;
+  --ms-btn-md-height: 44px;
+  --ms-btn-lg-height: 48px;
+}
+
+/* Tablet / Phablet (>= 640px) */
+@media (min-width: 640px) {
+  :root {
+    --ms-gutter-x: 12px;
+    --ms-btn-sm-height: 32px;
+    --ms-btn-md-height: 38px;
+    --ms-btn-lg-height: 44px;
+  }
+}
+
+/* Desktop / PC (>= 1024px) */
+@media (min-width: 1024px) {
+  :root {
+    --ms-bottom-nav-height: 0px;
+    --ms-sidebar-width: 252px;
+    --ms-gutter-x: 20px;
+    --ms-gutter-y: 16px;
+    --ms-card-pad: 16px;
+    --ms-target-min: 32px;
+    --ms-input-height: 38px;
+  }
+}
+
+/* Dark Theme Overrides */
+html.dark {
+  --ms-canvas: #0E1311;
+  --ms-sheet: #151C19;
+  --ms-sheet-subtle: #121815;
+  --ms-well: #1D2622;
+  --ms-hairline: #28342F;
+  --ms-divider: #202925;
+  --ms-ink: #ECF1EE;
+  --ms-ink-secondary: #A1B0A8;
+  --ms-ink-muted: #8FA097;
+
+  --ms-pine: #6BC297;
+  --ms-pine-hover: #7ED0A7;
+  --ms-pine-tint: rgba(42, 102, 76, 0.24);
+  --ms-pine-border: rgba(116, 198, 157, 0.34);
+  --ms-brass: #D8A85B;
+  --ms-brass-tint: rgba(176, 125, 59, 0.18);
+  --ms-brass-border: rgba(216, 168, 91, 0.34);
+
+  --ms-status-urgent: #FDA4AF;
+  --ms-status-urgent-bg: rgba(244, 63, 94, 0.14);
+  --ms-status-waiting: #7DD3FC;
+  --ms-status-waiting-bg: rgba(14, 165, 233, 0.14);
+  --ms-status-warning: #FCD34D;
+  --ms-status-warning-bg: rgba(245, 158, 11, 0.14);
+  --ms-status-done: #6EE7B7;
+  --ms-status-done-bg: rgba(16, 185, 129, 0.14);
+
+  --ms-shadow-sheet: 0 1px 3px rgba(0, 0, 0, 0.38);
+  --ms-shadow-hover: 0 8px 20px -4px rgba(0, 0, 0, 0.5);
+  --ms-shadow-menu: 0 14px 36px -8px rgba(0, 0, 0, 0.6);
+  --ms-shadow-modal: 0 24px 60px -16px rgba(0, 0, 0, 0.68);
+}

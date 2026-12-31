@@ -2566,7 +2566,7 @@ export const JournalFreeMindMap: React.FC<JournalFreeMindMapProps> = ({
                               pointerY: pt.y,
                             });
                           }}
-                          className={`absolute ${posCls} w-3.5 h-3.5 rounded-full border-2 cursor-crosshair touch-none transition-all z-30 ${
+                          className={`absolute ${posCls} w-3.5 h-3.5 rounded-full border-2 cursor-crosshair touch-none transition-[transform,opacity,background-color,border-color] z-30 ${
                             isHoveredPort || isSourcePort
                               ? 'bg-violet-600 border-white scale-125 opacity-100 ring-2 ring-violet-400'
                               : connectingWire
@@ -2720,10 +2720,11 @@ export const JournalFreeMindMap: React.FC<JournalFreeMindMapProps> = ({
             >
               <input
                 type="text"
+                aria-label={L('관계 메모 입력', '関係メモを入力', 'Enter connection label')}
                 value={wireLabelDraft}
                 onChange={(e) => setWireLabelDraft(e.target.value)}
-                placeholder={L('관계 메모 입력', '関係メモを入力', 'Enter label')}
-                className="px-2 py-0.5 rounded bg-white text-charcoal-900 text-[11px] font-medium w-36 focus:outline-none"
+                placeholder={L('관계 메모 입력…', '関係メモを入力…', 'Enter label…')}
+                className="px-2 py-0.5 rounded bg-white text-charcoal-900 text-[11px] font-medium w-36 focus:outline-none focus-visible:ring-2 focus-visible:ring-forest-600/40"
               />
               <button
                 type="submit"

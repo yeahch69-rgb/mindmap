@@ -284,7 +284,7 @@ export const SpotlightTourOverlay: React.FC<SpotlightTourOverlayProps> = ({
           {/* Spotlight Cutout + Highlight Ring */}
           <div
             aria-hidden="true"
-            className="fixed rounded-xl pointer-events-none transition-all duration-200 ease-out ring-2 ring-emerald-400"
+            className="fixed rounded-xl pointer-events-none transition-opacity duration-200 ease-out ring-2 ring-emerald-400"
             style={{
               top: targetRect.top,
               left: targetRect.left,
@@ -305,10 +305,10 @@ export const SpotlightTourOverlay: React.FC<SpotlightTourOverlayProps> = ({
       <div
         ref={cardRef}
         style={cardStyle}
-        className="z-10 rounded-2xl bg-white border border-forest-200 shadow-2xl overflow-hidden transition-all duration-200 ease-out"
+        className="z-10 rounded-2xl bg-white border border-forest-200 shadow-ms-modal overflow-hidden transition-[opacity,transform] duration-200 ease-out"
       >
         {/* Top Accent Header */}
-        <div className="px-4 py-2.5 bg-gradient-to-r from-forest-800 to-forest-700 text-white flex items-center justify-between gap-2">
+        <div className="px-4 py-2.5 bg-forest-800 text-white flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/15 text-[11px] font-extrabold tracking-wide shrink-0">
               <Compass className="w-3 h-3" />
@@ -362,7 +362,7 @@ export const SpotlightTourOverlay: React.FC<SpotlightTourOverlayProps> = ({
                 type="button"
                 onClick={() => setStepIndex(idx)}
                 aria-label={`${idx + 1} / ${steps.length}`}
-                className={`h-1.5 rounded-full transition-all cursor-pointer ${
+                className={`h-1.5 rounded-full transition-colors cursor-pointer ${
                   idx === stepIndex
                     ? 'w-5 bg-forest-700'
                     : idx < stepIndex
