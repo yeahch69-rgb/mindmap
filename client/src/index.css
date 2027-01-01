@@ -542,7 +542,7 @@ input, select, textarea, button, option, optgroup {
 }
 
 .cal-bar-title {
-  --cal-line-h: 1.3em;
+  --cal-line-h: 1.3;
   font-size: clamp(10.5px, calc(11.5px + var(--font-offset, 0px) * 0.6), 16px);
   line-height: var(--cal-line-h);
 }
@@ -558,18 +558,21 @@ input, select, textarea, button, option, optgroup {
   line-height: 1.15;
 }
 
-/* Hard-clip multi-line text with no ellipsis ("...") so narrow mobile cells never lose chars to "..." */
+/* True multi-line clamping (immune to OS/WebView textZoom, CJK metrics, and inline badges) */
 .cal-bar-clip {
-  display: block;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
   overflow: hidden;
   word-break: break-word;
   overflow-wrap: anywhere;
 }
 
 .cal-bar-lines-2 {
-  max-height: calc(var(--cal-line-h) * 2);
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
 }
 
 .cal-bar-lines-3 {
-  max-height: calc(var(--cal-line-h) * 3);
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
 }

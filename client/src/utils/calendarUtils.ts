@@ -572,6 +572,25 @@ export function layoutWeekEvents(
       freeSlots--;
     }
 
+    // Distribute remaining unused slots (up to 3 lines) so OS font zoom or CJK/badge wrapping
+    // never gets artificially capped at 1-2 lines when the day cell has plenty of free space.
+    // CSS line-clamp only expands to lines actually used, so short events stay compact.
+    while (freeSlots > 0 && count > 0) {
+      let bestIdx = -1;
+      let bestScore = -Infinity;
+      for (let i = 0; i < count; i++) {
+        if (allocatedLines[i] >= 3) continue;
+        const score = estimatedUnits[i] - allocatedLines[i] * 2;
+        if (score > bestScore) {
+          bestScore = score;
+          bestIdx = i;
+        }
+      }
+      if (bestIdx === -1) break;
+      allocatedLines[bestIdx] = (allocatedLines[bestIdx] + 1) as 1 | 2 | 3;
+      freeSlots--;
+    }
+
     return {
       ymd: cell.ymd,
       reservedTop,
