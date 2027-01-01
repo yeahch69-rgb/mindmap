@@ -11,7 +11,6 @@ import {
 } from 'lucide-react';
 import { api } from '../../api/client';
 import { useLanguage } from '../../context/LanguageContext';
-import { useContentTranslation } from '../../hooks/useContentTranslation';
 import {
   reorderArray,
   useVerticalPointerDragReorder,
@@ -19,32 +18,25 @@ import {
 import { CalendarEventItem } from '../../types/spaces';
 import { getTodoChecklistOccurrenceProgress } from '../../utils/todoEventUtils';
 import { triggerHaptic } from '../../utils/nativeBridge';
-import { TranslateButton } from '../common/TranslateButton';
 
 interface TodoChecklistSectionProps {
   spaceId: number;
   event: CalendarEventItem;
   occurrenceDate: string;
   currentUserId?: number | null;
+  getTranslatedItemTitle?: (itemId: number, originalTitle: string) => string;
   onEventUpdated: (nextEvent: CalendarEventItem, parentTransition?: string) => void;
 }
-
-const DropIndicatorLine: React.FC = () => (
-  <div className="relative h-1 my-0.5 flex items-center pointer-events-none" aria-hidden="true">
-    <span className="w-2.5 h-2.5 rounded-full bg-forest-600 shrink-0 -ml-0.5" />
-    <span className="flex-1 h-0.5 bg-forest-600 rounded-full" />
-  </div>
-);
 
 export const TodoChecklistSection: React.FC<TodoChecklistSectionProps> = ({
   spaceId,
   event,
   occurrenceDate,
   currentUserId,
+  getTranslatedItemTitle,
   onEventUpdated,
 }) => {
   const { L } = useLanguage();
-  const translator = useContentTranslation();
 
   const [newTitle, setNewTitle] = useState('');
   const [adding, setAdding] = useState(false);
@@ -269,163 +261,139 @@ export const TodoChecklistSection: React.FC<TodoChecklistSectionProps> = ({
       reordering ||
       savingEditId === item.id;
 
-    const transKey = `todo-chk-${item.id}`;
-    const isTranslated = translator.isTranslated(transKey);
-    const showTrans = translator.shouldShowButton(item.title);
-    const dispTitle = translator.getText(transKey, 'title', item.title);
+    const dispTitle = getTranslatedItemTitle
+      ? getTranslatedItemTitle(item.id, item.title)
+      : item.title;
     const canDrag = !checked && displayedUnchecked.length > 1 && !isEditing;
 
     return (
-      <React.Fragment key={item.id}>
-        {!checked && drag.shouldShowDropLineBefore(uncheckedIdx) && <DropIndicatorLine />}
-        <div
-          ref={!checked ? drag.setRowRef(itemKey) : undefined}
-          className={`flex items-center gap-2 px-2 py-2 rounded-xl border transition ${
-            isBeingDragged
-              ? 'opacity-35 border-dashed border-forest-500 bg-forest-50/50'
-              : checked
-                ? 'bg-ivory-50/80 border-ivory-200 text-charcoal-400'
-                : 'bg-white border-ivory-200 hover:border-forest-300 text-charcoal-900'
-          }`}
+      <div
+        key={item.id}
+        ref={!checked ? drag.setRowRef(itemKey) : undefined}
+        style={!checked ? drag.getRowStyle(uncheckedIdx) : undefined}
+        className={`flex items-center gap-2 px-2 py-2 rounded-xl border transition-colors ${
+          isBeingDragged
+            ? '[&>*]:invisible border-2 border-dashed border-forest-300/80 bg-forest-50/45'
+            : checked
+              ? 'bg-ivory-50/80 border-ivory-200 text-charcoal-400'
+              : 'bg-white border-ivory-200 hover:border-forest-300 text-charcoal-900'
+        }`}
+      >
+        <button
+          type="button"
+          disabled={isBusy}
+          onClick={() => void handleToggle(item.id, !checked)}
+          aria-label={
+            checked
+              ? L('체크 해제', 'チェック解除', 'Uncheck item')
+              : L('체크 완료', 'チェック完了', 'Check item')
+          }
+          className="w-8 h-8 flex items-center justify-center rounded-lg shrink-0 hover:bg-ivory-100/80 transition-colors"
         >
-          <button
-            type="button"
-            disabled={isBusy}
-            onClick={() => void handleToggle(item.id, !checked)}
-            aria-label={
+          <span
+            className={`w-5 h-5 rounded-md border-2 flex items-center justify-center transition-colors ${
               checked
-                ? L('체크 해제', 'チェック解除', 'Uncheck item')
-                : L('체크 완료', 'チェック完了', 'Check item')
-            }
-            className="w-8 h-8 flex items-center justify-center rounded-lg shrink-0 hover:bg-ivory-100/80 transition"
+                ? 'bg-emerald-600 border-emerald-700 text-white'
+                : 'bg-white border-charcoal-300 hover:border-emerald-600 text-transparent'
+            }`}
           >
-            <span
-              className={`w-5 h-5 rounded-md border-2 flex items-center justify-center transition ${
-                checked
-                  ? 'bg-emerald-600 border-emerald-700 text-white'
-                  : 'bg-white border-charcoal-300 hover:border-emerald-600 text-transparent'
-              }`}
+            <Check className="w-3.5 h-3.5 stroke-[3]" />
+          </span>
+        </button>
+
+        {isEditing ? (
+          <div className="flex-1 min-w-0 flex items-center gap-1.5">
+            <input
+              type="text"
+              value={editingTitle}
+              onChange={(e) => setEditingTitle(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  void handleSaveEdit(item.id);
+                } else if (e.key === 'Escape') {
+                  cancelEdit();
+                }
+              }}
+              maxLength={200}
+              autoFocus
+              aria-label={L('체크항목 수정', 'チェック項目を編集', 'Edit checklist item')}
+              className="flex-1 min-w-0 px-2.5 py-2 text-xs rounded-lg border border-forest-400 bg-white text-charcoal-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-forest-600/35"
+            />
+            <button
+              type="button"
+              disabled={isBusy || !editingTitle.trim()}
+              onClick={() => void handleSaveEdit(item.id)}
+              aria-label={L('저장', '保存', 'Save')}
+              className="w-9 h-9 inline-flex items-center justify-center rounded-lg bg-forest-800 hover:bg-forest-900 text-white shrink-0 transition-colors"
+              title={L('저장', '保存', 'Save')}
             >
-              <Check className="w-3.5 h-3.5 stroke-[3]" />
-            </span>
-          </button>
-
-          {isEditing ? (
-            <div className="flex-1 min-w-0 flex items-center gap-1.5">
-              <input
-                type="text"
-                value={editingTitle}
-                onChange={(e) => setEditingTitle(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    void handleSaveEdit(item.id);
-                  } else if (e.key === 'Escape') {
-                    cancelEdit();
-                  }
-                }}
-                maxLength={200}
-                autoFocus
-                aria-label={L('체크항목 수정', 'チェック項目を編集', 'Edit checklist item')}
-                className="flex-1 min-w-0 px-2.5 py-2 text-xs rounded-lg border border-forest-400 bg-white text-charcoal-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-forest-600/35"
-              />
-              <button
-                type="button"
-                disabled={isBusy || !editingTitle.trim()}
-                onClick={() => void handleSaveEdit(item.id)}
-                aria-label={L('저장', '保存', 'Save')}
-                className="w-9 h-9 inline-flex items-center justify-center rounded-lg bg-forest-800 hover:bg-forest-900 text-white shrink-0 transition"
-                title={L('저장', '保存', 'Save')}
+              <Check className="w-4 h-4" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              onClick={cancelEdit}
+              aria-label={L('취소', 'キャンセル', 'Cancel')}
+              className="w-9 h-9 inline-flex items-center justify-center rounded-lg border border-ivory-200 text-charcoal-600 hover:bg-ivory-200 shrink-0 transition-colors"
+              title={L('취소', 'キャンセル', 'Cancel')}
+            >
+              <X className="w-4 h-4" aria-hidden="true" />
+            </button>
+          </div>
+        ) : (
+          <>
+            <div className="flex-1 min-w-0 flex flex-wrap items-center gap-1.5">
+              <span
+                className={`text-xs font-semibold break-words leading-snug ${
+                  checked ? 'line-through text-charcoal-400' : 'text-charcoal-900'
+                }`}
               >
-                <Check className="w-4 h-4" aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                onClick={cancelEdit}
-                aria-label={L('취소', 'キャンセル', 'Cancel')}
-                className="w-9 h-9 inline-flex items-center justify-center rounded-lg border border-ivory-200 text-charcoal-600 hover:bg-ivory-200 shrink-0 transition"
-                title={L('취소', 'キャンセル', 'Cancel')}
-              >
-                <X className="w-4 h-4" aria-hidden="true" />
-              </button>
+                {dispTitle}
+              </span>
+              {checked && isSharedMode && checkedByName && (
+                <span className="px-1.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-[10px] font-bold text-emerald-800 shrink-0">
+                  {checkedByName}
+                </span>
+              )}
             </div>
-          ) : (
-            <>
-              <div className="flex-1 min-w-0 space-y-1">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span
-                    className={`text-xs font-semibold break-words leading-snug ${
-                      checked ? 'line-through text-charcoal-400' : 'text-charcoal-900'
-                    }`}
-                  >
-                    {dispTitle}
-                  </span>
-                  {checked && isSharedMode && checkedByName && (
-                    <span className="px-1.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-[10px] font-bold text-emerald-800 shrink-0">
-                      {checkedByName}
-                    </span>
-                  )}
-                </div>
-                {showTrans && (
-                  <TranslateButton
-                    visible={showTrans}
-                    translated={isTranslated}
-                    loading={translator.isTranslating(transKey)}
-                    error={translator.getError(transKey)}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      void translator.toggleTranslate(
-                        transKey,
-                        { title: item.title },
-                        'todo-checklist-item'
-                      );
-                    }}
-                  />
-                )}
-              </div>
 
-              <div className="flex items-center gap-1.5 shrink-0">
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => startEdit(item.id, item.title)}
+                aria-label={L('수정', '編集', 'Edit')}
+                className="w-9 h-9 inline-flex items-center justify-center rounded-lg border border-ivory-200 bg-white text-charcoal-600 hover:text-forest-800 hover:bg-ivory-100 hover:border-ivory-300 disabled:opacity-40 transition-colors"
+                title={L('수정', '編集', 'Edit')}
+              >
+                <Edit2 className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => void handleDelete(item.id)}
+                aria-label={L('삭제', '削除', 'Delete')}
+                className="w-9 h-9 inline-flex items-center justify-center rounded-lg border border-ivory-200 bg-white text-charcoal-500 hover:text-rose-700 hover:bg-rose-50 hover:border-rose-200 disabled:opacity-40 transition-colors"
+                title={L('삭제', '削除', 'Delete')}
+              >
+                <Trash2 className="w-4 h-4" />
+              </button>
+              {canDrag && (
                 <button
                   type="button"
                   disabled={isBusy}
-                  onClick={() => startEdit(item.id, item.title)}
-                  aria-label={L('수정', '編集', 'Edit')}
-                  className="w-9 h-9 inline-flex items-center justify-center rounded-lg border border-ivory-200 bg-white text-charcoal-600 hover:text-forest-800 hover:bg-ivory-100 hover:border-ivory-300 disabled:opacity-40 transition"
-                  title={L('수정', '編集', 'Edit')}
+                  {...drag.getHandleProps(itemKey, uncheckedIdx)}
+                  aria-label={L('드래그하여 순서 이동', 'ドラッグして並び替え', 'Drag to reorder')}
+                  title={L('꾹 눌러 드래그로 순서 이동', 'ドラッグで並び替え', 'Drag to reorder')}
+                  className="w-9 h-9 inline-flex items-center justify-center rounded-lg border border-ivory-300 bg-ivory-50 text-charcoal-500 hover:text-forest-800 hover:bg-ivory-100 cursor-grab active:cursor-grabbing select-none disabled:opacity-40 transition-colors"
                 >
-                  <Edit2 className="w-4 h-4" />
+                  <GripVertical className="w-[18px] h-[18px]" />
                 </button>
-                <button
-                  type="button"
-                  disabled={isBusy}
-                  onClick={() => void handleDelete(item.id)}
-                  aria-label={L('삭제', '削除', 'Delete')}
-                  className="w-9 h-9 inline-flex items-center justify-center rounded-lg border border-ivory-200 bg-white text-charcoal-500 hover:text-rose-700 hover:bg-rose-50 hover:border-rose-200 disabled:opacity-40 transition"
-                  title={L('삭제', '削除', 'Delete')}
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
-                {canDrag && (
-                  <button
-                    type="button"
-                    disabled={isBusy}
-                    {...drag.getHandleProps(itemKey, uncheckedIdx)}
-                    aria-label={L('드래그하여 순서 이동', 'ドラッグして並び替え', 'Drag to reorder')}
-                    title={L('꾹 눌러 드래그로 순서 이동', 'ドラッグで並び替え', 'Drag to reorder')}
-                    className="w-9 h-9 inline-flex items-center justify-center rounded-lg border border-ivory-300 bg-ivory-50 text-charcoal-500 hover:text-forest-800 hover:bg-ivory-100 cursor-grab active:cursor-grabbing select-none disabled:opacity-40 transition"
-                  >
-                    <GripVertical className="w-[18px] h-[18px]" />
-                  </button>
-                )}
-              </div>
-            </>
-          )}
-        </div>
-        {!checked &&
-          drag.shouldShowDropLineAfterLast(uncheckedIdx, displayedUnchecked.length) && (
-            <DropIndicatorLine />
-          )}
-      </React.Fragment>
+              )}
+            </div>
+          </>
+        )}
+      </div>
     );
   };
 
@@ -496,7 +464,7 @@ export const TodoChecklistSection: React.FC<TodoChecklistSectionProps> = ({
           <button
             type="submit"
             disabled={adding || !newTitle.trim()}
-            className="inline-flex items-center gap-1 px-3 py-2 rounded-lg bg-forest-800 hover:bg-forest-900 disabled:opacity-45 text-white text-xs font-bold shrink-0 transition"
+            className="inline-flex items-center gap-1 px-3 py-2 rounded-lg bg-forest-800 hover:bg-forest-900 disabled:opacity-45 text-white text-xs font-bold shrink-0 transition-colors"
           >
             <Plus className="w-4 h-4" />
             <span>{L('추가', '追加', 'Add')}</span>
@@ -540,13 +508,15 @@ export const TodoChecklistSection: React.FC<TodoChecklistSectionProps> = ({
               width: drag.floatingRect.width,
               zIndex: 9999,
             }}
-            className="pointer-events-none flex items-center gap-2 px-2 py-2 rounded-xl border-2 border-forest-600 bg-white shadow-xl text-charcoal-900"
+            className="pointer-events-none flex items-center gap-2 px-2 py-2 rounded-xl border-2 border-forest-600 bg-white shadow-xl scale-[1.015] text-charcoal-900"
           >
             <span className="w-8 h-8 flex items-center justify-center shrink-0">
               <span className="w-5 h-5 rounded-md border-2 border-charcoal-300 bg-white" />
             </span>
             <span className="flex-1 min-w-0 text-xs font-bold break-words leading-snug line-clamp-2">
-              {draggingEntry.item.title}
+              {getTranslatedItemTitle
+                ? getTranslatedItemTitle(draggingEntry.item.id, draggingEntry.item.title)
+                : draggingEntry.item.title}
             </span>
             <span className="w-9 h-9 inline-flex items-center justify-center rounded-lg bg-forest-700 text-white shrink-0">
               <GripVertical className="w-[18px] h-[18px]" />

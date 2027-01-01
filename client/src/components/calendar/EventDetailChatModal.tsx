@@ -281,8 +281,14 @@ export const EventDetailChatModal: React.FC<EventDetailChatModalProps> = ({
   const eventReminders = resolveEventRemindersList(event);
 
   const evTransKey = event ? `cal-ev-${event.id}` : 'cal-ev-none';
+  const todoChecklistItems = event?.todo_checklist_items || [];
   const showEventTranslate = event
-    ? translator.shouldShowButton(event.title, event.location, event.description)
+    ? translator.shouldShowButton(
+        event.title,
+        event.location,
+        event.description,
+        ...todoChecklistItems.map((ci) => ci.title)
+      )
     : false;
   const displayTitle = event ? translator.getText(evTransKey, 'title', event.title) : '';
   const displayLocation = event ? translator.getText(evTransKey, 'location', event.location) : '';
@@ -355,11 +361,15 @@ export const EventDetailChatModal: React.FC<EventDetailChatModalProps> = ({
                 error={translator.getError(evTransKey)}
                 onClick={(e) => {
                   e.stopPropagation();
-                  void translator.toggleTranslate(
-                    evTransKey,
-                    { title: event.title, location: event.location, description: event.description },
-                    'shared-calendar-event'
-                  );
+                  const fields: Record<string, string | null | undefined> = {
+                    title: event.title,
+                    location: event.location,
+                    description: event.description,
+                  };
+                  for (const ci of event.todo_checklist_items || []) {
+                    fields[`todo_chk_${ci.id}`] = ci.title;
+                  }
+                  void translator.toggleTranslate(evTransKey, fields, 'shared-calendar-event');
                 }}
               />
             </div>
@@ -841,6 +851,9 @@ export const EventDetailChatModal: React.FC<EventDetailChatModalProps> = ({
                 event={event}
                 occurrenceDate={effectiveOccDate}
                 currentUserId={user?.id}
+                getTranslatedItemTitle={(itemId, originalTitle) =>
+                  translator.getText(evTransKey, `todo_chk_${itemId}`, originalTitle)
+                }
                 onEventUpdated={(nextEvent, parentTransition) => {
                   setEvent(nextEvent);
                   if (parentTransition && parentTransition !== 'UNCHANGED') {

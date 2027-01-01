@@ -1,17 +1,89 @@
+import type React from 'react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { triggerHaptic } from '../utils/nativeBridge';
 
-export function computeDropTargetIndex(
+export interface RowSnapshot {
+  top: number;
+  height: number;
+}
+
+/**
+ * Given untransformed rest-state row snapshots, the scroll delta since drag start,
+ * and the current vertical center of the dragged card, computes the target index (0..n-1)
+ * without ever reading transformed DOM positions (eliminating height-mismatch oscillation).
+ */
+export function computeTargetIndexFromCenters(
+  snapshots: readonly RowSnapshot[],
   fromIndex: number,
-  insertSlot: number,
-  length: number
+  draggedCenterY: number,
+  scrollDelta: number
 ): number {
-  if (length <= 1 || fromIndex < 0 || fromIndex >= length || insertSlot < 0) {
-    return fromIndex;
+  const n = snapshots.length;
+  if (n <= 1 || fromIndex < 0 || fromIndex >= n) return fromIndex;
+
+  let countAbove = 0;
+  for (let i = 0; i < n; i++) {
+    if (i === fromIndex) continue;
+    const restMidY = snapshots[i].top + snapshots[i].height / 2 - scrollDelta;
+    if (restMidY < draggedCenterY) {
+      countAbove++;
+    }
   }
-  const clampedSlot = Math.max(0, Math.min(length, insertSlot));
-  const raw = clampedSlot > fromIndex ? clampedSlot - 1 : clampedSlot;
-  return Math.max(0, Math.min(length - 1, raw));
+  return Math.max(0, Math.min(n - 1, countAbove));
+}
+
+/**
+ * Computes exact subpixel Y translation for each row while dragging `fromIndex` -> `toIndex`,
+ * opening a clean empty gap of exact dragged-item height at `toIndex` while smoothly shifting
+ * displaced neighbor cards up or down.
+ */
+export function computeRowShiftY(
+  snapshots: readonly RowSnapshot[],
+  gapPx: number,
+  fromIndex: number,
+  toIndex: number,
+  rowIndex: number
+): number {
+  const n = snapshots.length;
+  if (
+    n <= 1 ||
+    fromIndex < 0 ||
+    fromIndex >= n ||
+    toIndex < 0 ||
+    toIndex >= n ||
+    rowIndex < 0 ||
+    rowIndex >= n ||
+    fromIndex === toIndex
+  ) {
+    return 0;
+  }
+
+  const draggedHeight = snapshots[fromIndex].height;
+  const draggedStride = draggedHeight + gapPx;
+
+  if (rowIndex === fromIndex) {
+    // Move the empty placeholder pocket to the exact opened gap at `toIndex`
+    if (toIndex < fromIndex) {
+      return snapshots[toIndex].top - snapshots[fromIndex].top;
+    }
+    const targetSnap = snapshots[toIndex];
+    const gapTop = targetSnap.top + targetSnap.height - draggedHeight;
+    return gapTop - snapshots[fromIndex].top;
+  }
+
+  if (toIndex < fromIndex) {
+    // Dragging UP: rows in [toIndex .. fromIndex - 1] glide DOWN to open space above
+    if (rowIndex >= toIndex && rowIndex < fromIndex) {
+      return draggedStride;
+    }
+    return 0;
+  }
+
+  // Dragging DOWN: rows in [fromIndex + 1 .. toIndex] glide UP to open space below
+  if (rowIndex > fromIndex && rowIndex <= toIndex) {
+    return -draggedStride;
+  }
+  return 0;
 }
 
 export function reorderArray<T>(list: readonly T[], fromIndex: number, toIndex: number): T[] {
@@ -59,11 +131,22 @@ function findScrollableAncestor(el: HTMLElement | null): HTMLElement | null {
   return null;
 }
 
+function getCurrentScrollY(scrollParent: HTMLElement | null): number {
+  return scrollParent ? scrollParent.scrollTop : window.scrollY;
+}
+
+function prefersReducedMotion(): boolean {
+  try {
+    return window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches ?? false;
+  } catch {
+    return false;
+  }
+}
+
 /**
- * Zero-dependency touch + mouse vertical drag-and-drop reorder hook.
- * Uses Pointer Events attached to a dedicated drag handle (`touch-action: none`)
- * so normal vertical scrolling on list text continues to work on mobile while
- * dragging the handle smoothly reorders across long scrollable lists with edge auto-scroll.
+ * Zero-dependency touch + mouse vertical drag-and-drop reorder hook with smooth
+ * live card displacement: as the user drags a card, surrounding cards glide smoothly
+ * out of the way to open an empty drop pocket at the target slot.
  */
 export function useVerticalPointerDragReorder({
   itemKeys,
@@ -72,7 +155,7 @@ export function useVerticalPointerDragReorder({
 }: UseVerticalPointerDragReorderOptions) {
   const [draggingKey, setDraggingKey] = useState<string | null>(null);
   const [draggingIndex, setDraggingIndex] = useState<number>(-1);
-  const [insertSlot, setInsertSlot] = useState<number>(-1);
+  const [targetIndex, setTargetIndex] = useState<number>(-1);
   const [floatingRect, setFloatingRect] = useState<FloatingDragRect | null>(null);
 
   const rowRefs = useRef<Map<string, HTMLElement>>(new Map());
@@ -81,6 +164,10 @@ export function useVerticalPointerDragReorder({
 
   const onReorderRef = useRef(onReorder);
   onReorderRef.current = onReorder;
+
+  const snapshotsRef = useRef<RowSnapshot[]>([]);
+  const gapPxRef = useRef<number>(6);
+  const reducedMotionRef = useRef<boolean>(false);
 
   const activeDragRef = useRef<{
     pointerId: number;
@@ -91,25 +178,12 @@ export function useVerticalPointerDragReorder({
     width: number;
     height: number;
     lastClientY: number;
-    lastSlot: number;
+    lastTargetIndex: number;
     scrollParent: HTMLElement | null;
+    initialScrollY: number;
     rafId: number | null;
     prevUserSelect: string;
   } | null>(null);
-
-  const computeInsertSlot = useCallback((clientY: number): number => {
-    const keys = itemKeysRef.current;
-    let slot = 0;
-    for (let i = 0; i < keys.length; i++) {
-      const el = rowRefs.current.get(keys[i]);
-      if (!el) continue;
-      const rect = el.getBoundingClientRect();
-      if (clientY > rect.top + rect.height / 2) {
-        slot = i + 1;
-      }
-    }
-    return slot;
-  }, []);
 
   const cleanupDrag = useCallback(() => {
     const drag = activeDragRef.current;
@@ -120,9 +194,10 @@ export function useVerticalPointerDragReorder({
       document.body.style.userSelect = drag.prevUserSelect;
       activeDragRef.current = null;
     }
+    snapshotsRef.current = [];
     setDraggingKey(null);
     setDraggingIndex(-1);
-    setInsertSlot(-1);
+    setTargetIndex(-1);
     setFloatingRect(null);
   }, []);
 
@@ -151,7 +226,8 @@ export function useVerticalPointerDragReorder({
 
   const startDrag = useCallback(
     (key: string, index: number, e: React.PointerEvent) => {
-      if (disabled || itemKeysRef.current.length <= 1) return;
+      const keys = itemKeysRef.current;
+      if (disabled || keys.length <= 1) return;
       if (e.pointerType === 'mouse' && e.button !== 0) return;
 
       const rowEl = rowRefs.current.get(key);
@@ -160,13 +236,34 @@ export function useVerticalPointerDragReorder({
       e.preventDefault();
       e.stopPropagation();
 
+      // Snapshot every row's untransformed geometry at drag start
+      const snaps: RowSnapshot[] = [];
+      for (let i = 0; i < keys.length; i++) {
+        const el = rowRefs.current.get(keys[i]);
+        if (!el) return;
+        const r = el.getBoundingClientRect();
+        snaps.push({ top: r.top, height: r.height });
+      }
+      snapshotsRef.current = snaps;
+
+      // Measure actual inter-row vertical gap (e.g. Tailwind space-y-1.5 = 6px)
+      let measuredGap = 6;
+      if (snaps.length >= 2) {
+        const diff = snaps[1].top - (snaps[0].top + snaps[0].height);
+        if (Number.isFinite(diff) && diff >= 0 && diff <= 32) {
+          measuredGap = diff;
+        }
+      }
+      gapPxRef.current = measuredGap;
+      reducedMotionRef.current = prefersReducedMotion();
+
       const rect = rowEl.getBoundingClientRect();
       const offsetY = Math.max(0, Math.min(rect.height, e.clientY - rect.top));
       const scrollParent = findScrollableAncestor(rowEl);
+      const initialScrollY = getCurrentScrollY(scrollParent);
       const prevUserSelect = document.body.style.userSelect;
       document.body.style.userSelect = 'none';
 
-      const initialSlot = index;
       activeDragRef.current = {
         pointerId: e.pointerId,
         key,
@@ -176,15 +273,16 @@ export function useVerticalPointerDragReorder({
         width: rect.width,
         height: rect.height,
         lastClientY: e.clientY,
-        lastSlot: initialSlot,
+        lastTargetIndex: index,
         scrollParent,
+        initialScrollY,
         rafId: null,
         prevUserSelect,
       };
 
       setDraggingKey(key);
       setDraggingIndex(index);
-      setInsertSlot(initialSlot);
+      setTargetIndex(index);
       setFloatingRect({
         top: rect.top,
         left: rect.left,
@@ -197,16 +295,25 @@ export function useVerticalPointerDragReorder({
         const drag = activeDragRef.current;
         if (!drag) return;
         drag.lastClientY = clientY;
+        const floatingTop = clientY - drag.offsetY;
         setFloatingRect({
-          top: clientY - drag.offsetY,
+          top: floatingTop,
           left: drag.left,
           width: drag.width,
           height: drag.height,
         });
-        const nextSlot = computeInsertSlot(clientY);
-        if (nextSlot !== drag.lastSlot) {
-          drag.lastSlot = nextSlot;
-          setInsertSlot(nextSlot);
+
+        const scrollDelta = getCurrentScrollY(drag.scrollParent) - drag.initialScrollY;
+        const draggedCenterY = floatingTop + drag.height / 2;
+        const nextTarget = computeTargetIndexFromCenters(
+          snapshotsRef.current,
+          drag.fromIndex,
+          draggedCenterY,
+          scrollDelta
+        );
+        if (nextTarget !== drag.lastTargetIndex) {
+          drag.lastTargetIndex = nextTarget;
+          setTargetIndex(nextTarget);
           triggerHaptic('light');
         }
       };
@@ -282,16 +389,22 @@ export function useVerticalPointerDragReorder({
         window.removeEventListener('touchmove', handleTouchMove);
 
         const fromIdx = drag.fromIndex;
-        const finalSlot = commit ? computeInsertSlot(ev.clientY) : drag.fromIndex;
-        const total = itemKeysRef.current.length;
+        const scrollDelta = getCurrentScrollY(drag.scrollParent) - drag.initialScrollY;
+        const finalCenterY = ev.clientY - drag.offsetY + drag.height / 2;
+        const toIdx = commit
+          ? computeTargetIndexFromCenters(
+              snapshotsRef.current,
+              fromIdx,
+              finalCenterY,
+              scrollDelta
+            )
+          : fromIdx;
+
         cleanupDrag();
 
-        if (commit) {
-          const toIdx = computeDropTargetIndex(fromIdx, finalSlot, total);
-          if (toIdx !== fromIdx) {
-            triggerHaptic('medium');
-            onReorderRef.current(fromIdx, toIdx);
-          }
+        if (commit && toIdx !== fromIdx) {
+          triggerHaptic('medium');
+          onReorderRef.current(fromIdx, toIdx);
         }
       };
 
@@ -303,7 +416,7 @@ export function useVerticalPointerDragReorder({
       window.addEventListener('pointercancel', handlePointerCancel);
       window.addEventListener('touchmove', handleTouchMove, { passive: false });
     },
-    [disabled, computeInsertSlot, cleanupDrag]
+    [disabled, cleanupDrag]
   );
 
   const getHandleProps = useCallback(
@@ -316,33 +429,38 @@ export function useVerticalPointerDragReorder({
 
   const isDragging = draggingKey !== null;
 
-  const shouldShowDropLineBefore = useCallback(
-    (index: number): boolean => {
-      if (!isDragging || insertSlot < 0) return false;
-      if (insertSlot !== index) return false;
-      return insertSlot !== draggingIndex && insertSlot !== draggingIndex + 1;
+  const getRowStyle = useCallback(
+    (rowIndex: number): React.CSSProperties | undefined => {
+      if (!isDragging || rowIndex < 0) return undefined;
+      const shiftY = computeRowShiftY(
+        snapshotsRef.current,
+        gapPxRef.current,
+        draggingIndex,
+        targetIndex,
+        rowIndex
+      );
+      const isDraggedPlaceholder = rowIndex === draggingIndex;
+      return {
+        transform: `translate3d(0, ${shiftY}px, 0)`,
+        transition: reducedMotionRef.current
+          ? 'none'
+          : isDraggedPlaceholder
+            ? 'transform 180ms cubic-bezier(0.22, 1, 0.36, 1)'
+            : 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)',
+        willChange: 'transform',
+      };
     },
-    [isDragging, insertSlot, draggingIndex]
-  );
-
-  const shouldShowDropLineAfterLast = useCallback(
-    (index: number, total: number): boolean => {
-      if (!isDragging || insertSlot < 0) return false;
-      if (index !== total - 1 || insertSlot !== total) return false;
-      return draggingIndex !== total - 1;
-    },
-    [isDragging, insertSlot, draggingIndex]
+    [isDragging, draggingIndex, targetIndex]
   );
 
   return {
     draggingKey,
     draggingIndex,
-    insertSlot,
+    targetIndex,
     floatingRect,
     isDragging,
     setRowRef,
     getHandleProps,
-    shouldShowDropLineBefore,
-    shouldShowDropLineAfterLast,
+    getRowStyle,
   };
 }

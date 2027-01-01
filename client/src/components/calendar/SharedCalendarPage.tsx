@@ -545,7 +545,7 @@ const CalendarMonthPane = React.memo<CalendarMonthPaneProps>(
                                     if (clProg.totalCount === 0) return null;
                                     return (
                                       <span
-                                        className="shrink-0 inline-flex items-center gap-0.5 text-[9px] px-1 rounded bg-black/15 opacity-95 tabular-nums"
+                                        className="hidden sm:inline-flex shrink-0 items-center gap-0.5 text-[9px] px-1 rounded bg-black/15 opacity-95 tabular-nums"
                                         title={`${clProg.checkedCount}/${clProg.totalCount}`}
                                       >
                                         <ListChecks className="w-2.5 h-2.5" />
@@ -558,7 +558,7 @@ const CalendarMonthPane = React.memo<CalendarMonthPaneProps>(
                                   if ((ev.sub_event_count || 0) <= 0) return null;
                                   return (
                                     <span
-                                      className="shrink-0 inline-flex items-center gap-0.5 text-[9px] px-1 rounded bg-black/15 opacity-95"
+                                      className="hidden sm:inline-flex shrink-0 items-center gap-0.5 text-[9px] px-1 rounded bg-black/15 opacity-95"
                                       title={`${ev.sub_event_done_count || 0}/${ev.sub_event_count}`}
                                     >
                                       <ListChecks className="w-2.5 h-2.5" />

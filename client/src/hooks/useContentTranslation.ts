@@ -244,20 +244,24 @@ export function useContentTranslation() {
 
       setLoadingMap((prev) => ({ ...prev, [itemId]: true }));
       try {
-        const resp = await api.post<TranslateApiResponse>('/translate', {
-          targetLang: language,
-          context,
-          items: missingForApi.map((m) => ({
-            key: m.key,
-            text: m.text,
-            format: m.format,
-          })),
-        });
+        const CHUNK_SIZE = 50;
+        for (let i = 0; i < missingForApi.length; i += CHUNK_SIZE) {
+          const chunk = missingForApi.slice(i, i + CHUNK_SIZE);
+          const resp = await api.post<TranslateApiResponse>('/translate', {
+            targetLang: language,
+            context,
+            items: chunk.map((m) => ({
+              key: m.key,
+              text: m.text,
+              format: m.format,
+            })),
+          });
 
-        for (const reqItem of missingForApi) {
-          const translated = resp?.results?.[reqItem.key]?.text ?? reqItem.text;
-          setCachedTranslation(language, reqItem.format, reqItem.text, translated);
-          resolvedFields[reqItem.key] = { source: reqItem.text, translated };
+          for (const reqItem of chunk) {
+            const translated = resp?.results?.[reqItem.key]?.text ?? reqItem.text;
+            setCachedTranslation(language, reqItem.format, reqItem.text, translated);
+            resolvedFields[reqItem.key] = { source: reqItem.text, translated };
+          }
         }
 
         setItems((prev) => ({
