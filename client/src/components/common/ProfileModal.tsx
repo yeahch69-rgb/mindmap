@@ -166,11 +166,46 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
     projectId: string | null;
     lastSyncedAt: string | null;
     snapshotGenerationCount?: number;
+    recentSnapshotCount?: number;
+    dailySnapshotCount?: number;
+    rtdbMirrorEnabled?: boolean;
+    rtdbMirrorStatus?: 'ACTIVE' | 'UNCONFIGURED' | 'ERROR';
+    rtdbMirrorMessage?: string;
     message: string;
   } | null>(null);
   const [isSyncBusy, setIsSyncBusy] = useState(false);
   const [isDbFileBusy, setIsDbFileBusy] = useState(false);
   const dbRestoreInputRef = useRef<HTMLInputElement | null>(null);
+  const [pitrOpen, setPitrOpen] = useState(false);
+  const [pitrTab, setPitrTab] = useState<'daily' | 'recent'>('daily');
+  const [pitrLoading, setPitrLoading] = useState(false);
+  const [pitrRestoringId, setPitrRestoringId] = useState<string | null>(null);
+  const [pitrSnapshots, setPitrSnapshots] = useState<{
+    activeGenerationId: string | null;
+    source: string;
+    recent: Array<{
+      generationId: string;
+      updatedAt: string;
+      dayKey: string;
+      userCount: number;
+      projectCount: number;
+      eventCount: number;
+      thoughtCount: number;
+      compressedSizeBytes: number;
+      reason: string;
+    }>;
+    daily: Array<{
+      generationId: string;
+      updatedAt: string;
+      dayKey: string;
+      userCount: number;
+      projectCount: number;
+      eventCount: number;
+      thoughtCount: number;
+      compressedSizeBytes: number;
+      reason: string;
+    }>;
+  } | null>(null);
 
   // PWA standalone check
   const [isStandalone, setIsStandalone] = useState(false);
@@ -2430,11 +2465,32 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
 
                   <p className="text-[11px] text-charcoal-600 leading-relaxed">{cloudSync.message}</p>
 
-                  {/* Direct SQLite (.db) File Download / Restore */}
+                  {cloudSync.rtdbMirrorMessage && (
+                    <div
+                      className={`px-2.5 py-1.5 rounded-lg border text-[11px] leading-relaxed ${
+                        cloudSync.rtdbMirrorStatus === 'ACTIVE'
+                          ? 'bg-emerald-50/70 border-emerald-200 text-emerald-900'
+                          : cloudSync.rtdbMirrorStatus === 'ERROR'
+                            ? 'bg-rose-50/70 border-rose-200 text-rose-800'
+                            : 'bg-white border-ivory-200 text-charcoal-600'
+                      }`}
+                    >
+                      <span className="font-bold mr-1">
+                        {cloudSync.rtdbMirrorStatus === 'ACTIVE'
+                          ? L('RTDB 이중화:', 'RTDB二重化:', 'RTDB Mirror:')
+                          : cloudSync.rtdbMirrorStatus === 'ERROR'
+                            ? L('RTDB 오류:', 'RTDBエラー:', 'RTDB Error:')
+                            : L('RTDB 이중화:', 'RTDB二重化:', 'RTDB Mirror:')}
+                      </span>
+                      {cloudSync.rtdbMirrorMessage}
+                    </div>
+                  )}
+
+                  {/* Direct SQLite (.db) File Download / Restore + PITR History */}
                   <div className="pt-2 border-t border-ivory-200 flex flex-wrap items-center gap-2">
                     <button
                       type="button"
-                      disabled={isDbFileBusy || isSyncBusy}
+                      disabled={isDbFileBusy || isSyncBusy || Boolean(pitrRestoringId)}
                       onClick={async () => {
                         setIsDbFileBusy(true);
                         try {
@@ -2464,11 +2520,12 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                           a.remove();
                           setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
                           const users = res.headers.get('X-Backup-Users');
+                          const events = res.headers.get('X-Backup-Events');
                           const projects = res.headers.get('X-Backup-Projects');
                           setPushFeedback({
                             type: 'ok',
                             text: L(
-                              `SQLite 백업 파일을 다운로드했습니다 (${filename}${users ? ` · 사용자 ${users}명, 프로젝트 ${projects || 0}개` : ''}).`,
+                              `SQLite 백업 파일을 다운로드했습니다 (${filename}${users ? ` · 사용자 ${users}명, 일정 ${events || 0}개, 프로젝트 ${projects || 0}개` : ''}).`,
                               `SQLiteバックアップをダウンロードしました (${filename})。`,
                               `Downloaded SQLite backup (${filename}).`
                             ),
@@ -2513,7 +2570,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                           fd.append('file', file);
                           const res = await api.upload<{
                             ok: boolean;
-                            restored: { userCount: number; projectCount: number; sizeBytes: number };
+                            restored: { userCount: number; projectCount: number; eventCount?: number; sizeBytes: number };
                             cloudBackedUp: boolean;
                             status: any;
                           }>('/system/cloud-sync/restore', fd);
@@ -2521,9 +2578,9 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                           setPushFeedback({
                             type: 'ok',
                             text: L(
-                              `DB 복원 완료 (사용자 ${res.restored.userCount}명, 프로젝트 ${res.restored.projectCount}개)${res.cloudBackedUp ? ' · 클라우드 백업 반영됨' : ''}. 잠시 후 새로고침합니다.`,
-                              `DB復元完了（ユーザー${res.restored.userCount}名・プロジェクト${res.restored.projectCount}件）。まもなく再読み込みします。`,
-                              `DB restored (${res.restored.userCount} users, ${res.restored.projectCount} projects). Reloading...`
+                              `DB 복원 완료 (사용자 ${res.restored.userCount}명, 일정 ${res.restored.eventCount ?? 0}개, 프로젝트 ${res.restored.projectCount}개)${res.cloudBackedUp ? ' · 클라우드 백업 반영됨' : ''}. 잠시 후 새로고침합니다.`,
+                              `DB復元完了（ユーザー${res.restored.userCount}名・予定${res.restored.eventCount ?? 0}件）。まもなく再読み込みします。`,
+                              `DB restored (${res.restored.userCount} users, ${res.restored.eventCount ?? 0} events). Reloading...`
                             ),
                           });
                           setTimeout(() => {
@@ -2542,14 +2599,275 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
 
                     <button
                       type="button"
-                      disabled={isDbFileBusy || isSyncBusy}
+                      disabled={isDbFileBusy || isSyncBusy || Boolean(pitrRestoringId)}
                       onClick={() => dbRestoreInputRef.current?.click()}
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-300 text-[11px] font-bold text-amber-950 disabled:opacity-50 transition"
                     >
                       <Upload className="w-3.5 h-3.5 text-amber-800" />
                       {L('SQLite DB 파일로 복원', 'SQLite DBファイルから復元', 'Restore from .db')}
                     </button>
+
+                    {cloudSync.enabled && (
+                      <button
+                        type="button"
+                        disabled={pitrLoading || isDbFileBusy || Boolean(pitrRestoringId)}
+                        onClick={async () => {
+                          const nextOpen = !pitrOpen;
+                          setPitrOpen(nextOpen);
+                          if (nextOpen) {
+                            setPitrLoading(true);
+                            try {
+                              const res = await api.get<{ snapshots: any; status?: any }>(
+                                '/system/cloud-sync/snapshots'
+                              );
+                              if (res?.snapshots) setPitrSnapshots(res.snapshots);
+                              if (res?.status) setCloudSync(res.status);
+                            } catch (err: any) {
+                              setPushFeedback({
+                                type: 'err',
+                                text:
+                                  err?.message ||
+                                  L('스냅샷 목록을 불러오지 못했습니다.', 'スナップショット一覧の取得に失敗しました。', 'Failed to load snapshots.'),
+                              });
+                            } finally {
+                              setPitrLoading(false);
+                            }
+                          }
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-forest-50 hover:bg-forest-100 border border-forest-300 text-[11px] font-bold text-forest-900 disabled:opacity-50 transition"
+                      >
+                        <RotateCcw className={`w-3.5 h-3.5 ${pitrLoading ? 'animate-spin' : ''}`} />
+                        {L('과거 시점 복원 (PITR)', '過去時点へ復元 (PITR)', 'Point-in-Time Restore')}
+                      </button>
+                    )}
                   </div>
+
+                  {pitrOpen && (
+                    <div className="pt-2 border-t border-ivory-200 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="inline-flex rounded-lg bg-white border border-ivory-300 p-0.5">
+                          <button
+                            type="button"
+                            onClick={() => setPitrTab('daily')}
+                            className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition ${
+                              pitrTab === 'daily'
+                                ? 'bg-forest-800 text-white'
+                                : 'text-charcoal-700 hover:bg-ivory-100'
+                            }`}
+                          >
+                            {L(
+                              `일별 보관 (${pitrSnapshots?.daily.length ?? 0}/30)`,
+                              `日別 (${pitrSnapshots?.daily.length ?? 0}/30)`,
+                              `Daily (${pitrSnapshots?.daily.length ?? 0}/30)`
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setPitrTab('recent')}
+                            className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition ${
+                              pitrTab === 'recent'
+                                ? 'bg-forest-800 text-white'
+                                : 'text-charcoal-700 hover:bg-ivory-100'
+                            }`}
+                          >
+                            {L(
+                              `최근 시점 (${pitrSnapshots?.recent.length ?? 0}/15)`,
+                              `直近 (${pitrSnapshots?.recent.length ?? 0}/15)`,
+                              `Recent (${pitrSnapshots?.recent.length ?? 0}/15)`
+                            )}
+                          </button>
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={pitrLoading}
+                          onClick={async () => {
+                            setPitrLoading(true);
+                            try {
+                              const res = await api.get<{ snapshots: any; status?: any }>(
+                                '/system/cloud-sync/snapshots'
+                              );
+                              if (res?.snapshots) setPitrSnapshots(res.snapshots);
+                              if (res?.status) setCloudSync(res.status);
+                            } finally {
+                              setPitrLoading(false);
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-white border border-ivory-300 text-[10px] font-bold text-charcoal-700 hover:bg-ivory-100 disabled:opacity-50"
+                        >
+                          <RefreshCw className={`w-3 h-3 ${pitrLoading ? 'animate-spin' : ''}`} />
+                          {L('새로고침', '更新', 'Refresh')}
+                        </button>
+                      </div>
+
+                      {pitrLoading && !pitrSnapshots ? (
+                        <p className="text-[11px] text-charcoal-500 py-2">
+                          {L('스냅샷 목록 불러오는 중...', '読み込み中...', 'Loading snapshots...')}
+                        </p>
+                      ) : (() => {
+                        const rows =
+                          pitrTab === 'daily'
+                            ? pitrSnapshots?.daily || []
+                            : pitrSnapshots?.recent || [];
+                        if (rows.length === 0) {
+                          return (
+                            <p className="text-[11px] text-charcoal-500 py-2">
+                              {L(
+                                '아직 보관된 시점 스냅샷이 없습니다. 다음 변경/백업부터 자동 누적됩니다.',
+                                'まだ保存されたスナップショットはありません。',
+                                'No snapshots recorded yet.'
+                              )}
+                            </p>
+                          );
+                        }
+                        return (
+                          <div className="max-h-60 overflow-y-auto space-y-1.5 pr-0.5">
+                            {rows.map((snap) => {
+                              const isCurrent = pitrSnapshots?.activeGenerationId === snap.generationId;
+                              const isBusy = pitrRestoringId === snap.generationId;
+                              const localTime = snap.updatedAt
+                                ? new Date(snap.updatedAt).toLocaleString('ko-KR', {
+                                    timeZone: 'Asia/Tokyo',
+                                    year: 'numeric',
+                                    month: '2-digit',
+                                    day: '2-digit',
+                                    hour: '2-digit',
+                                    minute: '2-digit',
+                                    second: '2-digit',
+                                    hour12: false,
+                                  })
+                                : snap.dayKey;
+
+                              return (
+                                <div
+                                  key={`${pitrTab}-${snap.generationId}`}
+                                  className="p-2.5 rounded-lg bg-white border border-ivory-200 flex flex-col gap-1.5"
+                                >
+                                  <div className="flex items-center justify-between gap-2">
+                                    <div className="flex items-center gap-1.5 min-w-0">
+                                      <span className="text-[11px] font-bold text-charcoal-900 tabular-nums truncate">
+                                        {localTime} (JST)
+                                      </span>
+                                      {isCurrent && (
+                                        <span className="px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold shrink-0">
+                                          {L('현재', '現在', 'Live')}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <span className="text-[10px] text-charcoal-500 shrink-0 tabular-nums">
+                                      {(snap.compressedSizeBytes / 1024).toFixed(1)} KB
+                                    </span>
+                                  </div>
+
+                                  <div className="flex flex-wrap items-center gap-1 text-[10px] font-semibold text-charcoal-700">
+                                    <span className="px-1.5 py-0.5 rounded bg-ivory-100">
+                                      {L(`계정 ${snap.userCount}명`, `アカウント ${snap.userCount}`, `Users ${snap.userCount}`)}
+                                    </span>
+                                    <span className="px-1.5 py-0.5 rounded bg-ivory-100">
+                                      {L(`일정 ${snap.eventCount}개`, `予定 ${snap.eventCount}`, `Events ${snap.eventCount}`)}
+                                    </span>
+                                    <span className="px-1.5 py-0.5 rounded bg-ivory-100">
+                                      {L(`메모 ${snap.thoughtCount}개`, `メモ ${snap.thoughtCount}`, `Notes ${snap.thoughtCount}`)}
+                                    </span>
+                                    <span className="px-1.5 py-0.5 rounded bg-ivory-100">
+                                      {L(`프로젝트 ${snap.projectCount}개`, `PJ ${snap.projectCount}`, `Projects ${snap.projectCount}`)}
+                                    </span>
+                                  </div>
+
+                                  <div className="flex items-center justify-end gap-1.5 pt-0.5">
+                                    <button
+                                      type="button"
+                                      disabled={Boolean(pitrRestoringId) || isDbFileBusy}
+                                      onClick={async () => {
+                                        try {
+                                          const token = getStoredToken();
+                                          const res = await fetch(
+                                            `/api/system/cloud-sync/snapshots/${encodeURIComponent(snap.generationId)}/download`,
+                                            {
+                                              method: 'GET',
+                                              headers: token ? { Authorization: `Bearer ${token}` } : {},
+                                            }
+                                          );
+                                          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                                          const blob = await res.blob();
+                                          const blobUrl = URL.createObjectURL(blob);
+                                          const a = document.createElement('a');
+                                          a.href = blobUrl;
+                                          a.download = `mindsync-pitr-${snap.dayKey}.db`;
+                                          document.body.appendChild(a);
+                                          a.click();
+                                          a.remove();
+                                          setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+                                        } catch (err: any) {
+                                          setPushFeedback({
+                                            type: 'err',
+                                            text: err?.message || L('스냅샷 다운로드 실패', 'ダウンロード失敗', 'Download failed'),
+                                          });
+                                        }
+                                      }}
+                                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-ivory-50 hover:bg-ivory-100 border border-ivory-300 text-[10px] font-bold text-charcoal-700 disabled:opacity-50"
+                                    >
+                                      <Download className="w-3 h-3" />
+                                      .db
+                                    </button>
+
+                                    <button
+                                      type="button"
+                                      disabled={Boolean(pitrRestoringId) || isDbFileBusy}
+                                      onClick={async () => {
+                                        const ok = window.confirm(
+                                          L(
+                                            `${localTime} (JST) 시점으로 DB를 되돌리시겠습니까?\n(계정 ${snap.userCount}명 · 일정 ${snap.eventCount}개 · 메모 ${snap.thoughtCount}개 · 프로젝트 ${snap.projectCount}개)\n복원 후 페이지가 새로고침됩니다.`,
+                                            `${localTime} (JST) の時点へ復元しますか？\n復元後ページが再読み込みされます。`,
+                                            `Restore database to ${localTime} (JST)?\nThe page will reload after restoring.`
+                                          )
+                                        );
+                                        if (!ok) return;
+
+                                        setPitrRestoringId(snap.generationId);
+                                        try {
+                                          const res = await api.post<{
+                                            ok: boolean;
+                                            restored: { userCount: number; eventCount: number; projectCount: number };
+                                            status: any;
+                                          }>('/system/cloud-sync/restore-snapshot', {
+                                            generationId: snap.generationId,
+                                          });
+                                          if (res?.status) setCloudSync(res.status);
+                                          setPushFeedback({
+                                            type: 'ok',
+                                            text: L(
+                                              `시점 복원 완료 (계정 ${res.restored.userCount}명 · 일정 ${res.restored.eventCount}개). 잠시 후 새로고침합니다.`,
+                                              `時点復元が完了しました。まもなく再読み込みします。`,
+                                              `Point-in-time restore complete. Reloading...`
+                                            ),
+                                          });
+                                          setTimeout(() => {
+                                            window.location.reload();
+                                          }, 1200);
+                                        } catch (err: any) {
+                                          setPushFeedback({
+                                            type: 'err',
+                                            text: err?.message || L('시점 복원에 실패했습니다.', '時点復元に失敗しました。', 'Restore failed.'),
+                                          });
+                                        } finally {
+                                          setPitrRestoringId(null);
+                                        }
+                                      }}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-amber-600 hover:bg-amber-700 text-white text-[10px] font-bold disabled:opacity-50"
+                                    >
+                                      <RotateCcw className={`w-3 h-3 ${isBusy ? 'animate-spin' : ''}`} />
+                                      {L('이 시점으로 복원', 'この時点へ復元', 'Restore')}
+                                    </button>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        );
+                      })()}
+                    </div>
+                  )}
                 </div>
               )}
             </div>

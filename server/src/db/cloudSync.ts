@@ -5,6 +5,7 @@ import zlib from 'zlib';
 import crypto from 'crypto';
 import Database from 'better-sqlite3';
 import { db, getDbPath, reloadDatabase } from './database.js';
+import { getJstDateStr } from '../utils/jstTime.js';
 
 interface ServiceAccountConfig {
   projectId: string;
@@ -19,12 +20,22 @@ export interface BackupHistoryEntry {
   compressedSizeBytes: number;
   userCount: number;
   projectCount: number;
+  eventCount: number;
+  thoughtCount: number;
+  spaceCount: number;
   sha256: string;
   updatedAt: string;
+  dayKey: string; // YYYY-MM-DD (JST)
   reason: string;
 }
 
-export type CloudRestoreStatus = 'NOT_RUN' | 'RESTORED' | 'NO_REMOTE_SNAPSHOT' | 'FAILED' | 'DISABLED' | 'NEEDS_SETUP';
+export type CloudRestoreStatus =
+  | 'NOT_RUN'
+  | 'RESTORED'
+  | 'NO_REMOTE_SNAPSHOT'
+  | 'FAILED'
+  | 'DISABLED'
+  | 'NEEDS_SETUP';
 
 export interface CloudSyncStatus {
   enabled: boolean;
@@ -37,12 +48,29 @@ export interface CloudSyncStatus {
   rawSizeBytes: number | null;
   compressedSizeBytes: number | null;
   snapshotGenerationCount: number;
+  recentSnapshotCount: number;
+  dailySnapshotCount: number;
+  rtdbMirrorEnabled: boolean;
+  rtdbMirrorStatus: 'ACTIVE' | 'UNCONFIGURED' | 'ERROR';
+  rtdbMirrorMessage: string;
   message: string;
 }
 
+export interface SqliteVerificationResult {
+  valid: boolean;
+  userCount: number;
+  projectCount: number;
+  eventCount: number;
+  thoughtCount: number;
+  spaceCount: number;
+  error?: string;
+}
+
 const FIRESTORE_COLLECTION = 'mindmap_cloud_db';
+const RTDB_ROOT_PATH = 'mindmap_cloud_db';
 const CHUNK_SIZE = 700_000; // Well under Firestore's 1 MiB document limit
-const MAX_BACKUP_GENERATIONS = 5;
+const MAX_RECENT_GENERATIONS = 15;
+const MAX_DAILY_GENERATIONS = 30;
 const RESTORE_RETRY_DELAYS_MS = [0, 1500, 3000, 5000];
 
 let cachedServiceAccount: ServiceAccountConfig | null | undefined = undefined;
@@ -59,6 +87,11 @@ const syncState: CloudSyncStatus = {
   rawSizeBytes: null,
   compressedSizeBytes: null,
   snapshotGenerationCount: 0,
+  recentSnapshotCount: 0,
+  dailySnapshotCount: 0,
+  rtdbMirrorEnabled: false,
+  rtdbMirrorStatus: 'UNCONFIGURED',
+  rtdbMirrorMessage: 'FIREBASE_DATABASE_URL 미설정 (설정 시 Realtime Database 이중화 백업 활성화)',
   message: 'Firebase 서비스 계정 설정 대기 중',
 };
 
@@ -72,7 +105,36 @@ function normalizePrivateKey(raw: string): string {
   return raw.replace(/\\n/g, '\n').trim();
 }
 
+function getRealtimeDatabaseUrl(): string | null {
+  const raw = (
+    process.env.FIREBASE_DATABASE_URL ||
+    process.env.FIREBASE_RTDB_URL ||
+    ''
+  ).trim();
+  if (!raw) return null;
+  if (!/^https:\/\/[a-z0-9.-]+/i.test(raw)) return null;
+  return raw.replace(/\/+$/, '');
+}
+
+function refreshRtdbMirrorConfigState(): string | null {
+  const url = getRealtimeDatabaseUrl();
+  if (!url) {
+    syncState.rtdbMirrorEnabled = false;
+    syncState.rtdbMirrorStatus = 'UNCONFIGURED';
+    syncState.rtdbMirrorMessage =
+      'FIREBASE_DATABASE_URL 미설정 (Render 환경변수에 Realtime Database URL 추가 시 이중화 자동 활성화)';
+    return null;
+  }
+  syncState.rtdbMirrorEnabled = true;
+  if (syncState.rtdbMirrorStatus === 'UNCONFIGURED') {
+    syncState.rtdbMirrorStatus = 'ACTIVE';
+    syncState.rtdbMirrorMessage = `Realtime Database 이중화 백업 연결됨 (${url})`;
+  }
+  return url;
+}
+
 function loadServiceAccountConfig(): ServiceAccountConfig | null {
+  refreshRtdbMirrorConfigState();
   if (cachedServiceAccount !== undefined) return cachedServiceAccount;
 
   if (process.env.DISABLE_CLOUD_SYNC === 'true') {
@@ -144,8 +206,13 @@ async function getGoogleAccessToken(sa: ServiceAccountConfig): Promise<string> {
   const claimSet = base64UrlEncode(
     JSON.stringify({
       iss: sa.clientEmail,
-      scope:
-        'https://www.googleapis.com/auth/cloud-platform https://www.googleapis.com/auth/datastore https://www.googleapis.com/auth/firebase.messaging',
+      scope: [
+        'https://www.googleapis.com/auth/cloud-platform',
+        'https://www.googleapis.com/auth/datastore',
+        'https://www.googleapis.com/auth/firebase.messaging',
+        'https://www.googleapis.com/auth/firebase.database',
+        'https://www.googleapis.com/auth/userinfo.email',
+      ].join(' '),
       aud: 'https://oauth2.googleapis.com/token',
       exp: nowSec + 3600,
       iat: nowSec,
@@ -219,6 +286,9 @@ export async function getFirebaseOAuthAccessToken(): Promise<{ projectId: string
   return { projectId: sa.projectId, accessToken };
 }
 
+// ---------------------------------------------------------------------------
+// Firestore REST helpers
+// ---------------------------------------------------------------------------
 function getFirestoreDocUrl(projectId: string, docId: string): string {
   return `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
     projectId
@@ -269,48 +339,151 @@ async function firestoreDeleteDoc(sa: ServiceAccountConfig, docId: string, token
   }
 }
 
+// ---------------------------------------------------------------------------
+// Firebase Realtime Database REST helpers (Optional Dual-Cloud Mirror)
+// ---------------------------------------------------------------------------
+async function rtdbGetJson(rtdbUrl: string, subPath: string, token: string): Promise<any> {
+  const res = await fetch(`${rtdbUrl}/${RTDB_ROOT_PATH}/${subPath}.json`, {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (res.status === 404) return null;
+  if (!res.ok) {
+    const txt = await res.text();
+    throw new Error(`RTDB GET ${subPath} failed (${res.status}): ${txt}`);
+  }
+  return await res.json();
+}
+
+async function rtdbPutJson(rtdbUrl: string, subPath: string, payload: unknown, token: string): Promise<void> {
+  const res = await fetch(`${rtdbUrl}/${RTDB_ROOT_PATH}/${subPath}.json`, {
+    method: 'PUT',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const txt = await res.text();
+    throw new Error(`RTDB PUT ${subPath} failed (${res.status}): ${txt}`);
+  }
+}
+
+async function rtdbDeletePath(rtdbUrl: string, subPath: string, token: string): Promise<void> {
+  const res = await fetch(`${rtdbUrl}/${RTDB_ROOT_PATH}/${subPath}.json`, {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok && res.status !== 404) {
+    const txt = await res.text();
+    throw new Error(`RTDB DELETE ${subPath} failed (${res.status}): ${txt}`);
+  }
+}
+
 function getChunkDocId(generationId: string | null | undefined, index: number): string {
   const gen = String(generationId || '').trim();
   return gen ? `snap_${gen}_chunk_${index}` : `chunk_${index}`;
 }
 
-function parseBackupHistory(fields: any): BackupHistoryEntry[] {
-  const raw = fields?.historyJson?.stringValue;
+function normalizeHistoryEntries(rawList: unknown): BackupHistoryEntry[] {
+  if (!Array.isArray(rawList)) return [];
+  const out: BackupHistoryEntry[] = [];
+  for (const entry of rawList) {
+    if (!entry || typeof entry !== 'object') continue;
+    const e = entry as any;
+    const generationId = String(e.generationId || '').trim();
+    const chunkCount = Math.max(1, parseInt(String(e.chunkCount || '1'), 10) || 1);
+    if (!generationId) continue;
+    const updatedAt = String(e.updatedAt || '');
+    const dayKey =
+      typeof e.dayKey === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(e.dayKey)
+        ? e.dayKey
+        : updatedAt
+          ? getJstDateStr(new Date(updatedAt))
+          : getJstDateStr(new Date());
+    out.push({
+      generationId,
+      chunkCount,
+      rawSizeBytes: Number(e.rawSizeBytes || 0),
+      compressedSizeBytes: Number(e.compressedSizeBytes || 0),
+      userCount: Number(e.userCount || 0),
+      projectCount: Number(e.projectCount || 0),
+      eventCount: Number(e.eventCount || 0),
+      thoughtCount: Number(e.thoughtCount || 0),
+      spaceCount: Number(e.spaceCount || 0),
+      sha256: String(e.sha256 || ''),
+      updatedAt,
+      dayKey,
+      reason: String(e.reason || ''),
+    });
+  }
+  return out;
+}
+
+function parseFirestoreHistoryField(fields: any, fieldName: string): BackupHistoryEntry[] {
+  const raw = fields?.[fieldName]?.stringValue;
   if (typeof raw !== 'string' || !raw.trim()) return [];
   try {
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
-      (entry: any) =>
-        entry &&
-        typeof entry.generationId === 'string' &&
-        entry.generationId.length > 0 &&
-        Number.isFinite(Number(entry.chunkCount)) &&
-        Number(entry.chunkCount) > 0
-    );
+    return normalizeHistoryEntries(JSON.parse(raw));
   } catch {
     return [];
   }
+}
+
+function mergeDailyHistory(
+  existingDaily: BackupHistoryEntry[],
+  newEntry: BackupHistoryEntry
+): { kept: BackupHistoryEntry[]; evicted: BackupHistoryEntry[] } {
+  const byDay = new Map<string, BackupHistoryEntry>();
+  for (const item of existingDaily) {
+    if (!byDay.has(item.dayKey)) {
+      byDay.set(item.dayKey, item);
+    }
+  }
+  // Replace today's daily marker with the newest good snapshot of today
+  const previousSameDay = byDay.get(newEntry.dayKey);
+  byDay.set(newEntry.dayKey, newEntry);
+
+  const sorted = Array.from(byDay.values()).sort((a, b) => b.dayKey.localeCompare(a.dayKey));
+  const kept = sorted.slice(0, MAX_DAILY_GENERATIONS);
+  const evicted = sorted.slice(MAX_DAILY_GENERATIONS);
+  if (previousSameDay && previousSameDay.generationId !== newEntry.generationId) {
+    evicted.push(previousSameDay);
+  }
+  return { kept, evicted };
 }
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-export function verifySqliteFile(filePath: string): {
-  valid: boolean;
-  userCount: number;
-  projectCount: number;
-  error?: string;
-} {
+function safeCountTable(conn: Database.Database, tableName: string): number {
   try {
-    if (!fs.existsSync(filePath)) {
-      return { valid: false, userCount: 0, projectCount: 0, error: 'File does not exist' };
-    }
+    const row = conn.prepare(`SELECT COUNT(*) as count FROM ${tableName}`).get() as
+      | { count?: number }
+      | undefined;
+    return Number(row?.count || 0);
+  } catch {
+    return 0;
+  }
+}
+
+export function verifySqliteFile(filePath: string): SqliteVerificationResult {
+  const emptyFail = (error: string): SqliteVerificationResult => ({
+    valid: false,
+    userCount: 0,
+    projectCount: 0,
+    eventCount: 0,
+    thoughtCount: 0,
+    spaceCount: 0,
+    error,
+  });
+
+  try {
+    if (!fs.existsSync(filePath)) return emptyFail('File does not exist');
     const stat = fs.statSync(filePath);
-    if (stat.size < 4096) {
-      return { valid: false, userCount: 0, projectCount: 0, error: 'SQLite file too small' };
-    }
+    if (stat.size < 4096) return emptyFail('SQLite file too small');
 
     const headerBuf = Buffer.alloc(16);
     const fd = fs.openSync(filePath, 'r');
@@ -318,7 +491,7 @@ export function verifySqliteFile(filePath: string): {
     fs.closeSync(fd);
 
     if (headerBuf.toString('utf8', 0, 15) !== 'SQLite format 3') {
-      return { valid: false, userCount: 0, projectCount: 0, error: 'Invalid SQLite header' };
+      return emptyFail('Invalid SQLite header');
     }
 
     const testDb = new Database(filePath, { readonly: true });
@@ -326,29 +499,34 @@ export function verifySqliteFile(filePath: string): {
       const integrity = testDb.pragma('integrity_check') as any[];
       if (!integrity || integrity[0]?.integrity_check !== 'ok') {
         testDb.close();
-        return { valid: false, userCount: 0, projectCount: 0, error: 'integrity_check failed' };
+        return emptyFail('integrity_check failed');
       }
 
-      const uRow = testDb.prepare('SELECT COUNT(*) as count FROM users').get() as {
-        count: number;
-      };
+      const uRow = testDb.prepare('SELECT COUNT(*) as count FROM users').get() as { count: number };
       const pRow = testDb.prepare('SELECT COUNT(*) as count FROM journal_projects').get() as {
         count: number;
       };
+      const eventCount = safeCountTable(testDb, 'calendar_events');
+      const thoughtCount = safeCountTable(testDb, 'shared_thoughts');
+      const spaceCount = safeCountTable(testDb, 'collab_spaces');
+
       testDb.close();
       return {
         valid: true,
         userCount: Number(uRow?.count || 0),
         projectCount: Number(pRow?.count || 0),
+        eventCount,
+        thoughtCount,
+        spaceCount,
       };
     } catch (innerErr: any) {
       try {
         testDb.close();
       } catch {}
-      return { valid: false, userCount: 0, projectCount: 0, error: innerErr.message };
+      return emptyFail(innerErr.message);
     }
   } catch (err: any) {
-    return { valid: false, userCount: 0, projectCount: 0, error: err.message };
+    return emptyFail(err.message);
   }
 }
 
@@ -361,20 +539,14 @@ export function getCloudRestoreStatus(): CloudRestoreStatus {
   return syncState.restoreStatus;
 }
 
-async function tryRestoreGeneration(
+// ---------------------------------------------------------------------------
+// Snapshot download & restore helpers (Firestore + RTDB fallback)
+// ---------------------------------------------------------------------------
+async function downloadFirestoreSnapshotBuffer(
   sa: ServiceAccountConfig,
   token: string,
-  meta: {
-    generationId: string | null;
-    chunkCount: number;
-    sha256: string;
-    updatedAt: string;
-  }
-): Promise<{
-  rawBuffer: Buffer;
-  gzBuffer: Buffer;
-  verification: { valid: true; userCount: number; projectCount: number };
-}> {
+  meta: { generationId: string | null; chunkCount: number; sha256: string }
+): Promise<{ rawBuffer: Buffer; gzBuffer: Buffer }> {
   const chunks = await Promise.all(
     Array.from({ length: meta.chunkCount }, async (_, i) => {
       const docId = getChunkDocId(meta.generationId, i);
@@ -397,32 +569,157 @@ async function tryRestoreGeneration(
     }
   }
 
+  return { rawBuffer, gzBuffer };
+}
+
+async function downloadRtdbSnapshotBuffer(
+  rtdbUrl: string,
+  token: string,
+  generationId: string,
+  expectedSha256: string
+): Promise<{ rawBuffer: Buffer; gzBuffer: Buffer }> {
+  const snap = await rtdbGetJson(rtdbUrl, `snapshots/${encodeURIComponent(generationId)}`, token);
+  const dataStr = snap?.dataBase64;
+  if (typeof dataStr !== 'string' || !dataStr) {
+    throw new Error(`Missing snapshot data in RTDB for gen=${generationId}`);
+  }
+  const gzBuffer = Buffer.from(dataStr, 'base64');
+  const rawBuffer = zlib.gunzipSync(gzBuffer);
+  const shaToCheck = expectedSha256 || String(snap?.sha256 || '');
+  if (shaToCheck) {
+    const actualSha = crypto.createHash('sha256').update(rawBuffer).digest('hex');
+    if (actualSha !== shaToCheck) {
+      throw new Error(`RTDB snapshot SHA-256 mismatch (expected ${shaToCheck}, got ${actualSha})`);
+    }
+  }
+  return { rawBuffer, gzBuffer };
+}
+
+async function applyVerifiedBufferToDatabase(
+  rawBuffer: Buffer,
+  afterReload?: () => void
+): Promise<SqliteVerificationResult> {
   const tempRestorePath = path.resolve(
     os.tmpdir(),
     `mindmap_cloud_restore_${Date.now()}_${Math.random().toString(36).slice(2, 7)}.db`
   );
+  const rollbackPath = path.resolve(
+    os.tmpdir(),
+    `mindmap_cloud_rollback_${Date.now()}_${Math.random().toString(36).slice(2, 7)}.db`
+  );
 
+  let hasRollback = false;
   try {
     fs.writeFileSync(tempRestorePath, rawBuffer);
     const verification = verifySqliteFile(tempRestorePath);
     if (!verification.valid) {
       throw new Error(`Restored DB failed verification: ${verification.error}`);
     }
-    reloadDatabase(tempRestorePath);
-    return {
-      rawBuffer,
-      gzBuffer,
-      verification: {
-        valid: true,
-        userCount: verification.userCount,
-        projectCount: verification.projectCount,
-      },
-    };
+
+    if (afterReload) {
+      try {
+        await db.backup(rollbackPath);
+        hasRollback = fs.existsSync(rollbackPath);
+      } catch {
+        hasRollback = false;
+      }
+    }
+
+    try {
+      reloadDatabase(tempRestorePath);
+      if (afterReload) {
+        afterReload();
+      }
+      return verification;
+    } catch (reloadErr) {
+      if (hasRollback) {
+        try {
+          reloadDatabase(rollbackPath);
+        } catch (rbErr) {
+          console.error('[CloudSync] Rollback after failed restore also failed:', rbErr);
+        }
+      }
+      throw reloadErr;
+    }
   } finally {
     try {
       if (fs.existsSync(tempRestorePath)) fs.unlinkSync(tempRestorePath);
     } catch {}
+    try {
+      if (fs.existsSync(rollbackPath)) fs.unlinkSync(rollbackPath);
+    } catch {}
   }
+}
+
+async function tryRestoreFromRtdbOnStartup(
+  sa: ServiceAccountConfig,
+  rtdbUrl: string,
+  token: string
+): Promise<boolean> {
+  const manifest = await rtdbGetJson(rtdbUrl, 'manifest', token);
+  if (!manifest || !manifest.generationId) return false;
+
+  const recent = normalizeHistoryEntries(manifest.recentHistory);
+  const daily = normalizeHistoryEntries(manifest.dailyHistory);
+
+  const candidates: Array<{ generationId: string; sha256: string; updatedAt: string }> = [
+    {
+      generationId: String(manifest.generationId),
+      sha256: String(manifest.sha256 || ''),
+      updatedAt: String(manifest.updatedAt || new Date().toISOString()),
+    },
+  ];
+
+  for (const entry of [...recent, ...daily]) {
+    if (!candidates.some((c) => c.generationId === entry.generationId)) {
+      candidates.push({
+        generationId: entry.generationId,
+        sha256: entry.sha256,
+        updatedAt: entry.updatedAt,
+      });
+    }
+  }
+
+  for (let i = 0; i < candidates.length; i++) {
+    const cand = candidates[i];
+    try {
+      const { rawBuffer, gzBuffer } = await downloadRtdbSnapshotBuffer(
+        rtdbUrl,
+        token,
+        cand.generationId,
+        cand.sha256
+      );
+      const verification = await applyVerifiedBufferToDatabase(rawBuffer);
+      lastUploadedSha256 =
+        cand.sha256 || crypto.createHash('sha256').update(rawBuffer).digest('hex');
+      syncState.status = 'ACTIVE';
+      syncState.restoreStatus = 'RESTORED';
+      syncState.lastRestoredAt = cand.updatedAt;
+      syncState.lastSyncedAt = cand.updatedAt;
+      syncState.rawSizeBytes = rawBuffer.length;
+      syncState.compressedSizeBytes = gzBuffer.length;
+      syncState.recentSnapshotCount = recent.length;
+      syncState.dailySnapshotCount = daily.length;
+      syncState.snapshotGenerationCount = new Set([
+        ...recent.map((r) => r.generationId),
+        ...daily.map((d) => d.generationId),
+      ]).size;
+      syncState.rtdbMirrorStatus = 'ACTIVE';
+      syncState.rtdbMirrorMessage = `Realtime Database에서 교차 복원 성공 (gen=${cand.generationId})`;
+      syncState.message = `Realtime Database 이중화 백업에서 DB 복원 완료 (사용자 ${verification.userCount}명, 일정 ${verification.eventCount}개, 프로젝트 ${verification.projectCount}개)`;
+
+      console.log(
+        `✅ [CloudSync] Restored SQLite DB from Realtime Database fallback (gen=${cand.generationId}) - Users: ${verification.userCount}, Events: ${verification.eventCount}, Projects: ${verification.projectCount}`
+      );
+      return true;
+    } catch (err: any) {
+      console.warn(
+        `[CloudSync] RTDB candidate restore failed (gen=${cand.generationId}):`,
+        err?.message || err
+      );
+    }
+  }
+  return false;
 }
 
 export async function restoreDatabaseFromFirebaseOnStartup(): Promise<CloudRestoreStatus> {
@@ -436,7 +733,9 @@ export async function restoreDatabaseFromFirebaseOnStartup(): Promise<CloudResto
     return 'NEEDS_SETUP';
   }
 
+  const rtdbUrl = refreshRtdbMirrorConfigState();
   let lastError: unknown = null;
+  let firestoreHadManifest = false;
 
   for (let attempt = 0; attempt < RESTORE_RETRY_DELAYS_MS.length; attempt++) {
     const delayMs = RESTORE_RETRY_DELAYS_MS[attempt];
@@ -449,6 +748,15 @@ export async function restoreDatabaseFromFirebaseOnStartup(): Promise<CloudResto
       const manifestDoc = await firestoreGetDoc(sa, 'manifest', token);
       const fields = manifestDoc?.fields;
       if (!fields || !fields.chunkCount) {
+        // Before declaring NO_REMOTE_SNAPSHOT, check RTDB mirror if configured
+        if (rtdbUrl) {
+          try {
+            const restoredFromRtdb = await tryRestoreFromRtdbOnStartup(sa, rtdbUrl, token);
+            if (restoredFromRtdb) return 'RESTORED';
+          } catch (rtdbErr: any) {
+            console.warn('[CloudSync] RTDB fallback check error:', rtdbErr?.message || rtdbErr);
+          }
+        }
         console.log(`☁️ [CloudSync] Connected to Firebase (${sa.projectId}). No remote snapshot yet.`);
         syncState.restoreStatus = 'NO_REMOTE_SNAPSHOT';
         syncState.status = 'ACTIVE';
@@ -456,8 +764,16 @@ export async function restoreDatabaseFromFirebaseOnStartup(): Promise<CloudResto
         return 'NO_REMOTE_SNAPSHOT';
       }
 
-      const history = parseBackupHistory(fields);
-      syncState.snapshotGenerationCount = history.length || 1;
+      firestoreHadManifest = true;
+      const recentHistory = parseFirestoreHistoryField(fields, 'historyJson');
+      const dailyHistory = parseFirestoreHistoryField(fields, 'dailyHistoryJson');
+      syncState.recentSnapshotCount = recentHistory.length;
+      syncState.dailySnapshotCount = dailyHistory.length;
+      syncState.snapshotGenerationCount =
+        new Set([
+          ...recentHistory.map((r) => r.generationId),
+          ...dailyHistory.map((d) => d.generationId),
+        ]).size || 1;
 
       const candidates: Array<{
         generationId: string | null;
@@ -476,8 +792,7 @@ export async function restoreDatabaseFromFirebaseOnStartup(): Promise<CloudResto
         });
       }
 
-      // Fallback candidates from immutable rolling history (newest -> oldest)
-      for (const entry of history) {
+      for (const entry of [...recentHistory, ...dailyHistory]) {
         if (candidates.some((c) => c.generationId && c.generationId === entry.generationId)) {
           continue;
         }
@@ -496,20 +811,22 @@ export async function restoreDatabaseFromFirebaseOnStartup(): Promise<CloudResto
       for (let i = 0; i < candidates.length; i++) {
         const cand = candidates[i];
         try {
-          const restored = await tryRestoreGeneration(sa, token, cand);
+          const { rawBuffer, gzBuffer } = await downloadFirestoreSnapshotBuffer(sa, token, cand);
+          const verification = await applyVerifiedBufferToDatabase(rawBuffer);
+
           lastUploadedSha256 =
-            cand.sha256 || crypto.createHash('sha256').update(restored.rawBuffer).digest('hex');
+            cand.sha256 || crypto.createHash('sha256').update(rawBuffer).digest('hex');
           syncState.status = 'ACTIVE';
           syncState.restoreStatus = 'RESTORED';
           syncState.lastRestoredAt = cand.updatedAt;
           syncState.lastSyncedAt = cand.updatedAt;
-          syncState.rawSizeBytes = restored.rawBuffer.length;
-          syncState.compressedSizeBytes = restored.gzBuffer.length;
+          syncState.rawSizeBytes = rawBuffer.length;
+          syncState.compressedSizeBytes = gzBuffer.length;
           const fallbackNote = i > 0 ? ` [이전 정상 스냅샷 ${cand.generationId}로 폴백]` : '';
-          syncState.message = `Firebase Firestore(${sa.projectId})에서 DB 복원 완료 (사용자 ${restored.verification.userCount}명, 프로젝트 ${restored.verification.projectCount}개)${fallbackNote}`;
+          syncState.message = `Firebase Firestore(${sa.projectId})에서 DB 복원 완료 (사용자 ${verification.userCount}명, 일정 ${verification.eventCount}개, 프로젝트 ${verification.projectCount}개)${fallbackNote}`;
 
           console.log(
-            `✅ [CloudSync] Restored SQLite DB from Firebase (${sa.projectId}, gen=${cand.generationId || 'legacy'}) - Users: ${restored.verification.userCount}, Projects: ${restored.verification.projectCount}${fallbackNote}`
+            `✅ [CloudSync] Restored SQLite DB from Firebase (${sa.projectId}, gen=${cand.generationId || 'legacy'}) - Users: ${verification.userCount}, Events: ${verification.eventCount}, Projects: ${verification.projectCount}${fallbackNote}`
           );
           return 'RESTORED';
         } catch (candErr: any) {
@@ -529,19 +846,84 @@ export async function restoreDatabaseFromFirebaseOnStartup(): Promise<CloudResto
     }
   }
 
+  // Final cross-database rescue: if Firestore failed on every retry, try Realtime Database mirror
+  if (rtdbUrl) {
+    try {
+      const token = await getGoogleAccessToken(sa);
+      const rescued = await tryRestoreFromRtdbOnStartup(sa, rtdbUrl, token);
+      if (rescued) return 'RESTORED';
+    } catch (rtdbErr: any) {
+      console.warn('[CloudSync] RTDB rescue restore failed:', rtdbErr?.message || rtdbErr);
+    }
+  }
+
   const errMsg = (lastError as any)?.message || String(lastError || 'unknown error');
   syncState.status = 'ERROR';
   syncState.restoreStatus = 'FAILED';
-  syncState.message = `복원 실패 (자동 백업 잠금됨): ${errMsg}`;
+  syncState.message = `복원 실패 (자동 백업 잠금됨${firestoreHadManifest ? ' · 원격 데이터 보호 중' : ''}): ${errMsg}`;
   console.error(
-    `🚨 [CloudSync] CRITICAL: All ${RESTORE_RETRY_DELAYS_MS.length} startup restore attempts failed. Automatic backups are HARD-LOCKED to prevent overwriting remote data. Error: ${errMsg}`
+    `🚨 [CloudSync] CRITICAL: All startup restore attempts failed. Automatic backups are HARD-LOCKED to prevent overwriting remote data. Error: ${errMsg}`
   );
   return 'FAILED';
+}
+
+// ---------------------------------------------------------------------------
+// Mirror snapshot to Firebase Realtime Database (best-effort dual-cloud copy)
+// ---------------------------------------------------------------------------
+async function mirrorSnapshotToRtdb(
+  rtdbUrl: string,
+  token: string,
+  entry: BackupHistoryEntry,
+  base64Str: string,
+  nextRecent: BackupHistoryEntry[],
+  nextDaily: BackupHistoryEntry[],
+  evictedGenIds: string[]
+): Promise<void> {
+  try {
+    await rtdbPutJson(
+      rtdbUrl,
+      `snapshots/${encodeURIComponent(entry.generationId)}`,
+      {
+        ...entry,
+        dataBase64: base64Str,
+      },
+      token
+    );
+
+    await rtdbPutJson(
+      rtdbUrl,
+      'manifest',
+      {
+        ...entry,
+        recentHistory: nextRecent,
+        dailyHistory: nextDaily,
+      },
+      token
+    );
+
+    for (const oldGenId of evictedGenIds) {
+      await rtdbDeletePath(rtdbUrl, `snapshots/${encodeURIComponent(oldGenId)}`, token).catch(
+        () => {}
+      );
+    }
+
+    syncState.rtdbMirrorEnabled = true;
+    syncState.rtdbMirrorStatus = 'ACTIVE';
+    syncState.rtdbMirrorMessage = `Realtime Database 이중화 백업 완료 (${(
+      entry.compressedSizeBytes / 1024
+    ).toFixed(1)} KB · 최근 ${nextRecent.length}세대 + 일별 ${nextDaily.length}일)`;
+  } catch (err: any) {
+    syncState.rtdbMirrorEnabled = true;
+    syncState.rtdbMirrorStatus = 'ERROR';
+    syncState.rtdbMirrorMessage = `Realtime Database 이중화 오류: ${err?.message || err}`;
+    console.warn('[CloudSync] RTDB mirror backup error:', err?.message || err);
+  }
 }
 
 export async function backupDatabaseToFirebase(reason = 'manual', force = false): Promise<boolean> {
   const sa = loadServiceAccountConfig();
   if (!sa) return false;
+  const rtdbUrl = refreshRtdbMirrorConfigState();
 
   // HARD LOCK: never overwrite remote snapshots after a failed startup restore
   if (syncState.restoreStatus === 'FAILED') {
@@ -585,24 +967,50 @@ export async function backupDatabaseToFirebase(reason = 'manual', force = false)
     const existingFields = existingManifest?.fields;
     const remoteUsers = parseInt(existingFields?.userCount?.integerValue || '0', 10);
     const remoteProjects = parseInt(existingFields?.projectCount?.integerValue || '0', 10);
-    const existingHistory = parseBackupHistory(existingFields);
+    const remoteEvents = parseInt(existingFields?.eventCount?.integerValue || '0', 10);
+    const remoteThoughts = parseInt(existingFields?.thoughtCount?.integerValue || '0', 10);
+    const existingRecent = parseFirestoreHistoryField(existingFields, 'historyJson');
+    const existingDaily = parseFirestoreHistoryField(existingFields, 'dailyHistoryJson');
 
-    // Strong safety guards:
-    // 1) If we did not cleanly restore an existing snapshot, never shrink/overwrite a richer remote snapshot.
-    if (syncState.restoreStatus !== 'RESTORED' && (remoteUsers > 0 || remoteProjects > 0)) {
+    const remoteHasAnyData =
+      remoteUsers > 0 || remoteProjects > 0 || remoteEvents > 0 || remoteThoughts > 0;
+    const remoteHasRealData =
+      remoteUsers > 1 || remoteProjects > 0 || remoteEvents > 0 || remoteThoughts > 0;
+
+    // Guard 1: If we did not cleanly restore an existing snapshot, never overwrite a non-empty remote snapshot
+    if (!force && syncState.restoreStatus !== 'RESTORED' && remoteHasAnyData) {
       console.warn(
-        `🚨 [CloudSync] Blocking backup (reason=${reason}): remote snapshot exists (users=${remoteUsers}, projects=${remoteProjects}) while restoreStatus=${syncState.restoreStatus}.`
+        `🚨 [CloudSync] Blocking backup (reason=${reason}): remote snapshot exists (users=${remoteUsers}, events=${remoteEvents}, projects=${remoteProjects}) while restoreStatus=${syncState.restoreStatus}.`
       );
       return false;
     }
 
-    // 2) Even if restored or forced, refuse automatic overwrite of a populated remote DB with a blank/admin-only DB
-    //    (protects against ensureAdminAccount() creating userCount=1 after any empty DB initialization).
-    const looksBlankOrAdminOnly = check.userCount <= 1 && check.projectCount === 0;
-    const remoteHasRealData = remoteUsers > 1 || remoteProjects > 0;
+    // Guard 2: Refuse automatic overwrite of a populated remote DB with a blank/admin-only local DB
+    const looksBlankOrAdminOnly =
+      check.userCount <= 1 &&
+      check.projectCount === 0 &&
+      check.eventCount === 0 &&
+      check.thoughtCount === 0;
     if (!force && looksBlankOrAdminOnly && remoteHasRealData) {
       console.warn(
-        `🚨 [CloudSync] Blocking backup (reason=${reason}): refusing to overwrite populated remote snapshot (users=${remoteUsers}, projects=${remoteProjects}) with near-empty local DB (users=${check.userCount}, projects=${check.projectCount}).`
+        `🚨 [CloudSync] Blocking backup (reason=${reason}): refusing to overwrite populated remote DB (users=${remoteUsers}, events=${remoteEvents}, projects=${remoteProjects}, thoughts=${remoteThoughts}) with blank/admin-only local DB.`
+      );
+      return false;
+    }
+
+    // Guard 3: Refuse automatic backup if user count unexpectedly drops during non-user-deletion routes
+    const isAdminUserDelete = reason.startsWith('DELETE /admin/users');
+    if (!force && !isAdminUserDelete && remoteUsers >= 2 && check.userCount < remoteUsers) {
+      console.warn(
+        `🚨 [CloudSync] Blocking backup (reason=${reason}): unexpected user count drop (${remoteUsers} -> ${check.userCount}) outside admin user deletion.`
+      );
+      return false;
+    }
+
+    // Guard 4: Refuse automatic backup if events suddenly drop from >= 5 to 0
+    if (!force && remoteEvents >= 5 && check.eventCount === 0) {
+      console.warn(
+        `🚨 [CloudSync] Blocking backup (reason=${reason}): sudden calendar_events wipe (${remoteEvents} -> 0).`
       );
       return false;
     }
@@ -618,7 +1026,7 @@ export async function backupDatabaseToFirebase(reason = 'manual', force = false)
       chunks.push(base64Str.slice(i, i + CHUNK_SIZE));
     }
 
-    // Immutable generation ID: never overwrite in-place chunks of the currently live snapshot
+    // Immutable generation ID: never overwrite in-place chunks of any live/historical snapshot
     const generationId = `${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
     for (let i = 0; i < chunks.length; i++) {
       await firestoreUpsertDoc(
@@ -633,7 +1041,9 @@ export async function backupDatabaseToFirebase(reason = 'manual', force = false)
       );
     }
 
-    const nowIso = new Date().toISOString();
+    const nowDate = new Date();
+    const nowIso = nowDate.toISOString();
+    const dayKey = getJstDateStr(nowDate);
     const newEntry: BackupHistoryEntry = {
       generationId,
       chunkCount: chunks.length,
@@ -641,13 +1051,20 @@ export async function backupDatabaseToFirebase(reason = 'manual', force = false)
       compressedSizeBytes: compressedSize,
       userCount: check.userCount,
       projectCount: check.projectCount,
+      eventCount: check.eventCount,
+      thoughtCount: check.thoughtCount,
+      spaceCount: check.spaceCount,
       sha256,
       updatedAt: nowIso,
+      dayKey,
       reason,
     };
 
-    const nextHistory = [newEntry, ...existingHistory].slice(0, MAX_BACKUP_GENERATIONS);
-    const evictedEntries = [newEntry, ...existingHistory].slice(MAX_BACKUP_GENERATIONS);
+    const nextRecent = [newEntry, ...existingRecent].slice(0, MAX_RECENT_GENERATIONS);
+    const evictedRecent = [newEntry, ...existingRecent].slice(MAX_RECENT_GENERATIONS);
+
+    const dailyResult = mergeDailyHistory(existingDaily, newEntry);
+    const nextDaily = dailyResult.kept;
 
     // Commit manifest atomically AFTER all new generation chunks have succeeded
     await firestoreUpsertDoc(
@@ -660,19 +1077,48 @@ export async function backupDatabaseToFirebase(reason = 'manual', force = false)
         compressedSizeBytes: { integerValue: String(compressedSize) },
         userCount: { integerValue: String(check.userCount) },
         projectCount: { integerValue: String(check.projectCount) },
+        eventCount: { integerValue: String(check.eventCount) },
+        thoughtCount: { integerValue: String(check.thoughtCount) },
+        spaceCount: { integerValue: String(check.spaceCount) },
         sha256: { stringValue: sha256 },
         updatedAt: { stringValue: nowIso },
+        dayKey: { stringValue: dayKey },
         reason: { stringValue: reason },
-        historyJson: { stringValue: JSON.stringify(nextHistory) },
+        historyJson: { stringValue: JSON.stringify(nextRecent) },
+        dailyHistoryJson: { stringValue: JSON.stringify(nextDaily) },
       },
       token
     );
 
-    // Best-effort cleanup of generations older than MAX_BACKUP_GENERATIONS
-    for (const old of evictedEntries) {
+    // Only delete evicted chunks that are no longer referenced by EITHER recent OR daily history
+    const liveGenIds = new Set<string>([
+      ...nextRecent.map((e) => e.generationId),
+      ...nextDaily.map((e) => e.generationId),
+    ]);
+    const evictedMap = new Map<string, BackupHistoryEntry>();
+    for (const old of [...evictedRecent, ...dailyResult.evicted]) {
+      if (!liveGenIds.has(old.generationId)) {
+        evictedMap.set(old.generationId, old);
+      }
+    }
+
+    for (const old of evictedMap.values()) {
       for (let i = 0; i < old.chunkCount; i++) {
         await firestoreDeleteDoc(sa, getChunkDocId(old.generationId, i), token).catch(() => {});
       }
+    }
+
+    // Best-effort dual-cloud mirror to Realtime Database (when FIREBASE_DATABASE_URL is configured)
+    if (rtdbUrl) {
+      await mirrorSnapshotToRtdb(
+        rtdbUrl,
+        token,
+        newEntry,
+        base64Str,
+        nextRecent,
+        nextDaily,
+        Array.from(evictedMap.keys())
+      );
     }
 
     lastUploadedSha256 = sha256;
@@ -682,15 +1128,17 @@ export async function backupDatabaseToFirebase(reason = 'manual', force = false)
     syncState.lastReason = reason;
     syncState.rawSizeBytes = rawSize;
     syncState.compressedSizeBytes = compressedSize;
-    syncState.snapshotGenerationCount = nextHistory.length;
-    syncState.message = `Firebase Firestore(${sa.projectId}) 자동 백업 가동 중 (${(
+    syncState.recentSnapshotCount = nextRecent.length;
+    syncState.dailySnapshotCount = nextDaily.length;
+    syncState.snapshotGenerationCount = liveGenIds.size;
+    syncState.message = `Firebase Firestore(${sa.projectId}) PITR 자동 백업 가동 중 (${(
       compressedSize / 1024
-    ).toFixed(1)} KB · 최근 ${nextHistory.length}세대 보관)`;
+    ).toFixed(1)} KB · 최근 ${nextRecent.length}개 + 일별 ${nextDaily.length}일 보관)`;
 
     console.log(
       `☁️ [CloudSync] Backed up SQLite DB to Firebase (gen=${generationId}, ${(rawSize / 1024).toFixed(1)}KB -> ${(
         compressedSize / 1024
-      ).toFixed(1)}KB, reason: ${reason}, kept=${nextHistory.length})`
+      ).toFixed(1)}KB, users=${check.userCount}, events=${check.eventCount}, reason=${reason}, recent=${nextRecent.length}, daily=${nextDaily.length})`
     );
     return true;
   } catch (err: any) {
@@ -710,6 +1158,137 @@ export async function backupDatabaseToFirebase(reason = 'manual', force = false)
       scheduleCloudBackup(nextReason, 1000);
     }
   }
+}
+
+// ---------------------------------------------------------------------------
+// App-level PITR API helpers (List / Restore / Download historical snapshots)
+// ---------------------------------------------------------------------------
+export async function listCloudSnapshots(): Promise<{
+  activeGenerationId: string | null;
+  recent: BackupHistoryEntry[];
+  daily: BackupHistoryEntry[];
+  source: 'FIRESTORE' | 'RTDB' | 'NONE';
+}> {
+  const sa = loadServiceAccountConfig();
+  if (!sa) {
+    return { activeGenerationId: null, recent: [], daily: [], source: 'NONE' };
+  }
+  const token = await getGoogleAccessToken(sa);
+  const rtdbUrl = refreshRtdbMirrorConfigState();
+
+  try {
+    const manifestDoc = await firestoreGetDoc(sa, 'manifest', token);
+    const fields = manifestDoc?.fields;
+    if (fields && fields.chunkCount) {
+      const activeGenerationId = fields.generationId?.stringValue || null;
+      const recent = parseFirestoreHistoryField(fields, 'historyJson');
+      const daily = parseFirestoreHistoryField(fields, 'dailyHistoryJson');
+      return { activeGenerationId, recent, daily, source: 'FIRESTORE' };
+    }
+  } catch (err: any) {
+    console.warn('[CloudSync] listCloudSnapshots Firestore read failed:', err?.message || err);
+  }
+
+  if (rtdbUrl) {
+    const manifest = await rtdbGetJson(rtdbUrl, 'manifest', token);
+    if (manifest && manifest.generationId) {
+      return {
+        activeGenerationId: String(manifest.generationId),
+        recent: normalizeHistoryEntries(manifest.recentHistory),
+        daily: normalizeHistoryEntries(manifest.dailyHistory),
+        source: 'RTDB',
+      };
+    }
+  }
+
+  return { activeGenerationId: null, recent: [], daily: [], source: 'NONE' };
+}
+
+async function fetchCloudSnapshotBufferByGenerationId(
+  generationId: string
+): Promise<{ rawBuffer: Buffer; entry: BackupHistoryEntry }> {
+  const sa = loadServiceAccountConfig();
+  if (!sa) throw new Error('Firebase 서비스 계정이 설정되지 않았습니다.');
+  const token = await getGoogleAccessToken(sa);
+  const rtdbUrl = refreshRtdbMirrorConfigState();
+
+  const listing = await listCloudSnapshots();
+  const entry =
+    listing.recent.find((e) => e.generationId === generationId) ||
+    listing.daily.find((e) => e.generationId === generationId);
+
+  if (!entry) {
+    throw new Error('선택한 스냅샷을 찾을 수 없습니다 (보관 기간이 만료되었을 수 있습니다).');
+  }
+
+  try {
+    const { rawBuffer } = await downloadFirestoreSnapshotBuffer(sa, token, {
+      generationId: entry.generationId,
+      chunkCount: entry.chunkCount,
+      sha256: entry.sha256,
+    });
+    return { rawBuffer, entry };
+  } catch (fsErr: any) {
+    if (rtdbUrl) {
+      const { rawBuffer } = await downloadRtdbSnapshotBuffer(
+        rtdbUrl,
+        token,
+        entry.generationId,
+        entry.sha256
+      );
+      return { rawBuffer, entry };
+    }
+    throw fsErr;
+  }
+}
+
+export async function restoreDatabaseFromCloudSnapshot(
+  generationId: string,
+  afterReload?: () => void
+): Promise<{
+  entry: BackupHistoryEntry;
+  restored: SqliteVerificationResult;
+}> {
+  const { rawBuffer, entry } = await fetchCloudSnapshotBufferByGenerationId(generationId);
+  const restored = await applyVerifiedBufferToDatabase(rawBuffer, afterReload);
+
+  lastUploadedSha256 = null;
+  syncState.restoreStatus = 'RESTORED';
+  syncState.status = 'ACTIVE';
+  syncState.rawSizeBytes = rawBuffer.length;
+  syncState.lastRestoredAt = new Date().toISOString();
+  syncState.message = `시점 복원 완료 (${entry.updatedAt.slice(0, 19).replace('T', ' ')} · 사용자 ${restored.userCount}명, 일정 ${restored.eventCount}개)`;
+
+  return { entry, restored };
+}
+
+export async function exportCloudSnapshotToFile(generationId: string): Promise<{
+  filePath: string;
+  sizeBytes: number;
+  filename: string;
+  entry: BackupHistoryEntry;
+}> {
+  const { rawBuffer, entry } = await fetchCloudSnapshotBufferByGenerationId(generationId);
+  const tempPath = path.resolve(
+    os.tmpdir(),
+    `mindmap_pitr_export_${Date.now()}_${Math.random().toString(36).slice(2, 7)}.db`
+  );
+  fs.writeFileSync(tempPath, rawBuffer);
+  const check = verifySqliteFile(tempPath);
+  if (!check.valid) {
+    try {
+      if (fs.existsSync(tempPath)) fs.unlinkSync(tempPath);
+    } catch {}
+    throw new Error(`스냅샷 검증 실패: ${check.error}`);
+  }
+  const safeDay = entry.dayKey.replace(/[^0-9-]/g, '');
+  const safeGen = entry.generationId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 20);
+  return {
+    filePath: tempPath,
+    sizeBytes: rawBuffer.length,
+    filename: `mindsync-pitr-${safeDay}-${safeGen}.db`,
+    entry,
+  };
 }
 
 export function scheduleCloudBackup(reason = 'db_mutation', delayMs = 1200): void {
@@ -793,6 +1372,7 @@ export async function exportDatabaseSnapshotToFile(): Promise<{
   sizeBytes: number;
   userCount: number;
   projectCount: number;
+  eventCount: number;
   filename: string;
 }> {
   const tempPath = path.resolve(
@@ -814,6 +1394,7 @@ export async function exportDatabaseSnapshotToFile(): Promise<{
     sizeBytes,
     userCount: check.userCount,
     projectCount: check.projectCount,
+    eventCount: check.eventCount,
     filename: `mindsync-backup-${stamp}.db`,
   };
 }
@@ -824,6 +1405,8 @@ export async function restoreDatabaseFromLocalFile(
 ): Promise<{
   userCount: number;
   projectCount: number;
+  eventCount: number;
+  thoughtCount: number;
   sizeBytes: number;
 }> {
   const check = verifySqliteFile(uploadedPath);
@@ -854,10 +1437,12 @@ export async function restoreDatabaseFromLocalFile(
     syncState.status = 'ACTIVE';
     syncState.rawSizeBytes = sizeBytes;
     syncState.lastRestoredAt = new Date().toISOString();
-    syncState.message = `로컬 SQLite 파일에서 DB 복원 완료 (사용자 ${check.userCount}명, 프로젝트 ${check.projectCount}개)`;
+    syncState.message = `로컬 SQLite 파일에서 DB 복원 완료 (사용자 ${check.userCount}명, 일정 ${check.eventCount}개, 프로젝트 ${check.projectCount}개)`;
     return {
       userCount: check.userCount,
       projectCount: check.projectCount,
+      eventCount: check.eventCount,
+      thoughtCount: check.thoughtCount,
       sizeBytes,
     };
   } catch (err) {

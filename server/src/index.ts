@@ -9,8 +9,11 @@ import { fileURLToPath } from 'url';
 import { initDatabase } from './db/database.js';
 import {
   backupDatabaseToFirebase,
+  exportCloudSnapshotToFile,
   exportDatabaseSnapshotToFile,
   getCloudSyncStatus,
+  listCloudSnapshots,
+  restoreDatabaseFromCloudSnapshot,
   restoreDatabaseFromFirebaseOnStartup,
   restoreDatabaseFromLocalFile,
   scheduleCloudBackup,
@@ -48,9 +51,7 @@ app.use('/api', (req, res, next) => {
   if (
     ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) &&
     req.path !== '/push/test' &&
-    req.path !== '/system/cloud-sync/backup' &&
-    req.path !== '/system/cloud-sync/restore' &&
-    req.path !== '/system/cloud-sync/download' &&
+    !req.path.startsWith('/system/cloud-sync/') &&
     !req.path.startsWith('/translate')
   ) {
     res.on('finish', () => {
@@ -80,6 +81,84 @@ app.post('/api/system/cloud-sync/backup', authenticateToken, requireAdmin, async
   res.json({ ok, status: getCloudSyncStatus() });
 });
 
+app.get('/api/system/cloud-sync/snapshots', authenticateToken, requireAdmin, async (_req, res) => {
+  try {
+    const snapshots = await listCloudSnapshots();
+    res.json({ snapshots, status: getCloudSyncStatus() });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || '스냅샷 목록을 불러오지 못했습니다.' });
+  }
+});
+
+app.post(
+  '/api/system/cloud-sync/restore-snapshot',
+  authenticateToken,
+  requireAdmin,
+  async (req, res) => {
+    const generationId = String(req.body?.generationId || '').trim();
+    if (!generationId) {
+      res.status(400).json({ error: '복원할 스냅샷 ID(generationId)가 필요합니다.' });
+      return;
+    }
+
+    try {
+      const { entry, restored } = await restoreDatabaseFromCloudSnapshot(generationId, () => {
+        initDatabase();
+        ensureAdminAccount();
+      });
+
+      const cloudBackedUp = await backupDatabaseToFirebase(
+        `manual_pitr_restore:${generationId}`,
+        true
+      );
+
+      res.json({
+        ok: true,
+        entry,
+        restored,
+        cloudBackedUp,
+        status: getCloudSyncStatus(),
+      });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || '시점 복원에 실패했습니다.' });
+    }
+  }
+);
+
+app.get(
+  '/api/system/cloud-sync/snapshots/:generationId/download',
+  authenticateToken,
+  requireAdmin,
+  async (req, res) => {
+    const generationId = String(req.params.generationId || '').trim();
+    if (!generationId) {
+      res.status(400).json({ error: '다운로드할 스냅샷 ID가 필요합니다.' });
+      return;
+    }
+
+    let filePath: string | null = null;
+    try {
+      const exported = await exportCloudSnapshotToFile(generationId);
+      filePath = exported.filePath;
+      res.setHeader('Content-Type', 'application/x-sqlite3');
+      res.download(exported.filePath, exported.filename, () => {
+        if (filePath && fs.existsSync(filePath)) {
+          try {
+            fs.unlinkSync(filePath);
+          } catch {}
+        }
+      });
+    } catch (err: any) {
+      if (filePath && fs.existsSync(filePath)) {
+        try {
+          fs.unlinkSync(filePath);
+        } catch {}
+      }
+      res.status(400).json({ error: err?.message || '스냅샷 다운로드에 실패했습니다.' });
+    }
+  }
+);
+
 app.get('/api/system/cloud-sync/download', authenticateToken, requireAdmin, async (_req, res) => {
   let filePath: string | null = null;
   try {
@@ -88,6 +167,7 @@ app.get('/api/system/cloud-sync/download', authenticateToken, requireAdmin, asyn
     res.setHeader('Content-Type', 'application/x-sqlite3');
     res.setHeader('X-Backup-Users', String(exported.userCount));
     res.setHeader('X-Backup-Projects', String(exported.projectCount));
+    res.setHeader('X-Backup-Events', String(exported.eventCount));
     res.download(exported.filePath, exported.filename, () => {
       if (filePath && fs.existsSync(filePath)) {
         try {
