@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AlarmClock,
@@ -13,6 +13,7 @@ import {
   Clock,
   Copy,
   ExternalLink,
+  GripVertical,
   Lightbulb,
   ListChecks,
   MessageSquare,
@@ -51,6 +52,7 @@ import { TranslateButton } from '../common/TranslateButton';
 import { CountryFlag } from '../common/CountryFlag';
 import { SpaceOriginBadge } from '../spaces/SpaceOriginBadge';
 import { useContentTranslation } from '../../hooks/useContentTranslation';
+import { reorderArray, useVerticalPointerDragReorder } from '../../hooks/useVerticalPointerDragReorder';
 import { useModalBackHandler } from '../../utils/modalHistory';
 import { TodoSnoozeControls } from './TodoSnoozeControls';
 
@@ -83,6 +85,7 @@ interface MobileDayBottomSheetProps {
   onOpenRecentCopy: (ymd: string) => void;
   onStartMove: (event: CalendarEventItem) => void;
   onStartCopy: (event: CalendarEventItem) => void;
+  onReorderEvents?: (orderedEvents: CalendarEventItem[]) => void;
   onStartCardDragMove: (
     event: CalendarEventItem,
     clientX: number,
@@ -118,6 +121,7 @@ export const MobileDayBottomSheet: React.FC<MobileDayBottomSheetProps> = ({
   onOpenRecentCopy,
   onStartMove,
   onStartCopy,
+  onReorderEvents,
   onStartCardDragMove,
   onUpdateCardDragMove,
   onEndCardDragMove,
@@ -138,6 +142,39 @@ export const MobileDayBottomSheet: React.FC<MobileDayBottomSheetProps> = ({
   const [snoozeOpenKey, setSnoozeOpenKey] = useState<string | null>(null);
   const [dragDeltaY, setDragDeltaY] = useState(0);
   const [isDragging, setIsDragging] = useState(false);
+
+  const regularDayEvents = useMemo(
+    () => dayEvents.filter((inst) => !inst.event.is_project_sync),
+    [dayEvents]
+  );
+  const projectSyncDayEvents = useMemo(
+    () => dayEvents.filter((inst) => Boolean(inst.event.is_project_sync)),
+    [dayEvents]
+  );
+  const orderedSheetEvents = useMemo(
+    () => [...regularDayEvents, ...projectSyncDayEvents],
+    [regularDayEvents, projectSyncDayEvents]
+  );
+  const regularEventKeys = useMemo(
+    () => regularDayEvents.map((inst) => inst.instanceKey),
+    [regularDayEvents]
+  );
+  const reorderDrag = useVerticalPointerDragReorder({
+    itemKeys: regularEventKeys,
+    onReorder: (fromIdx, toIdx) => {
+      if (!onReorderEvents || fromIdx === toIdx) return;
+      const reordered = reorderArray(regularDayEvents, fromIdx, toIdx);
+      onReorderEvents(reordered.map((inst) => inst.event));
+    },
+    disabled: !onReorderEvents || regularDayEvents.length <= 1 || isCardDragging,
+  });
+  const draggingReorderInst = useMemo(
+    () =>
+      reorderDrag.draggingKey !== null
+        ? regularDayEvents.find((inst) => inst.instanceKey === reorderDrag.draggingKey) ?? null
+        : null,
+    [reorderDrag.draggingKey, regularDayEvents]
+  );
   const startYRef = useRef<number | null>(null);
   const lastDragRef = useRef<{ y: number; t: number; velocity: number }>({ y: 0, t: 0, velocity: 0 });
   const cardHoldTimerRef = useRef<number | null>(null);
@@ -657,9 +694,12 @@ export const MobileDayBottomSheet: React.FC<MobileDayBottomSheetProps> = ({
               </div>
             </div>
           ) : (
-            dayEvents.map((inst) => {
+            orderedSheetEvents.map((inst, idx) => {
               const ev = inst.event;
               const isProjectSync = Boolean(ev.is_project_sync && ev.project_sync);
+              const regularIdx = isProjectSync ? -1 : idx;
+              const canReorder = !isProjectSync && Boolean(onReorderEvents) && regularDayEvents.length > 1;
+              const isBeingReordered = !isProjectSync && reorderDrag.draggingKey === inst.instanceKey;
               const projMeta = ev.project_sync || null;
               const isProposed = ev.event_status === 'PROPOSED';
               const todoState = ev.is_todo
@@ -684,16 +724,18 @@ export const MobileDayBottomSheet: React.FC<MobileDayBottomSheetProps> = ({
               return (
                 <div
                   key={inst.instanceKey}
+                  ref={!isProjectSync ? reorderDrag.setRowRef(inst.instanceKey) : undefined}
                   draggable={false}
                   style={{
                     WebkitUserSelect: 'none',
                     userSelect: 'none',
                     WebkitTouchCallout: 'none',
+                    ...(!isProjectSync ? reorderDrag.getRowStyle(regularIdx) : {}),
                   }}
                   onTouchStart={(e) => {
-                    if (isProjectSync) return;
+                    if (isProjectSync || reorderDrag.isDragging) return;
                     if (e.touches.length !== 1) return;
-                    if ((e.target as HTMLElement).closest('button')) return;
+                    if ((e.target as HTMLElement).closest('button, [data-reorder-handle="true"]')) return;
                     clearCardHold();
                     cardDragTriggeredRef.current = false;
                     const touch = e.touches[0];
@@ -718,10 +760,10 @@ export const MobileDayBottomSheet: React.FC<MobileDayBottomSheetProps> = ({
                     }, 360);
                   }}
                   onPointerDown={(e) => {
-                    if (isProjectSync) return;
+                    if (isProjectSync || reorderDrag.isDragging) return;
                     if (e.pointerType === 'touch') return;
                     if (e.pointerType === 'mouse' && e.button !== 0) return;
-                    if ((e.target as HTMLElement).closest('button')) return;
+                    if ((e.target as HTMLElement).closest('button, [data-reorder-handle="true"]')) return;
                     clearCardHold();
                     cardDragTriggeredRef.current = false;
                     const startX = e.clientX;
@@ -757,6 +799,7 @@ export const MobileDayBottomSheet: React.FC<MobileDayBottomSheetProps> = ({
                   }}
                   onContextMenu={(e) => e.preventDefault()}
                   onClick={() => {
+                    if (reorderDrag.isDragging) return;
                     if (cardDragTriggeredRef.current) {
                       cardDragTriggeredRef.current = false;
                       return;
@@ -768,14 +811,16 @@ export const MobileDayBottomSheet: React.FC<MobileDayBottomSheetProps> = ({
                       onOpenEventDetail(ev.id, inst.startDate);
                     }
                   }}
-                  className={`p-3.5 rounded-2xl border transition cursor-pointer active:scale-[0.99] select-none ${
-                    isProposed
-                      ? 'bg-amber-50/70 border-dashed border-amber-300'
-                      : todoState?.isDone
-                        ? 'bg-ivory-50/80 border-ivory-200 opacity-70'
-                        : todoState?.isOverdue
-                          ? 'bg-rose-50/70 border-rose-300 shadow-2xs'
-                          : 'bg-white border-ivory-200 hover:border-forest-300 shadow-2xs'
+                  className={`p-3.5 rounded-2xl border transition-colors cursor-pointer select-none ${
+                    isBeingReordered
+                      ? '[&>*]:invisible border-2 border-dashed border-forest-300/80 bg-forest-50/45'
+                      : isProposed
+                        ? 'bg-amber-50/70 border-dashed border-amber-300 active:scale-[0.99]'
+                        : todoState?.isDone
+                          ? 'bg-ivory-50/80 border-ivory-200 opacity-70 active:scale-[0.99]'
+                          : todoState?.isOverdue
+                            ? 'bg-rose-50/70 border-rose-300 shadow-2xs active:scale-[0.99]'
+                            : 'bg-white border-ivory-200 hover:border-forest-300 shadow-2xs active:scale-[0.99]'
                   }`}
                 >
                   <div className="flex items-start gap-3">
@@ -852,6 +897,20 @@ export const MobileDayBottomSheet: React.FC<MobileDayBottomSheetProps> = ({
                             >
                               <Copy className="w-3.5 h-3.5" />
                             </button>
+                            {canReorder && (
+                              <button
+                                type="button"
+                                data-reorder-handle="true"
+                                {...reorderDrag.getHandleProps(inst.instanceKey, regularIdx)}
+                                onTouchStart={(e) => e.stopPropagation()}
+                                onClick={(e) => e.stopPropagation()}
+                                aria-label={L('드래그하여 일정 순서 변경', 'ドラッグして予定の順序を変更', 'Drag to reorder event')}
+                                title={L('드래그하여 순서 변경', 'ドラッグで並び替え', 'Drag to reorder')}
+                                className="p-1.5 rounded-lg border border-ivory-300 bg-ivory-50 text-charcoal-500 hover:text-forest-800 hover:bg-ivory-100 cursor-grab active:cursor-grabbing select-none"
+                              >
+                                <GripVertical className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                           </div>
                         )}
                       </div>
@@ -1231,13 +1290,62 @@ export const MobileDayBottomSheet: React.FC<MobileDayBottomSheetProps> = ({
               );
             })
           )}
-          {dayEvents.some((inst) => !inst.event.is_project_sync) && (
+          {regularDayEvents.length > 0 && (
             <div className="pt-1 text-center text-[11px] text-charcoal-400">
-              💡 {L('일정 카드를 꾹 눌러 달력의 다른 날짜로 드래그해 이동·복사할 수 있습니다.', '予定カードを長押しして別の日へドラッグすると移動・コピーできます。', 'Long-press any card and drag onto another date to Move or Copy.')}
+              💡{' '}
+              {regularDayEvents.length > 1 && onReorderEvents
+                ? L(
+                    '우측 ⋮⋮ 드래그로 캘린더 표시 순서 변경 · 카드를 꾹 눌러 다른 날짜로 이동·복사',
+                    '右の⋮⋮をドラッグで表示順を変更・カード長押しで別の日へ移動・コピー',
+                    'Drag ⋮⋮ to reorder display priority · Long-press card to move or copy to another date'
+                  )
+                : L(
+                    '일정 카드를 꾹 눌러 달력의 다른 날짜로 드래그해 이동·복사할 수 있습니다.',
+                    '予定カードを長押しして別の日へドラッグすると移動・コピーできます。',
+                    'Long-press any card and drag onto another date to Move or Copy.'
+                  )}
             </div>
           )}
         </div>
       </div>
+
+      {/* Floating drag preview rendered in body portal so sheet transforms never offset coordinates */}
+      {reorderDrag.isDragging &&
+        reorderDrag.floatingRect &&
+        draggingReorderInst && (
+          <div
+            style={{
+              position: 'fixed',
+              top: reorderDrag.floatingRect.top,
+              left: reorderDrag.floatingRect.left,
+              width: reorderDrag.floatingRect.width,
+              zIndex: 9999,
+            }}
+            className="pointer-events-none p-3.5 rounded-2xl border-2 border-forest-600 bg-white shadow-2xl scale-[1.015] text-charcoal-900"
+          >
+            <div className="flex items-center gap-3">
+              <span
+                className="w-1.5 h-8 rounded-full shrink-0"
+                style={{ backgroundColor: draggingReorderInst.event.color }}
+              />
+              <div className="min-w-0 flex-1">
+                <div className="text-sm font-bold truncate text-charcoal-900">
+                  {draggingReorderInst.event.title}
+                </div>
+                <div className="text-xs text-charcoal-500">
+                  {draggingReorderInst.event.is_all_day
+                    ? L('하루 종일', '終日', 'All Day')
+                    : `${draggingReorderInst.event.start_time || ''}${
+                        draggingReorderInst.event.end_time ? ` ~ ${draggingReorderInst.event.end_time}` : ''
+                      }`}
+                </div>
+              </div>
+              <span className="p-1.5 rounded-lg bg-forest-700 text-white shrink-0">
+                <GripVertical className="w-3.5 h-3.5" />
+              </span>
+            </div>
+          </div>
+        )}
     </div>,
     document.body
   );

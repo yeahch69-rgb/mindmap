@@ -418,6 +418,7 @@ export function initDatabase() {
       todo_completion_mode TEXT NOT NULL DEFAULT 'SHARED', -- 'SHARED' | 'INDIVIDUAL'
       todo_nag_interval_minutes INTEGER,
       todo_nag_ignore_quiet_hours INTEGER NOT NULL DEFAULT 0,
+      sort_order INTEGER,
       linked_thought_id INTEGER REFERENCES shared_thoughts(id) ON DELETE SET NULL,
       created_by INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
@@ -826,6 +827,9 @@ export function initDatabase() {
   }
   if (!calEventColNames.has('todo_nag_ignore_quiet_hours')) {
     db.exec('ALTER TABLE calendar_events ADD COLUMN todo_nag_ignore_quiet_hours INTEGER NOT NULL DEFAULT 0;');
+  }
+  if (!calEventColNames.has('sort_order')) {
+    db.exec('ALTER TABLE calendar_events ADD COLUMN sort_order INTEGER;');
   }
 
   // Safe backfill of member_invite_token for existing COLLAB projects and spaces

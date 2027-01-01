@@ -523,3 +523,53 @@ input, select, textarea, button, option, optgroup {
   user-select: none !important;
   -webkit-touch-callout: none !important;
 }
+
+/* ========================================================================= */
+/* Calendar Grid Event Bars (Two-Layer Spanning + Multi-Line Inline Wrap)    */
+/* Uses dedicated classes so compact metadata stays crisp below the global   */
+/* 13px floor while still scaling smoothly with --font-offset.               */
+/* ========================================================================= */
+.cal-week-row {
+  --cal-slot-h: calc(20px + max(0px, var(--font-offset, 0px) * 0.65));
+  --cal-slot-gap: 2px;
+  --cal-slot-stride: calc(var(--cal-slot-h) + var(--cal-slot-gap));
+}
+
+@media (min-width: 640px) {
+  .cal-week-row {
+    --cal-slot-h: calc(22px + max(0px, var(--font-offset, 0px) * 0.75));
+  }
+}
+
+.cal-bar-title {
+  --cal-line-h: 1.3em;
+  font-size: clamp(10.5px, calc(11.5px + var(--font-offset, 0px) * 0.6), 16px);
+  line-height: var(--cal-line-h);
+}
+
+@media (min-width: 640px) {
+  .cal-bar-title {
+    font-size: clamp(11px, calc(12px + var(--font-offset, 0px) * 0.65), 16.5px);
+  }
+}
+
+.cal-bar-meta {
+  font-size: clamp(9.5px, calc(10px + var(--font-offset, 0px) * 0.45), 13.5px);
+  line-height: 1.15;
+}
+
+/* Hard-clip multi-line text with no ellipsis ("...") so narrow mobile cells never lose chars to "..." */
+.cal-bar-clip {
+  display: block;
+  overflow: hidden;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+.cal-bar-lines-2 {
+  max-height: calc(var(--cal-line-h) * 2);
+}
+
+.cal-bar-lines-3 {
+  max-height: calc(var(--cal-line-h) * 3);
+}

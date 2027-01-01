@@ -940,6 +940,7 @@ function hydrateEventRows(rows: any[], currentUserId?: number) {
       todo_my_snoozes: isTodo ? todoSnoozesByEvent.get(eid) || [] : [],
       todo_checklist_items: checklistItems,
       todo_checklist_checks: checklistChecks,
+      sort_order: r.sort_order !== null && r.sort_order !== undefined ? Number(r.sort_order) : null,
       linked_thought_id: r.linked_thought_id ? Number(r.linked_thought_id) : null,
       linked_thought: linkedThought,
       created_by: Number(r.created_by),
@@ -2169,6 +2170,67 @@ router.get('/all/events', (req: Request, res: Response) => {
     events: sortMergedCalendarEvents([...regularEvents, ...projectSyncEvents]),
     recentEvents: hydrateEventRows(recentRows, userId),
   });
+});
+
+router.post('/events/reorder', (req: Request, res: Response) => {
+  const userId = req.user!.id;
+  const rawItems = Array.isArray(req.body?.items) ? req.body.items : [];
+  const seenEventIds = new Set<number>();
+  const items: Array<{ spaceId: number; eventId: number }> = [];
+
+  for (const raw of rawItems) {
+    const spaceId = Number(raw?.space_id ?? raw?.spaceId);
+    const eventId = Number(raw?.event_id ?? raw?.eventId);
+    if (!Number.isInteger(spaceId) || spaceId <= 0 || !Number.isInteger(eventId) || eventId <= 0) {
+      continue;
+    }
+    if (seenEventIds.has(eventId)) continue;
+    seenEventIds.add(eventId);
+    items.push({ spaceId, eventId });
+  }
+
+  if (items.length === 0) {
+    res.status(400).json({ error: '정렬할 일정 목록이 비어 있습니다.' });
+    return;
+  }
+  if (items.length > 200) {
+    res.status(400).json({ error: '한 번에 최대 200개 일정까지 정렬할 수 있습니다.' });
+    return;
+  }
+
+  const uniqueSpaceIds = Array.from(new Set(items.map((it) => it.spaceId)));
+  for (const sid of uniqueSpaceIds) {
+    if (!getMembership(sid, userId)) {
+      res.status(403).json({ error: '접근 권한이 없습니다.' });
+      return;
+    }
+  }
+
+  const updateStmt = db.prepare(`
+    UPDATE calendar_events
+    SET sort_order = ?, updated_by = ?, updated_at = CURRENT_TIMESTAMP
+    WHERE id = ? AND space_id = ?
+  `);
+
+  const updated = db.transaction(() => {
+    let count = 0;
+    for (let i = 0; i < items.length; i++) {
+      const { spaceId, eventId } = items[i];
+      const info = updateStmt.run(i, userId, eventId, spaceId);
+      count += Number(info.changes || 0);
+    }
+    return count;
+  })();
+
+  for (const sid of uniqueSpaceIds) {
+    broadcastSpaceUpdate(sid, 'EVENT_REORDERED', {
+      targetType: 'EVENT',
+      targetId: null,
+      actorId: userId,
+    });
+  }
+
+  res.json({ ok: true, updated });
 });
 
 router.get('/todo-alarms/due', (req: Request, res: Response) => {

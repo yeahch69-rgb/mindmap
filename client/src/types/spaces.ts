@@ -276,6 +276,7 @@ export interface CalendarEventItem {
   todo_my_snoozes?: TodoSnoozeRecord[];
   todo_checklist_items?: TodoChecklistItem[];
   todo_checklist_checks?: TodoChecklistCheckRecord[];
+  sort_order?: number | null;
   linked_thought_id: number | null;
   linked_thought: LinkedThoughtSnippet | null;
   created_by: number;

@@ -184,6 +184,38 @@ export function useVerticalPointerDragReorder({
     rafId: number | null;
     prevUserSelect: string;
   } | null>(null);
+  const cleanupClickSuppressorRef = useRef<(() => void) | null>(null);
+
+  const installPostDragClickSuppressor = useCallback(() => {
+    cleanupClickSuppressorRef.current?.();
+
+    let timerId: number | null = null;
+    const remove = () => {
+      window.removeEventListener('click', suppressClick, true);
+      window.removeEventListener('pointerdown', remove, true);
+      if (timerId !== null) {
+        window.clearTimeout(timerId);
+        timerId = null;
+      }
+      if (cleanupClickSuppressorRef.current === remove) {
+        cleanupClickSuppressorRef.current = null;
+      }
+    };
+
+    const suppressClick = (clickEv: MouseEvent) => {
+      clickEv.preventDefault();
+      clickEv.stopPropagation();
+      remove();
+    };
+
+    // Synthetic click after pointerup always fires before any new pointerdown (typically 0-50ms).
+    // Clearing immediately on the next pointerdown guarantees a fast intentional follow-up tap
+    // is never swallowed, while any trailing click from the drag release is always blocked.
+    window.addEventListener('click', suppressClick, true);
+    window.addEventListener('pointerdown', remove, true);
+    timerId = window.setTimeout(remove, 400);
+    cleanupClickSuppressorRef.current = remove;
+  }, []);
 
   const cleanupDrag = useCallback(() => {
     const drag = activeDragRef.current;
@@ -203,6 +235,7 @@ export function useVerticalPointerDragReorder({
 
   useEffect(() => {
     return () => {
+      cleanupClickSuppressorRef.current?.();
       const drag = activeDragRef.current;
       if (drag?.rafId !== null && drag?.rafId !== undefined) {
         window.cancelAnimationFrame(drag.rafId);
@@ -401,6 +434,7 @@ export function useVerticalPointerDragReorder({
           : fromIdx;
 
         cleanupDrag();
+        installPostDragClickSuppressor();
 
         if (commit && toIdx !== fromIdx) {
           triggerHaptic('medium');
@@ -416,7 +450,7 @@ export function useVerticalPointerDragReorder({
       window.addEventListener('pointercancel', handlePointerCancel);
       window.addEventListener('touchmove', handleTouchMove, { passive: false });
     },
-    [disabled, cleanupDrag]
+    [disabled, cleanupDrag, installPostDragClickSuppressor]
   );
 
   const getHandleProps = useCallback(

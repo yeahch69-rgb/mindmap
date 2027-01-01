@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlarmClock,
   AlertTriangle,
@@ -15,6 +16,7 @@ import {
   Copy,
   Edit2,
   ExternalLink,
+  GripVertical,
   Lightbulb,
   ListChecks,
   MessageSquare,
@@ -63,11 +65,12 @@ import {
 } from '../../utils/anniversaryUtils';
 import {
   buildMonthGrid,
+  compareDayEvents,
   ExpandedEventInstance,
   expandEventsForRange,
   formatShortDate,
   getSubEventsForInstanceDate,
-  layoutWeekBars,
+  layoutWeekEvents,
   MonthCell,
   parseYmd,
 } from '../../utils/calendarUtils';
@@ -86,6 +89,7 @@ import { CountryFlag } from '../common/CountryFlag';
 import { Modal } from '../common/Modal';
 import { TranslateButton } from '../common/TranslateButton';
 import { useContentTranslation } from '../../hooks/useContentTranslation';
+import { reorderArray, useVerticalPointerDragReorder } from '../../hooks/useVerticalPointerDragReorder';
 import { AnniversaryDetailModal } from './AnniversaryDetailModal';
 import { AnniversaryManagerModal } from './AnniversaryManagerModal';
 import { TodoSnoozeControls } from './TodoSnoozeControls';
@@ -148,27 +152,16 @@ interface CalendarMonthPaneProps {
   selectedDate: string;
   currentUserId?: number | null;
   isActive: boolean;
-  dragOverDate: string | null;
   cardDragHoveredDate: string | null;
   dropChoiceTargetDate: string | null;
   hasPendingAction: boolean;
   copySelectedDates?: string[];
-  isCoarsePointer: boolean;
-  isDraggingEvent: boolean;
+  isCompactViewport: boolean;
   onDateCellClick?: (ymd: string) => void;
   onDateContextMenu?: (e: React.MouseEvent, ymd: string) => void;
   onDatePointerDown?: (e: React.PointerEvent, ymd: string) => void;
   onPointerMoveLongPress?: (e: React.PointerEvent) => void;
   onClearLongPress?: () => void;
-  onDateDragOver?: (e: React.DragEvent, ymd: string) => void;
-  onDateDragLeave?: (ymd: string) => void;
-  onDateDrop?: (e: React.DragEvent, ymd: string) => void;
-  onEventDragStart?: (e: React.DragEvent, ev: CalendarEventItem) => void;
-  onEventDragEnd?: () => void;
-  onEventClick?: (e: React.MouseEvent, ev: CalendarEventItem, startDate: string, colYmd: string | undefined) => void;
-  onEventContextMenu?: (e: React.MouseEvent, ev: CalendarEventItem) => void;
-  onEventPointerDown?: (e: React.PointerEvent, ev: CalendarEventItem) => void;
-  onAnniversaryClick?: (e: React.MouseEvent, occ: AnniversaryOccurrence) => void;
 }
 
 const CalendarMonthPane = React.memo<CalendarMonthPaneProps>(
@@ -186,27 +179,16 @@ const CalendarMonthPane = React.memo<CalendarMonthPaneProps>(
     selectedDate,
     currentUserId,
     isActive,
-    dragOverDate,
     cardDragHoveredDate,
     dropChoiceTargetDate,
     hasPendingAction,
     copySelectedDates,
-    isCoarsePointer,
-    isDraggingEvent,
+    isCompactViewport,
     onDateCellClick,
     onDateContextMenu,
     onDatePointerDown,
     onPointerMoveLongPress,
     onClearLongPress,
-    onDateDragOver,
-    onDateDragLeave,
-    onDateDrop,
-    onEventDragStart,
-    onEventDragEnd,
-    onEventClick,
-    onEventContextMenu,
-    onEventPointerDown,
-    onAnniversaryClick,
   }) => {
     const nowCtx = getNowJstContext();
     return (
@@ -225,23 +207,211 @@ const CalendarMonthPane = React.memo<CalendarMonthPaneProps>(
           ))}
         </div>
 
-        {/* Week Rows with Multi-day Spanning Bars */}
+        {/* Week Rows with Two-Layer Spanning + Per-Day Multi-Line Stack */}
         <div className="divide-y divide-ivory-200">
           {weeks.map((week, wIdx) => {
-            const barPlacements = layoutWeekBars(week, expandedInstances);
-            const MAX_VISIBLE_LANES = 4;
-            const visibleBars = barPlacements.filter((b) => b.lane < MAX_VISIBLE_LANES);
-            const overflowByCol = [0, 0, 0, 0, 0, 0, 0];
-            for (const b of barPlacements) {
-              if (b.lane >= MAX_VISIBLE_LANES) {
-                for (let c = b.colStart; c < b.colStart + b.colSpan; c++) {
-                  overflowByCol[c]++;
+            const weekLayout = layoutWeekEvents(week, expandedInstances, {
+              maxSlots: 4,
+              isCompactViewport,
+              showSpaceDot: showSpaceBadge && showSpaceDot,
+              hasChecklistBadge: (inst) => {
+                const ev = inst.event;
+                if (ev.is_todo) {
+                  return getTodoChecklistOccurrenceProgress(ev, inst.startDate, currentUserId).totalCount > 0;
                 }
+                return (ev.sub_event_count || 0) > 0;
+              },
+              isOverdue: (inst) => {
+                const ev = inst.event;
+                if (!ev.is_todo) return false;
+                return getTodoOccurrenceState(ev, inst.startDate, currentUserId, nowCtx).isOverdue;
+              },
+            });
+
+            const renderEventBar = (params: {
+              instance: ExpandedEventInstance;
+              isSpanning: boolean;
+              continuesBefore: boolean;
+              continuesAfter: boolean;
+              maxLines: 1 | 2 | 3;
+              isCrowded: boolean;
+              gridColumn?: string;
+            }) => {
+              const {
+                instance,
+                isSpanning,
+                continuesBefore,
+                continuesAfter,
+                maxLines,
+                isCrowded,
+                gridColumn,
+              } = params;
+              const ev = instance.event;
+              const isProjectSync = Boolean(ev.is_project_sync && ev.project_sync);
+              const isProposed = ev.event_status === 'PROPOSED';
+              const todoState = ev.is_todo
+                ? getTodoOccurrenceState(ev, instance.startDate, currentUserId, nowCtx)
+                : null;
+              const evSpace = showSpaceBadge ? spacesById?.get(ev.space_id) : null;
+              const checklistLabel = (() => {
+                if (ev.is_todo) {
+                  const clProg = getTodoChecklistOccurrenceProgress(ev, instance.startDate, currentUserId);
+                  return clProg.totalCount > 0 ? `${clProg.checkedCount}/${clProg.totalCount}` : null;
+                }
+                if ((ev.sub_event_count || 0) <= 0) return null;
+                return (ev.sub_event_done_count || 0) > 0
+                  ? `${ev.sub_event_done_count}/${ev.sub_event_count}`
+                  : String(ev.sub_event_count);
+              })();
+
+              const colorStyle: React.CSSProperties = isProposed
+                ? {
+                    borderColor: ev.color,
+                    backgroundColor: `${ev.color}18`,
+                    color:
+                      ev.text_color && ev.text_color.toUpperCase() !== '#FFFFFF'
+                        ? ev.text_color
+                        : ev.color,
+                  }
+                : {
+                    backgroundColor: ev.color,
+                    color: ev.text_color || '#ffffff',
+                  };
+
+              const radiusMarginClass = isSpanning
+                ? `${continuesBefore ? 'ml-0 rounded-l-none' : 'ml-[3px] rounded-l-md'} ${
+                    continuesAfter ? 'mr-0 rounded-r-none' : 'mr-[3px] rounded-r-md'
+                  }`
+                : 'mx-[3px] rounded-md';
+              const statusClass = `${isProposed ? 'border border-dashed' : ''} ${
+                todoState?.isDone ? 'opacity-50 line-through' : ''
+              } ${todoState?.isOverdue ? 'ring-1 ring-rose-500' : ''}`;
+
+              if (maxLines > 1) {
+                return (
+                  <div
+                    key={instance.instanceKey}
+                    style={{
+                      WebkitUserSelect: 'none',
+                      userSelect: 'none',
+                      WebkitTouchCallout: 'none',
+                      ...colorStyle,
+                    }}
+                    className={`pointer-events-none ${radiusMarginClass} ${statusClass} px-1 sm:px-1.5 py-[2.5px] font-bold cal-bar-title`}
+                  >
+                    <div className={`cal-bar-clip ${maxLines === 2 ? 'cal-bar-lines-2' : 'cal-bar-lines-3'}`}>
+                      {showSpaceDot && evSpace && !continuesBefore && (
+                        <span
+                          className="inline-block align-middle w-1.5 h-1.5 rounded-full mr-0.5 sm:mr-1 ring-1 ring-white/85"
+                          style={{ backgroundColor: evSpace.color }}
+                        />
+                      )}
+                      {todoState && !continuesBefore && (
+                        <span className="cal-bar-meta inline align-baseline mr-0.5">
+                          {todoState.isDone ? '☑' : '☐'}
+                        </span>
+                      )}
+                      {isProjectSync && !continuesBefore && (
+                        <span className="inline align-baseline mr-0.5">
+                          {ev.project_sync?.project_emoji || '📌'}
+                        </span>
+                      )}
+                      {isProposed && <span className="inline align-baseline mr-0.5">?</span>}
+                      {!ev.is_all_day && ev.start_time && !continuesBefore && (
+                        <span className="inline cal-bar-meta opacity-85 font-semibold tabular-nums tracking-tight whitespace-nowrap mr-1">
+                          {ev.start_time}
+                        </span>
+                      )}
+                      <span>{ev.title}</span>
+                      {todoState?.isOverdue && (
+                        <span className="inline-flex align-middle items-center justify-center w-3.5 h-3.5 rounded-full bg-rose-600 text-white cal-bar-meta font-black ring-1 ring-white ml-1">
+                          !
+                        </span>
+                      )}
+                      {ev.recurrence_type !== 'NONE' && (
+                        <Repeat className="w-2.5 h-2.5 hidden sm:inline align-middle opacity-80 ml-1" />
+                      )}
+                      {checklistLabel && (
+                        <span className="inline-flex align-middle items-center gap-0.5 cal-bar-meta px-0.5 sm:px-1 py-[0.5px] rounded bg-black/15 opacity-95 tabular-nums whitespace-nowrap ml-1">
+                          <ListChecks className="w-2.5 h-2.5 shrink-0" />
+                          <span>{checklistLabel}</span>
+                        </span>
+                      )}
+                      {ev.comment_count > 0 && (
+                        <span className="hidden sm:inline-flex align-middle items-center gap-0.5 cal-bar-meta opacity-90 ml-1">
+                          <MessageSquare className="w-2.5 h-2.5" />
+                          {ev.comment_count}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                );
               }
-            }
+
+              return (
+                <div
+                  key={instance.instanceKey}
+                  style={{
+                    ...(gridColumn ? { gridColumn } : {}),
+                    height: 'var(--cal-slot-h)',
+                    WebkitUserSelect: 'none',
+                    userSelect: 'none',
+                    WebkitTouchCallout: 'none',
+                    ...colorStyle,
+                  }}
+                  className={`pointer-events-none ${radiusMarginClass} ${statusClass} px-1 flex items-center gap-0.5 font-bold overflow-hidden whitespace-nowrap [text-overflow:clip] cal-bar-title`}
+                >
+                  {showSpaceDot && evSpace && !continuesBefore && (
+                    <span
+                      className="w-1.5 h-1.5 rounded-full shrink-0 ring-1 ring-white/85"
+                      style={{ backgroundColor: evSpace.color }}
+                    />
+                  )}
+                  {todoState && !continuesBefore && (
+                    <span className="shrink-0 leading-none cal-bar-meta">
+                      {todoState.isDone ? '☑' : '☐'}
+                    </span>
+                  )}
+                  {isProjectSync && !continuesBefore && (
+                    <span className="shrink-0 leading-none">
+                      {ev.project_sync?.project_emoji || '📌'}
+                    </span>
+                  )}
+                  {isProposed && <span className="shrink-0">?</span>}
+                  {!ev.is_all_day && ev.start_time && !continuesBefore && (
+                    <span className="opacity-85 shrink-0 cal-bar-meta font-semibold tabular-nums tracking-tight whitespace-nowrap">
+                      {ev.start_time}
+                    </span>
+                  )}
+                  <span className="min-w-0 flex-1 overflow-hidden whitespace-nowrap [text-overflow:clip]">
+                    {ev.title}
+                  </span>
+                  {todoState?.isOverdue && (
+                    <span className="shrink-0 inline-flex items-center justify-center w-3.5 h-3.5 rounded-full bg-rose-600 text-white cal-bar-meta font-black ring-1 ring-white">
+                      !
+                    </span>
+                  )}
+                  {!isCrowded && ev.recurrence_type !== 'NONE' && (
+                    <Repeat className="w-2.5 h-2.5 shrink-0 opacity-80 hidden sm:inline" />
+                  )}
+                  {!isCrowded && checklistLabel && (
+                    <span className="inline-flex shrink-0 items-center gap-0.5 cal-bar-meta px-0.5 sm:px-1 py-[0.5px] rounded bg-black/15 opacity-95 tabular-nums whitespace-nowrap">
+                      <ListChecks className="w-2.5 h-2.5 shrink-0" />
+                      <span>{checklistLabel}</span>
+                    </span>
+                  )}
+                  {!isCrowded && ev.comment_count > 0 && (
+                    <span className="ml-auto shrink-0 hidden sm:inline-flex items-center gap-0.5 cal-bar-meta opacity-90">
+                      <MessageSquare className="w-2.5 h-2.5" />
+                      {ev.comment_count}
+                    </span>
+                  )}
+                </div>
+              );
+            };
 
             return (
-              <div key={wIdx} className="relative min-h-[104px] sm:min-h-[124px]">
+              <div key={wIdx} className="cal-week-row relative min-h-[124px] sm:min-h-[136px]">
                 {/* Background 7 Date Cells */}
                 <div className="grid grid-cols-7 divide-x divide-ivory-200 absolute inset-0">
                   {week.map((cell, cIdx) => {
@@ -256,8 +426,7 @@ const CalendarMonthPane = React.memo<CalendarMonthPaneProps>(
                     const shiftBadge = shiftBadgesByDate?.[cell.ymd];
                     const isDragOver =
                       isActive &&
-                      (dragOverDate === cell.ymd ||
-                        cardDragHoveredDate === cell.ymd ||
+                      (cardDragHoveredDate === cell.ymd ||
                         dropChoiceTargetDate === cell.ymd);
 
                     return (
@@ -276,11 +445,6 @@ const CalendarMonthPane = React.memo<CalendarMonthPaneProps>(
                         onPointerUp={isActive ? onClearLongPress : undefined}
                         onPointerCancel={isActive ? onClearLongPress : undefined}
                         onPointerLeave={isActive ? onClearLongPress : undefined}
-                        onDragOver={
-                          isActive && isDraggingEvent ? (e) => onDateDragOver?.(e, cell.ymd) : undefined
-                        }
-                        onDragLeave={isActive && isDraggingEvent ? () => onDateDragLeave?.(cell.ymd) : undefined}
-                        onDrop={isActive && isDraggingEvent ? (e) => onDateDrop?.(e, cell.ymd) : undefined}
                         className={`p-1 sm:p-1.5 transition-colors cursor-pointer flex flex-col justify-between ${
                           isCopySelected
                             ? 'bg-emerald-100 shadow-ms-copy'
@@ -363,25 +527,14 @@ const CalendarMonthPane = React.memo<CalendarMonthPaneProps>(
                               }`}
                             >
                               {hasAnniversary && (
-                                <button
-                                  type="button"
-                                  onClick={
-                                    isActive && !hasPendingAction
-                                      ? (e) => {
-                                          e.stopPropagation();
-                                          onAnniversaryClick?.(e, dayAnnivs[0]);
-                                        }
-                                      : undefined
-                                  }
+                                <span
                                   title={dayAnnivs
                                     .map((a) => {
                                       const sp = showSpaceBadge ? spacesById?.get(a.anniversary.space_id) : null;
                                       return sp ? `[${sp.name}] 🎂 ${a.anniversary.title}` : `🎂 ${a.anniversary.title}`;
                                     })
                                     .join('\n')}
-                                  className={`min-w-0 max-w-full inline-flex items-center gap-0.5 px-1 py-0.5 rounded-md bg-rose-100 hover:bg-rose-200 text-rose-800 border border-rose-200/90 text-[9px] sm:text-[10px] font-bold leading-none transition overflow-hidden ${
-                                    isActive && !hasPendingAction ? 'cursor-pointer' : 'pointer-events-none'
-                                  }`}
+                                  className="pointer-events-none min-w-0 max-w-full inline-flex items-center gap-0.5 px-1 py-0.5 rounded-md bg-rose-100 text-rose-800 border border-rose-200/90 text-[9px] sm:text-[10px] font-bold leading-none overflow-hidden"
                                 >
                                   <Cake className="w-2.5 h-2.5 shrink-0 text-rose-600" />
                                   <span className="hidden sm:inline truncate">
@@ -392,7 +545,7 @@ const CalendarMonthPane = React.memo<CalendarMonthPaneProps>(
                                       +{dayAnnivs.length - 1}
                                     </span>
                                   )}
-                                </button>
+                                </span>
                               )}
 
                               {shiftBadge && (
@@ -420,169 +573,75 @@ const CalendarMonthPane = React.memo<CalendarMonthPaneProps>(
                             </div>
                           )}
                         </div>
-
-                        {overflowByCol[cIdx] > 0 && (
-                          <div className="text-[10px] font-bold text-charcoal-500 px-1 truncate">
-                            +{overflowByCol[cIdx]}
-                          </div>
-                        )}
                       </div>
                     );
                   })}
                 </div>
 
-                {/* Spanning Event Bars Overlay */}
-                <div className="relative pt-7 sm:pt-8 pb-4 pointer-events-none">
-                  <div className="grid grid-cols-7 gap-y-0.5">
-                    {Array.from({
-                      length: Math.min(MAX_VISIBLE_LANES, Math.max(0, ...visibleBars.map((b) => b.lane + 1))),
-                    }).map((_, laneIdx) => {
-                      const laneBars = visibleBars.filter((b) => b.lane === laneIdx);
-                      return (
-                        <div key={laneIdx} className="col-span-7 grid grid-cols-7 h-[20px] sm:h-[22px] items-center">
-                          {laneBars.map((bar) => {
-                            const ev = bar.instance.event;
-                            const isProjectSync = Boolean(ev.is_project_sync && ev.project_sync);
-                            const isProposed = ev.event_status === 'PROPOSED';
-                            const todoState = ev.is_todo
-                              ? getTodoOccurrenceState(ev, bar.instance.startDate, currentUserId, nowCtx)
-                              : null;
-                            const evSpace = showSpaceBadge ? spacesById?.get(ev.space_id) : null;
+                {/* Layer A: Multi-day / Cross-week Spanning Bars Overlay */}
+                {weekLayout.spanningLaneCount > 0 && (
+                  <div className="absolute inset-x-0 top-7 sm:top-8 pointer-events-none">
+                    <div className="grid grid-cols-7 gap-y-[2px]">
+                      {Array.from({ length: weekLayout.spanningLaneCount }).map((_, laneIdx) => {
+                        const laneBars = weekLayout.spanningBars.filter((b) => b.lane === laneIdx);
+                        return (
+                          <div
+                            key={laneIdx}
+                            style={{ height: 'var(--cal-slot-h)' }}
+                            className="col-span-7 grid grid-cols-7 items-center"
+                          >
+                            {laneBars.map((bar) =>
+                              renderEventBar({
+                                instance: bar.instance,
+                                isSpanning: true,
+                                continuesBefore: bar.continuesBefore,
+                                continuesAfter: bar.continuesAfter,
+                                maxLines: 1,
+                                isCrowded: false,
+                                gridColumn: `${bar.colStart + 1} / span ${bar.colSpan}`,
+                              })
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
 
-                            return (
-                              <div
-                                key={bar.instance.instanceKey}
-                                style={{
-                                  gridColumn: `${bar.colStart + 1} / span ${bar.colSpan}`,
-                                  WebkitUserSelect: 'none',
-                                  userSelect: 'none',
-                                  WebkitTouchCallout: 'none',
-                                  ...(isProposed
-                                    ? {
-                                        borderColor: ev.color,
-                                        backgroundColor: `${ev.color}18`,
-                                        color:
-                                          ev.text_color && ev.text_color.toUpperCase() !== '#FFFFFF'
-                                            ? ev.text_color
-                                            : ev.color,
-                                      }
-                                    : {
-                                        backgroundColor: ev.color,
-                                        color: ev.text_color || '#ffffff',
-                                      }),
-                                }}
-                                draggable={isActive && !isProjectSync && !hasPendingAction && !isCoarsePointer}
-                                onDragStart={isActive && !isProjectSync ? (e) => onEventDragStart?.(e, ev) : undefined}
-                                onDragEnd={isActive && !isProjectSync ? onEventDragEnd : undefined}
-                                onClick={
-                                  isActive
-                                    ? (e) => onEventClick?.(e, ev, bar.instance.startDate, week[bar.colStart]?.ymd)
-                                    : undefined
-                                }
-                                onContextMenu={isActive ? (e) => onEventContextMenu?.(e, ev) : undefined}
-                                onPointerDown={isActive && !isProjectSync ? (e) => onEventPointerDown?.(e, ev) : undefined}
-                                onPointerMove={isActive && !isProjectSync ? onPointerMoveLongPress : undefined}
-                                onPointerUp={isActive && !isProjectSync ? onClearLongPress : undefined}
-                                onPointerCancel={isActive && !isProjectSync ? onClearLongPress : undefined}
-                                onPointerLeave={isActive && !isProjectSync ? onClearLongPress : undefined}
-                                title={
-                                  isActive
-                                    ? isProjectSync && ev.project_sync
-                                      ? `${evSpace ? `[${evSpace.name}] ` : ''}${ev.project_sync.project_emoji || '📌'} ${ev.project_sync.project_title} · ${ev.title}${ev.is_all_day ? '' : ` (${ev.start_time})`}`
-                                      : `${evSpace ? `[${evSpace.name}] ` : ''}${ev.title}${ev.is_all_day ? '' : ` (${ev.start_time})`}`
-                                    : undefined
-                                }
-                                className={`${isActive && !hasPendingAction ? 'pointer-events-auto cursor-pointer hover:brightness-95' : 'pointer-events-none'} px-1 h-[19px] sm:h-[20px] flex items-center gap-0.5 text-[10px] sm:text-[11px] font-bold overflow-hidden whitespace-nowrap [text-overflow:clip] transition ${
-                                  bar.continuesBefore ? 'ml-0 rounded-l-none' : 'ml-[3px] rounded-l-md'
-                                } ${bar.continuesAfter ? 'mr-0 rounded-r-none' : 'mr-[3px] rounded-r-md'} ${
-                                  isProposed ? 'border border-dashed' : ''
-                                } ${todoState?.isDone ? 'opacity-50 line-through' : ''} ${
-                                  todoState?.isOverdue ? 'ring-1 ring-rose-500' : ''
-                                }`}
-                              >
-                                {showSpaceDot && evSpace && !bar.continuesBefore && (
-                                  <span
-                                    className="w-1.5 h-1.5 rounded-full shrink-0 ring-1 ring-white/85"
-                                    style={{ backgroundColor: evSpace.color }}
-                                  />
-                                )}
-                                {todoState && !bar.continuesBefore && (
-                                  <span className="shrink-0 leading-none text-[10px]">
-                                    {todoState.isDone ? '☑' : '☐'}
-                                  </span>
-                                )}
-                                {isProjectSync && !bar.continuesBefore && (
-                                  <span className="shrink-0 leading-none">
-                                    {ev.project_sync?.project_emoji || '📌'}
-                                  </span>
-                                )}
-                                {isProposed && <span className="shrink-0">?</span>}
-                                {!ev.is_all_day && ev.start_time && !bar.continuesBefore && (
-                                  <span className="opacity-85 shrink-0 hidden sm:inline text-[9px]">
-                                    {ev.start_time}
-                                  </span>
-                                )}
-                                <span className="min-w-0 flex-1 overflow-hidden whitespace-nowrap [text-overflow:clip]">
-                                  {ev.title}
-                                </span>
-                                {todoState?.isOverdue && (
-                                  <span
-                                    className="shrink-0 inline-flex items-center justify-center w-3.5 h-3.5 rounded-full bg-rose-600 text-white text-[9px] font-black ring-1 ring-white"
-                                    title={formatTodoOverdueLabel(todoState.overdueMinutes, (ko) => ko)}
-                                  >
-                                    !
-                                  </span>
-                                )}
-                                {ev.recurrence_type !== 'NONE' && (
-                                  <Repeat className="w-2.5 h-2.5 shrink-0 opacity-80 hidden sm:inline" />
-                                )}
-                                {(() => {
-                                  if (ev.is_todo) {
-                                    const clProg = getTodoChecklistOccurrenceProgress(
-                                      ev,
-                                      bar.instance.startDate,
-                                      currentUserId
-                                    );
-                                    if (clProg.totalCount === 0) return null;
-                                    return (
-                                      <span
-                                        className="hidden sm:inline-flex shrink-0 items-center gap-0.5 text-[9px] px-1 rounded bg-black/15 opacity-95 tabular-nums"
-                                        title={`${clProg.checkedCount}/${clProg.totalCount}`}
-                                      >
-                                        <ListChecks className="w-2.5 h-2.5" />
-                                        <span>
-                                          {clProg.checkedCount}/{clProg.totalCount}
-                                        </span>
-                                      </span>
-                                    );
-                                  }
-                                  if ((ev.sub_event_count || 0) <= 0) return null;
-                                  return (
-                                    <span
-                                      className="hidden sm:inline-flex shrink-0 items-center gap-0.5 text-[9px] px-1 rounded bg-black/15 opacity-95"
-                                      title={`${ev.sub_event_done_count || 0}/${ev.sub_event_count}`}
-                                    >
-                                      <ListChecks className="w-2.5 h-2.5" />
-                                      <span>
-                                        {(ev.sub_event_done_count || 0) > 0
-                                          ? `${ev.sub_event_done_count}/${ev.sub_event_count}`
-                                          : ev.sub_event_count}
-                                      </span>
-                                    </span>
-                                  );
-                                })()}
-                                {ev.comment_count > 0 && (
-                                  <span className="ml-auto shrink-0 hidden sm:inline-flex items-center gap-0.5 text-[9px] opacity-90">
-                                    <MessageSquare className="w-2.5 h-2.5" />
-                                    {ev.comment_count}
-                                  </span>
-                                )}
-                              </div>
-                            );
-                          })}
-                        </div>
-                      );
-                    })}
+                {/* Layer B: Per-Day Independent Single-Day Vertical Stacks + Option 2 Overflow Chip */}
+                <div className="relative pt-7 sm:pt-8 pb-1.5 pointer-events-none">
+                  <div className="grid grid-cols-7 items-start">
+                    {weekLayout.columns.map((col) => (
+                      <div
+                        key={col.ymd}
+                        style={{
+                          paddingTop:
+                            col.reservedTop > 0
+                              ? `calc(${col.reservedTop} * var(--cal-slot-stride))`
+                              : undefined,
+                        }}
+                        className="min-w-0 flex flex-col gap-[2px]"
+                      >
+                        {col.singleEvents.map((item) =>
+                          renderEventBar({
+                            instance: item.instance,
+                            isSpanning: false,
+                            continuesBefore: false,
+                            continuesAfter: false,
+                            maxLines: item.maxLines,
+                            isCrowded: item.isCrowded,
+                          })
+                        )}
+                        {col.overflowCount > 0 && (
+                          <div
+                            style={{ height: 'var(--cal-slot-h)' }}
+                            className="pointer-events-none mx-[3px] px-1.5 rounded-md bg-ivory-100/95 border border-ivory-200/90 text-charcoal-600 cal-bar-meta font-bold flex items-center justify-start truncate"
+                          >
+                            +{col.overflowCount}
+                          </div>
+                        )}
+                      </div>
+                    ))}
                   </div>
                 </div>
               </div>
@@ -618,10 +677,17 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
   const translator = useContentTranslation();
   const todayStr = useMemo(() => getJstTodayStr(), []);
   const todayParsed = useMemo(() => parseYmd(todayStr), [todayStr]);
-  const isCoarsePointer = useMemo(
-    () => typeof window !== 'undefined' && Boolean(window.matchMedia?.('(pointer: coarse)').matches),
-    []
+  const [isCompactViewport, setIsCompactViewport] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 640 : false
   );
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(max-width: 639px)');
+    const update = () => setIsCompactViewport(mq.matches);
+    update();
+    mq.addEventListener?.('change', update);
+    return () => mq.removeEventListener?.('change', update);
+  }, []);
 
   const spacesById = useMemo(() => new Map(spaces.map((s) => [s.id, s])), [spaces]);
   const totalUnread = useMemo(() => spaces.reduce((sum, s) => sum + (s.unread_count || 0), 0), [spaces]);
@@ -719,10 +785,6 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
     | { type: 'copy'; event: CalendarEventItem; selectedDates: string[] }
     | null
   >(null);
-
-  // PC Drag & Drop state
-  const [draggingEvent, setDraggingEvent] = useState<CalendarEventItem | null>(null);
-  const [dragOverDate, setDragOverDate] = useState<string | null>(null);
 
   // Mobile/Tablet & Pointer Long-Press Card Drag-and-Drop state (from Bottom Sheet onto Calendar)
   const [cardDragState, setCardDragState] = useState<{
@@ -1038,14 +1100,75 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
   const selectedDayEvents = useMemo(() => {
     return expandedInstances
       .filter((inst) => inst.startDate <= selectedDate && inst.endDate >= selectedDate)
-      .sort((a, b) => {
-        if (a.event.event_status !== b.event.event_status) {
-          return a.event.event_status === 'PROPOSED' ? -1 : 1;
-        }
-        if (a.event.is_all_day !== b.event.is_all_day) return a.event.is_all_day ? -1 : 1;
-        return (a.event.start_time || '').localeCompare(b.event.start_time || '');
-      });
+      .sort(compareDayEvents);
   }, [expandedInstances, selectedDate]);
+
+  const regularSelectedDayEvents = useMemo(
+    () => selectedDayEvents.filter((inst) => !inst.event.is_project_sync),
+    [selectedDayEvents]
+  );
+  const projectSyncSelectedDayEvents = useMemo(
+    () => selectedDayEvents.filter((inst) => Boolean(inst.event.is_project_sync)),
+    [selectedDayEvents]
+  );
+  const orderedSidebarDayEvents = useMemo(
+    () => [...regularSelectedDayEvents, ...projectSyncSelectedDayEvents],
+    [regularSelectedDayEvents, projectSyncSelectedDayEvents]
+  );
+
+  const handleReorderDayEvents = useCallback(
+    async (orderedEvents: CalendarEventItem[]) => {
+      if (orderedEvents.length <= 1) return;
+      const orderById = new Map<number, number>();
+      orderedEvents.forEach((ev, idx) => {
+        orderById.set(ev.id, idx);
+      });
+
+      let prevSnapshot: CalendarEventItem[] | null = null;
+      setEvents((cur) => {
+        prevSnapshot = cur;
+        return cur.map((ev) =>
+          orderById.has(ev.id) ? { ...ev, sort_order: orderById.get(ev.id)! } : ev
+        );
+      });
+
+      try {
+        await api.post('/spaces/events/reorder', {
+          items: orderedEvents.map((ev) => ({ space_id: ev.space_id, event_id: ev.id })),
+        });
+      } catch (err: any) {
+        if (prevSnapshot) {
+          setEvents(prevSnapshot);
+        }
+        showToast(
+          err?.message ||
+            L('일정 순서 변경에 실패했습니다.', '予定の並び替えに失敗しました。', 'Failed to reorder events.')
+        );
+      }
+    },
+    [showToast, L]
+  );
+
+  const sidebarRegularKeys = useMemo(
+    () => regularSelectedDayEvents.map((inst) => inst.instanceKey),
+    [regularSelectedDayEvents]
+  );
+  const sidebarReorderDrag = useVerticalPointerDragReorder({
+    itemKeys: sidebarRegularKeys,
+    onReorder: (fromIdx, toIdx) => {
+      if (fromIdx === toIdx) return;
+      const reordered = reorderArray(regularSelectedDayEvents, fromIdx, toIdx);
+      void handleReorderDayEvents(reordered.map((inst) => inst.event));
+    },
+    disabled: regularSelectedDayEvents.length <= 1,
+  });
+  const draggingSidebarInst = useMemo(
+    () =>
+      sidebarReorderDrag.draggingKey !== null
+        ? regularSelectedDayEvents.find((inst) => inst.instanceKey === sidebarReorderDrag.draggingKey) ?? null
+        : null,
+    [sidebarReorderDrag.draggingKey, regularSelectedDayEvents]
+  );
 
   const proposedEventsInSpace = useMemo(
     () => events.filter((e) => e.event_status === 'PROPOSED'),
@@ -1848,25 +1971,6 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
     });
   };
 
-  const handleDateDragOver = (e: React.DragEvent, ymd: string) => {
-    if (!draggingEvent) return;
-    e.preventDefault();
-    if (dragOverDate !== ymd) setDragOverDate(ymd);
-  };
-
-  const handleDateDragLeave = (ymd: string) => {
-    if (dragOverDate === ymd) setDragOverDate(null);
-  };
-
-  const handleDateDrop = (e: React.DragEvent, ymd: string) => {
-    e.preventDefault();
-    setDragOverDate(null);
-    if (draggingEvent && draggingEvent.start_date !== ymd) {
-      openDropChoiceAtDate(draggingEvent, ymd);
-    }
-    setDraggingEvent(null);
-  };
-
   const openProjectSyncDetail = useCallback((ev: CalendarEventItem) => {
     if (!ev.is_project_sync || !ev.project_sync) return;
     setProjectSyncDetailTarget({
@@ -1877,70 +1981,6 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
       fallbackEvent: ev,
     });
   }, []);
-
-  const handleEventDragStart = (e: React.DragEvent, ev: CalendarEventItem) => {
-    if (ev.is_project_sync) {
-      e.preventDefault();
-      return;
-    }
-    clearLongPress();
-    setDraggingEvent(ev);
-    e.dataTransfer.effectAllowed = 'move';
-    e.dataTransfer.setData('text/plain', String(ev.id));
-  };
-
-  const handleEventDragEnd = () => {
-    setDraggingEvent(null);
-    setDragOverDate(null);
-  };
-
-  const handleEventClick = (
-    e: React.MouseEvent,
-    ev: CalendarEventItem,
-    startDate: string,
-    colYmd: string | undefined
-  ) => {
-    e.stopPropagation();
-    if (isCardDragBlocking() || isSwipeBlocking()) return;
-    if (longPressFiredRef.current) {
-      longPressFiredRef.current = false;
-      return;
-    }
-    if (pendingAction) {
-      if (colYmd) {
-        if (pendingAction.type === 'copy') {
-          toggleCopyDate(colYmd);
-        } else {
-          void executeMoveOrCopy(pendingAction.type, pendingAction.event, colYmd);
-        }
-      }
-      return;
-    }
-    setSelectedDate(startDate);
-    if (ev.is_project_sync && ev.project_sync) {
-      openProjectSyncDetail(ev);
-      return;
-    }
-    setDetailEventSpaceId(ev.space_id);
-    setDetailOccurrenceDate(startDate);
-    setDetailEventId(ev.id);
-  };
-
-  const handleEventContextMenu = (e: React.MouseEvent, ev: CalendarEventItem) => {
-    e.preventDefault();
-    e.stopPropagation();
-    if (pendingAction) return;
-    if (ev.is_project_sync) return;
-    if (isCardDragBlocking() || isSwipeBlocking()) return;
-    setEventActionTarget(ev);
-  };
-
-  const handleEventPointerDown = (e: React.PointerEvent, ev: CalendarEventItem) => {
-    e.stopPropagation();
-    if (pendingAction) return;
-    if (ev.is_project_sync) return;
-    startLongPress(e, () => setEventActionTarget(ev));
-  };
 
   const openNewEventForDate = (ymd: string) => {
     setEditingEvent(null);
@@ -2090,14 +2130,6 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
     },
     [jumpToYearMonth]
   );
-
-  const handleAnniversaryCellClick = useCallback((_e: React.MouseEvent, occ: AnniversaryOccurrence) => {
-    setSelectedDate(occ.solarDate);
-    setDetailAnniversary({
-      anniversary: occ.anniversary,
-      occurrence: occ,
-    });
-  }, []);
 
   const weekdays = language === 'ja' ? WEEKDAYS_JA : language === 'en' ? WEEKDAYS_EN : WEEKDAYS_KO;
   const headerYM = animTargetYM ?? { year: viewYear, month0: viewMonth0 };
@@ -2544,13 +2576,11 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
                 selectedDate={selectedDate}
                 currentUserId={user?.id}
                 isActive={false}
-                dragOverDate={null}
                 cardDragHoveredDate={null}
                 dropChoiceTargetDate={null}
                 hasPendingAction={false}
                 copySelectedDates={activeCopySelectedDates}
-                isCoarsePointer={isCoarsePointer}
-                isDraggingEvent={false}
+                isCompactViewport={isCompactViewport}
               />
             </div>
 
@@ -2570,27 +2600,16 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
                 selectedDate={selectedDate}
                 currentUserId={user?.id}
                 isActive={true}
-                dragOverDate={dragOverDate}
                 cardDragHoveredDate={cardDragState?.hoveredDate ?? null}
                 dropChoiceTargetDate={dropChoice?.targetDate ?? null}
                 hasPendingAction={Boolean(pendingAction)}
                 copySelectedDates={activeCopySelectedDates}
-                isCoarsePointer={isCoarsePointer}
-                isDraggingEvent={Boolean(draggingEvent)}
+                isCompactViewport={isCompactViewport}
                 onDateCellClick={handleDateCellClick}
                 onDateContextMenu={handleDateContextMenu}
                 onDatePointerDown={handleDatePointerDown}
                 onPointerMoveLongPress={handlePointerMoveLongPress}
                 onClearLongPress={clearLongPress}
-                onDateDragOver={handleDateDragOver}
-                onDateDragLeave={handleDateDragLeave}
-                onDateDrop={handleDateDrop}
-                onEventDragStart={handleEventDragStart}
-                onEventDragEnd={handleEventDragEnd}
-                onEventClick={handleEventClick}
-                onEventContextMenu={handleEventContextMenu}
-                onEventPointerDown={handleEventPointerDown}
-                onAnniversaryClick={handleAnniversaryCellClick}
               />
             </div>
 
@@ -2619,13 +2638,11 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
                 selectedDate={selectedDate}
                 currentUserId={user?.id}
                 isActive={false}
-                dragOverDate={null}
                 cardDragHoveredDate={null}
                 dropChoiceTargetDate={null}
                 hasPendingAction={false}
                 copySelectedDates={activeCopySelectedDates}
-                isCoarsePointer={isCoarsePointer}
-                isDraggingEvent={false}
+                isCompactViewport={isCompactViewport}
               />
             </div>
           </div>
@@ -2636,9 +2653,9 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
               <Lightbulb className="w-3.5 h-3.5 text-gold-600 shrink-0" />
               <span>
                 {L(
-                  '일정 길게 누르기(PC 우클릭/드래그) → 이동·복사 · 빈 날짜 길게 누르기(PC 우클릭) → 최근 10개 일정에서 빠른 복사',
-                  '予定を長押し(右クリック/ドラッグ)で移動・コピー・空き日を長押しで最近の予定10件からコピー',
-                  'Long-press / right-click event to Move or Copy · Long-press / right-click date to quick-copy from last 10 events'
+                  '날짜 탭 → 일정 목록 열기 · 날짜 길게 누르기(PC 우클릭) → 최근 10개 일정에서 빠른 복사·추가',
+                  '日付をタップで予定一覧・日付を長押し(PC右クリック)で最近の予定10件からクイック追加・コピー',
+                  'Tap any date to view events · Long-press / right-click any date to quick-add or copy from last 10 events'
                 )}
               </span>
             </span>
@@ -2850,9 +2867,13 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
                 </button>
               </div>
             ) : (
-              selectedDayEvents.map((inst) => {
+              orderedSidebarDayEvents.map((inst, idx) => {
                 const ev = inst.event;
                 const isProjectSync = Boolean(ev.is_project_sync && ev.project_sync);
+                const regularIdx = isProjectSync ? -1 : idx;
+                const canSidebarReorder = !isProjectSync && regularSelectedDayEvents.length > 1;
+                const isBeingSidebarReordered =
+                  !isProjectSync && sidebarReorderDrag.draggingKey === inst.instanceKey;
                 const projMeta = ev.project_sync || null;
                 const isProposed = ev.event_status === 'PROPOSED';
                 const todoState = ev.is_todo
@@ -2877,7 +2898,10 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
                 return (
                   <div
                     key={inst.instanceKey}
+                    ref={!isProjectSync ? sidebarReorderDrag.setRowRef(inst.instanceKey) : undefined}
+                    style={!isProjectSync ? sidebarReorderDrag.getRowStyle(regularIdx) : undefined}
                     onClick={() => {
+                      if (sidebarReorderDrag.isDragging) return;
                       if (isProjectSync) {
                         openProjectSyncDetail(ev);
                         return;
@@ -2891,14 +2915,16 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
                       if (isProjectSync || pendingAction || copyingMultiRef.current) return;
                       setEventActionTarget(ev);
                     }}
-                    className={`p-3 rounded-xl border transition cursor-pointer group ${
-                      isProposed
-                        ? 'bg-amber-50/70 border-dashed border-amber-300 hover:bg-amber-50'
-                        : todoState?.isDone
-                          ? 'bg-ivory-50/80 border-ivory-200 opacity-70 hover:opacity-95'
-                          : todoState?.isOverdue
-                            ? 'bg-rose-50/70 border-rose-300 hover:bg-rose-50'
-                            : 'bg-white border-ivory-200 hover:border-forest-300 hover:bg-ivory-50/40'
+                    className={`p-3 rounded-xl border transition-colors cursor-pointer group ${
+                      isBeingSidebarReordered
+                        ? '[&>*]:invisible border-2 border-dashed border-forest-300/80 bg-forest-50/45'
+                        : isProposed
+                          ? 'bg-amber-50/70 border-dashed border-amber-300 hover:bg-amber-50'
+                          : todoState?.isDone
+                            ? 'bg-ivory-50/80 border-ivory-200 opacity-70 hover:opacity-95'
+                            : todoState?.isOverdue
+                              ? 'bg-rose-50/70 border-rose-300 hover:bg-rose-50'
+                              : 'bg-white border-ivory-200 hover:border-forest-300 hover:bg-ivory-50/40'
                     }`}
                   >
                     <div className="flex items-start gap-2.5">
@@ -2948,33 +2974,47 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
                             <span className="break-words">{dispTitle}</span>
                           </div>
                           {!isProjectSync && (
-                            <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition shrink-0">
-                              <button
-                                type="button"
-                                disabled={copyingMulti}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  if (copyingMultiRef.current) return;
-                                  setPendingAction({ type: 'move', event: ev });
-                                }}
-                                className="p-1 rounded hover:bg-ivory-200 disabled:opacity-40 text-charcoal-500"
-                                title={L('이동', '移動', 'Move')}
-                              >
-                                <Move className="w-3.5 h-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                disabled={copyingMulti}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  if (copyingMultiRef.current) return;
-                                  setPendingAction({ type: 'copy', event: ev, selectedDates: [] });
-                                }}
-                                className="p-1 rounded hover:bg-ivory-200 disabled:opacity-40 text-charcoal-500"
-                                title={L('복사', 'コピー', 'Copy')}
-                              >
-                                <Copy className="w-3.5 h-3.5" />
-                              </button>
+                            <div className="flex items-center gap-0.5 shrink-0">
+                              <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition">
+                                <button
+                                  type="button"
+                                  disabled={copyingMulti}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    if (copyingMultiRef.current) return;
+                                    setPendingAction({ type: 'move', event: ev });
+                                  }}
+                                  className="p-1 rounded hover:bg-ivory-200 disabled:opacity-40 text-charcoal-500"
+                                  title={L('이동', '移動', 'Move')}
+                                >
+                                  <Move className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={copyingMulti}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    if (copyingMultiRef.current) return;
+                                    setPendingAction({ type: 'copy', event: ev, selectedDates: [] });
+                                  }}
+                                  className="p-1 rounded hover:bg-ivory-200 disabled:opacity-40 text-charcoal-500"
+                                  title={L('복사', 'コピー', 'Copy')}
+                                >
+                                  <Copy className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                              {canSidebarReorder && (
+                                <button
+                                  type="button"
+                                  {...sidebarReorderDrag.getHandleProps(inst.instanceKey, regularIdx)}
+                                  onClick={(e) => e.stopPropagation()}
+                                  aria-label={L('드래그하여 일정 순서 변경', 'ドラッグして予定の順序を変更', 'Drag to reorder event')}
+                                  title={L('드래그하여 순서 변경', 'ドラッグで並び替え', 'Drag to reorder')}
+                                  className="p-1 rounded text-charcoal-400 hover:text-forest-800 hover:bg-ivory-200 cursor-grab active:cursor-grabbing select-none transition"
+                                >
+                                  <GripVertical className="w-3.5 h-3.5" />
+                                </button>
+                              )}
                             </div>
                           )}
                         </div>
@@ -3544,6 +3584,7 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
         onOpenRecentCopy={(ymd) => setQuickAddDate(ymd)}
         onStartMove={(ev) => setPendingAction({ type: 'move', event: ev })}
         onStartCopy={(ev) => setPendingAction({ type: 'copy', event: ev, selectedDates: [] })}
+        onReorderEvents={(ordered) => void handleReorderDayEvents(ordered)}
         onStartCardDragMove={handleStartCardDragMove}
         onUpdateCardDragMove={handleUpdateCardDragMove}
         onEndCardDragMove={handleEndCardDragMove}
@@ -3764,6 +3805,47 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
           <X className="w-5 h-5" />
         </button>
       ) : null}
+
+      {/* Floating drag preview for Desktop Agenda Sidebar vertical reorder */}
+      {sidebarReorderDrag.isDragging &&
+        sidebarReorderDrag.floatingRect &&
+        draggingSidebarInst &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            style={{
+              position: 'fixed',
+              top: sidebarReorderDrag.floatingRect.top,
+              left: sidebarReorderDrag.floatingRect.left,
+              width: sidebarReorderDrag.floatingRect.width,
+              zIndex: 9999,
+            }}
+            className="pointer-events-none p-3 rounded-xl border-2 border-forest-600 bg-white shadow-xl scale-[1.015] text-charcoal-900"
+          >
+            <div className="flex items-center gap-2.5">
+              <span
+                className="w-1.5 h-7 rounded-full shrink-0"
+                style={{ backgroundColor: draggingSidebarInst.event.color }}
+              />
+              <div className="min-w-0 flex-1">
+                <div className="text-xs sm:text-[13px] font-bold truncate text-charcoal-900">
+                  {draggingSidebarInst.event.title}
+                </div>
+                <div className="text-[11px] text-charcoal-500">
+                  {draggingSidebarInst.event.is_all_day
+                    ? L('하루 종일', '終日', 'All Day')
+                    : `${draggingSidebarInst.event.start_time || ''}${
+                        draggingSidebarInst.event.end_time ? `~${draggingSidebarInst.event.end_time}` : ''
+                      }`}
+                </div>
+              </div>
+              <span className="p-1 rounded bg-forest-700 text-white shrink-0">
+                <GripVertical className="w-3.5 h-3.5" />
+              </span>
+            </div>
+          </div>,
+          document.body
+        )}
     </div>
   );
 };
