@@ -24,13 +24,14 @@ import {
   Shield,
   Smartphone,
   Sun,
+  Upload,
   User,
   Vibrate,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react';
-import { api } from '../../api/client';
+import { api, getStoredToken } from '../../api/client';
 import {
   applyFontScale,
   FONT_SCALE_MOBILE_BREAKPOINT,
@@ -161,11 +162,15 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   const [cloudSync, setCloudSync] = useState<{
     enabled: boolean;
     status: string;
+    restoreStatus?: string;
     projectId: string | null;
     lastSyncedAt: string | null;
+    snapshotGenerationCount?: number;
     message: string;
   } | null>(null);
   const [isSyncBusy, setIsSyncBusy] = useState(false);
+  const [isDbFileBusy, setIsDbFileBusy] = useState(false);
+  const dbRestoreInputRef = useRef<HTMLInputElement | null>(null);
 
   // PWA standalone check
   const [isStandalone, setIsStandalone] = useState(false);
@@ -2373,7 +2378,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
               )}
 
               {cloudSync && (
-                <div className="p-3.5 rounded-xl bg-ivory-50 border border-ivory-200 space-y-2">
+                <div className="p-3.5 rounded-xl bg-ivory-50 border border-ivory-200 space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2 min-w-0">
                       <Cloud
@@ -2392,7 +2397,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                     {cloudSync.enabled && (
                       <button
                         type="button"
-                        disabled={isSyncBusy}
+                        disabled={isSyncBusy || isDbFileBusy}
                         onClick={async () => {
                           setIsSyncBusy(true);
                           try {
@@ -2400,6 +2405,17 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                               '/system/cloud-sync/backup'
                             );
                             if (res?.status) setCloudSync(res.status);
+                            setPushFeedback({
+                              type: res?.ok ? 'ok' : 'err',
+                              text: res?.ok
+                                ? L('클라우드 DB 백업을 완료했습니다.', 'クラウドDBのバックアップが完了しました。', 'Cloud DB backup completed.')
+                                : L('클라우드 DB 백업을 건너뛰었거나 실패했습니다.', 'バックアップがスキップまたは失敗しました。', 'Cloud DB backup skipped or failed.'),
+                            });
+                          } catch (err: any) {
+                            setPushFeedback({
+                              type: 'err',
+                              text: err?.message || L('백업 실패', 'バックアップ失敗', 'Backup failed'),
+                            });
                           } finally {
                             setIsSyncBusy(false);
                           }
@@ -2411,7 +2427,129 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                       </button>
                     )}
                   </div>
+
                   <p className="text-[11px] text-charcoal-600 leading-relaxed">{cloudSync.message}</p>
+
+                  {/* Direct SQLite (.db) File Download / Restore */}
+                  <div className="pt-2 border-t border-ivory-200 flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={isDbFileBusy || isSyncBusy}
+                      onClick={async () => {
+                        setIsDbFileBusy(true);
+                        try {
+                          const token = getStoredToken();
+                          const res = await fetch('/api/system/cloud-sync/download', {
+                            method: 'GET',
+                            headers: token ? { Authorization: `Bearer ${token}` } : {},
+                          });
+                          if (!res.ok) {
+                            let errMsg = `HTTP ${res.status}`;
+                            try {
+                              const j = await res.json();
+                              if (j?.error) errMsg = j.error;
+                            } catch {}
+                            throw new Error(errMsg);
+                          }
+                          const disposition = res.headers.get('Content-Disposition') || '';
+                          const match = disposition.match(/filename="?([^";]+)"?/i);
+                          const filename = match?.[1] || `mindsync-backup-${new Date().toISOString().slice(0, 10)}.db`;
+                          const blob = await res.blob();
+                          const blobUrl = URL.createObjectURL(blob);
+                          const a = document.createElement('a');
+                          a.href = blobUrl;
+                          a.download = filename;
+                          document.body.appendChild(a);
+                          a.click();
+                          a.remove();
+                          setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+                          const users = res.headers.get('X-Backup-Users');
+                          const projects = res.headers.get('X-Backup-Projects');
+                          setPushFeedback({
+                            type: 'ok',
+                            text: L(
+                              `SQLite 백업 파일을 다운로드했습니다 (${filename}${users ? ` · 사용자 ${users}명, 프로젝트 ${projects || 0}개` : ''}).`,
+                              `SQLiteバックアップをダウンロードしました (${filename})。`,
+                              `Downloaded SQLite backup (${filename}).`
+                            ),
+                          });
+                        } catch (err: any) {
+                          setPushFeedback({
+                            type: 'err',
+                            text: err?.message || L('DB 다운로드에 실패했습니다.', 'DBダウンロードに失敗しました。', 'Failed to download DB.'),
+                          });
+                        } finally {
+                          setIsDbFileBusy(false);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-ivory-100 border border-ivory-300 text-[11px] font-bold text-charcoal-800 disabled:opacity-50 transition"
+                    >
+                      <Download className="w-3.5 h-3.5 text-forest-800" />
+                      {L('SQLite DB 다운로드 (.db)', 'SQLite DBダウンロード (.db)', 'Download SQLite (.db)')}
+                    </button>
+
+                    <input
+                      ref={dbRestoreInputRef}
+                      type="file"
+                      accept=".db,.sqlite,.sqlite3,application/x-sqlite3,application/octet-stream"
+                      className="hidden"
+                      onChange={async (e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = '';
+                        if (!file) return;
+
+                        const ok = window.confirm(
+                          L(
+                            `선택한 파일("${file.name}")로 서버 DB를 교체 복원하시겠습니까?\n복원 전 자동 롤백 검증을 거치며, 완료 후 페이지가 새로고침됩니다.`,
+                            `選択したファイル("${file.name}")でサーバーDBを復元しますか？\n復元完了後にページが再読み込みされます。`,
+                            `Restore the server database from "${file.name}"?\nThe page will reload after restoring.`
+                          )
+                        );
+                        if (!ok) return;
+
+                        setIsDbFileBusy(true);
+                        try {
+                          const fd = new FormData();
+                          fd.append('file', file);
+                          const res = await api.upload<{
+                            ok: boolean;
+                            restored: { userCount: number; projectCount: number; sizeBytes: number };
+                            cloudBackedUp: boolean;
+                            status: any;
+                          }>('/system/cloud-sync/restore', fd);
+                          if (res?.status) setCloudSync(res.status);
+                          setPushFeedback({
+                            type: 'ok',
+                            text: L(
+                              `DB 복원 완료 (사용자 ${res.restored.userCount}명, 프로젝트 ${res.restored.projectCount}개)${res.cloudBackedUp ? ' · 클라우드 백업 반영됨' : ''}. 잠시 후 새로고침합니다.`,
+                              `DB復元完了（ユーザー${res.restored.userCount}名・プロジェクト${res.restored.projectCount}件）。まもなく再読み込みします。`,
+                              `DB restored (${res.restored.userCount} users, ${res.restored.projectCount} projects). Reloading...`
+                            ),
+                          });
+                          setTimeout(() => {
+                            window.location.reload();
+                          }, 1200);
+                        } catch (err: any) {
+                          setPushFeedback({
+                            type: 'err',
+                            text: err?.message || L('DB 복원에 실패했습니다.', 'DB復元に失敗しました。', 'Failed to restore DB.'),
+                          });
+                        } finally {
+                          setIsDbFileBusy(false);
+                        }
+                      }}
+                    />
+
+                    <button
+                      type="button"
+                      disabled={isDbFileBusy || isSyncBusy}
+                      onClick={() => dbRestoreInputRef.current?.click()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-300 text-[11px] font-bold text-amber-950 disabled:opacity-50 transition"
+                    >
+                      <Upload className="w-3.5 h-3.5 text-amber-800" />
+                      {L('SQLite DB 파일로 복원', 'SQLite DBファイルから復元', 'Restore from .db')}
+                    </button>
+                  </div>
                 </div>
               )}
             </div>

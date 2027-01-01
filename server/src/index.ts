@@ -3,12 +3,16 @@ import express from 'express';
 import cors from 'cors';
 import path from 'path';
 import fs from 'fs';
+import os from 'os';
+import multer from 'multer';
 import { fileURLToPath } from 'url';
 import { initDatabase } from './db/database.js';
 import {
   backupDatabaseToFirebase,
+  exportDatabaseSnapshotToFile,
   getCloudSyncStatus,
   restoreDatabaseFromFirebaseOnStartup,
+  restoreDatabaseFromLocalFile,
   scheduleCloudBackup,
   startCloudSyncDaemon,
 } from './db/cloudSync.js';
@@ -45,6 +49,8 @@ app.use('/api', (req, res, next) => {
     ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) &&
     req.path !== '/push/test' &&
     req.path !== '/system/cloud-sync/backup' &&
+    req.path !== '/system/cloud-sync/restore' &&
+    req.path !== '/system/cloud-sync/download' &&
     !req.path.startsWith('/translate')
   ) {
     res.on('finish', () => {
@@ -54,6 +60,11 @@ app.use('/api', (req, res, next) => {
     });
   }
   next();
+});
+
+const sqliteRestoreUpload = multer({
+  dest: os.tmpdir(),
+  limits: { fileSize: 50 * 1024 * 1024 },
 });
 
 app.get('/api/health', (_req, res) => {
@@ -68,6 +79,71 @@ app.post('/api/system/cloud-sync/backup', authenticateToken, requireAdmin, async
   const ok = await backupDatabaseToFirebase('manual_user_trigger', true);
   res.json({ ok, status: getCloudSyncStatus() });
 });
+
+app.get('/api/system/cloud-sync/download', authenticateToken, requireAdmin, async (_req, res) => {
+  let filePath: string | null = null;
+  try {
+    const exported = await exportDatabaseSnapshotToFile();
+    filePath = exported.filePath;
+    res.setHeader('Content-Type', 'application/x-sqlite3');
+    res.setHeader('X-Backup-Users', String(exported.userCount));
+    res.setHeader('X-Backup-Projects', String(exported.projectCount));
+    res.download(exported.filePath, exported.filename, () => {
+      if (filePath && fs.existsSync(filePath)) {
+        try {
+          fs.unlinkSync(filePath);
+        } catch {}
+      }
+    });
+  } catch (err: any) {
+    if (filePath && fs.existsSync(filePath)) {
+      try {
+        fs.unlinkSync(filePath);
+      } catch {}
+    }
+    res.status(500).json({ error: err?.message || 'SQLite 백업 파일 생성에 실패했습니다.' });
+  }
+});
+
+app.post(
+  '/api/system/cloud-sync/restore',
+  authenticateToken,
+  requireAdmin,
+  sqliteRestoreUpload.single('file'),
+  async (req, res) => {
+    const uploadedFile = req.file;
+    if (!uploadedFile?.path) {
+      res.status(400).json({ error: '복원할 SQLite(.db) 파일을 선택해주세요.' });
+      return;
+    }
+
+    try {
+      const restored = await restoreDatabaseFromLocalFile(uploadedFile.path, () => {
+        initDatabase();
+        ensureAdminAccount();
+      });
+
+      const cloudEnabled = getCloudSyncStatus().enabled;
+      let cloudBackedUp = false;
+      if (cloudEnabled) {
+        cloudBackedUp = await backupDatabaseToFirebase('manual_sqlite_restore', true);
+      }
+
+      res.json({
+        ok: true,
+        restored,
+        cloudBackedUp,
+        status: getCloudSyncStatus(),
+      });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'SQLite DB 복원에 실패했습니다.' });
+    } finally {
+      try {
+        if (fs.existsSync(uploadedFile.path)) fs.unlinkSync(uploadedFile.path);
+      } catch {}
+    }
+  }
+);
 
 app.use('/api/auth', authRoutes);
 app.use('/api/admin', adminRoutes);
@@ -119,7 +195,12 @@ if (fs.existsSync(clientDistPath)) {
 }
 
 async function bootstrap() {
-  await restoreDatabaseFromFirebaseOnStartup();
+  const restoreStatus = await restoreDatabaseFromFirebaseOnStartup();
+  if (restoreStatus === 'FAILED' && process.env.ALLOW_BOOT_WITHOUT_CLOUD_RESTORE !== 'true') {
+    throw new Error(
+      'Aborting server startup because Firebase DB restore failed after retries (set ALLOW_BOOT_WITHOUT_CLOUD_RESTORE=true only for emergency recovery).'
+    );
+  }
   initDatabase();
   ensureAdminAccount();
   initWebPush();
