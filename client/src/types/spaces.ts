@@ -142,6 +142,12 @@ export type EventStatus = 'PROPOSED' | 'CONFIRMED' | 'CANCELLED';
 export type TodoCompletionMode = 'SHARED' | 'INDIVIDUAL';
 export type TodoSnoozePreset = '10m' | '30m' | '60m' | 'tomorrow_9am';
 
+export interface TodoSnoozeRequest {
+  preset?: TodoSnoozePreset;
+  minutes?: number;
+  until?: string; // "YYYY-MM-DD HH:mm" (JST)
+}
+
 export interface TodoCompletionRecord {
   occurrence_date: string;
   user_id: number;

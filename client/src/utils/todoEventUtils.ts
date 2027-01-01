@@ -129,7 +129,7 @@ export interface PendingTodoSummaryItem {
  * Builds deduplicated pending todo items across all events in view:
  * - Overdue incomplete occurrences (single events up to 30 days back; recurring events' latest active overdue occurrence)
  * - Today's incomplete occurrences (not yet overdue)
- * - Upcoming incomplete occurrences within the next 14 days
+ * - Upcoming incomplete occurrences within the next 30 days
  */
 export function buildPendingTodoSummary(
   events: CalendarEventItem[],
@@ -147,7 +147,7 @@ export function buildPendingTodoSummary(
   }
 
   const rangeStart = addDaysYmd(now.todayStr, -30);
-  const rangeEnd = addDaysYmd(now.todayStr, 14);
+  const rangeEnd = addDaysYmd(now.todayStr, 30);
   const instances = expandEventsForRange(todoEvents, rangeStart, rangeEnd);
 
   const overdueMap = new Map<string, PendingTodoSummaryItem>();
@@ -286,6 +286,10 @@ export function formatSnoozeUntilShort(snoozedUntil: string | null | undefined):
   if (!snoozedUntil) return '';
   const m = String(snoozedUntil).match(/^(\d{4})-(\d{2})-(\d{2}) (\d{2}:\d{2})/);
   if (!m) return snoozedUntil;
+  const currentYear = getJstNowParts().dateStr.slice(0, 4);
+  if (m[1] !== currentYear) {
+    return `${m[1]}/${Number(m[2])}/${Number(m[3])} ${m[4]}`;
+  }
   return `${Number(m[2])}/${Number(m[3])} ${m[4]}`;
 }
 

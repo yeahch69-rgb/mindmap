@@ -24,6 +24,7 @@ import {
 } from '../utils/sharedEventReminders.js';
 import {
   computeSnoozeUntilJst,
+  resolveSnoozeUntilJst,
   normalizeTodoCompletionMode,
   normalizeTodoNagInterval,
   parseJstDateTimeToEpochMin,
@@ -2923,11 +2924,20 @@ router.post('/:spaceId/events/:eventId/todo/snooze', (req: Request, res: Respons
     return;
   }
 
-  const snoozedUntil = computeSnoozeUntilJst(
-    { preset: req.body?.preset, minutes: req.body?.minutes },
+  const resolved = resolveSnoozeUntilJst(
+    {
+      preset: req.body?.preset,
+      minutes: req.body?.minutes,
+      until: req.body?.until,
+    },
     todayBaseMin + nowMinOfDay,
     todayJst
   );
+  if (!resolved.ok) {
+    res.status(400).json({ error: resolved.error });
+    return;
+  }
+  const snoozedUntil = resolved.snoozedUntil;
 
   db.prepare(`
     INSERT INTO calendar_todo_snoozes (event_id, occurrence_date, user_id, snoozed_until, updated_at)

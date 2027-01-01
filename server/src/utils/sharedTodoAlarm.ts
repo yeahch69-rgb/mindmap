@@ -16,6 +16,7 @@ export const TODO_ALL_DAY_DEADLINE_MIN = 18 * 60;
 export const TODO_QUIET_START_MIN = 23 * 60; // 23:00 JST
 export const TODO_QUIET_END_MIN = 8 * 60; // 08:00 JST
 export const TODO_SINGLE_MAX_NAG_MINUTES = 7 * 1440; // 7 days
+export const TODO_MAX_SNOOZE_MINUTES = 365 * 1440; // 1 year
 export const TODO_NAG_MIN_INTERVAL = 1;
 export const TODO_NAG_MAX_INTERVAL = 7 * 1440;
 
@@ -79,22 +80,65 @@ export function epochMinToJstDateTimeShort(epochMin: number): string {
 }
 
 export function computeSnoozeUntilJst(
-  params: { preset?: string | null; minutes?: number | null },
+  params: { preset?: string | null; minutes?: number | null; until?: string | null },
   nowEpochMin: number,
   todayJst: string
 ): string {
+  const resolved = resolveSnoozeUntilJst(params, nowEpochMin, todayJst);
+  if (resolved.ok) return resolved.snoozedUntil;
+  return epochMinToJstDateTimeShort(nowEpochMin + 10);
+}
+
+export function resolveSnoozeUntilJst(
+  params: { preset?: string | null; minutes?: number | null; until?: string | null },
+  nowEpochMin: number,
+  todayJst: string
+): { ok: true; snoozedUntil: string } | { ok: false; error: string } {
+  const rawUntil = String(params.until || '').trim();
+  if (rawUntil) {
+    const targetEpochMin = parseJstDateTimeToEpochMin(rawUntil);
+    if (targetEpochMin === null) {
+      return {
+        ok: false,
+        error: '미루기 날짜와 시간 형식이 올바르지 않습니다. (YYYY-MM-DD HH:mm)',
+      };
+    }
+    if (targetEpochMin <= nowEpochMin) {
+      return {
+        ok: false,
+        error: '현재 시각 이후의 날짜와 시간을 선택해주세요.',
+      };
+    }
+    if (targetEpochMin > nowEpochMin + TODO_MAX_SNOOZE_MINUTES) {
+      return {
+        ok: false,
+        error: '최대 1년 이내의 날짜와 시간만 지정할 수 있습니다.',
+      };
+    }
+    return { ok: true, snoozedUntil: epochMinToJstDateTimeShort(targetEpochMin) };
+  }
+
   const preset = String(params.preset || '').trim();
   if (preset === 'tomorrow_9am') {
     const tomorrow = addDaysYmdCalendar(todayJst, 1) || todayJst;
-    return `${tomorrow} 09:00`;
+    return { ok: true, snoozedUntil: `${tomorrow} 09:00` };
   }
-  if (preset === '10m') return epochMinToJstDateTimeShort(nowEpochMin + 10);
-  if (preset === '30m') return epochMinToJstDateTimeShort(nowEpochMin + 30);
-  if (preset === '60m') return epochMinToJstDateTimeShort(nowEpochMin + 60);
+  if (preset === '10m') return { ok: true, snoozedUntil: epochMinToJstDateTimeShort(nowEpochMin + 10) };
+  if (preset === '30m') return { ok: true, snoozedUntil: epochMinToJstDateTimeShort(nowEpochMin + 30) };
+  if (preset === '60m') return { ok: true, snoozedUntil: epochMinToJstDateTimeShort(nowEpochMin + 60) };
 
-  const customMin = Math.round(Number(params.minutes));
-  const safeMin = Number.isFinite(customMin) && customMin >= 1 ? Math.min(7 * 1440, customMin) : 10;
-  return epochMinToJstDateTimeShort(nowEpochMin + safeMin);
+  if (params.minutes !== undefined && params.minutes !== null && String(params.minutes).trim() !== '') {
+    const customMin = Math.round(Number(params.minutes));
+    if (!Number.isFinite(customMin) || customMin < 1) {
+      return { ok: false, error: '1분 이상의 시간을 입력해주세요.' };
+    }
+    if (customMin > TODO_MAX_SNOOZE_MINUTES) {
+      return { ok: false, error: '최대 1년 이내로 입력해주세요.' };
+    }
+    return { ok: true, snoozedUntil: epochMinToJstDateTimeShort(nowEpochMin + customMin) };
+  }
+
+  return { ok: true, snoozedUntil: epochMinToJstDateTimeShort(nowEpochMin + 10) };
 }
 
 export function computeOccurrenceDeadline(
@@ -252,7 +296,8 @@ function listRecentCandidateOccurrences(
 export function findActiveOverdueOccurrence(
   ev: TodoEventLike,
   nowEpochMin: number,
-  todayJst: string
+  todayJst: string,
+  maxSnoozeEpochMin?: number | null
 ): ActiveOverdueOccurrence | null {
   const candidates = listRecentCandidateOccurrences(ev, todayJst);
   if (candidates.length === 0) return null;
@@ -266,8 +311,12 @@ export function findActiveOverdueOccurrence(
     }
 
     const overdueMinutes = nowEpochMin - deadline.deadlineEpochMin;
-    if (overdueMinutes > TODO_SINGLE_MAX_NAG_MINUTES) {
-      // Past 7-day auto-expiry limit
+    const effectiveMaxOverdue =
+      maxSnoozeEpochMin != null && maxSnoozeEpochMin > deadline.deadlineEpochMin
+        ? Math.max(TODO_SINGLE_MAX_NAG_MINUTES, maxSnoozeEpochMin - deadline.deadlineEpochMin + 1440)
+        : TODO_SINGLE_MAX_NAG_MINUTES;
+    if (overdueMinutes > effectiveMaxOverdue) {
+      // Past 7-day auto-expiry limit (and past any explicit snooze)
       return null;
     }
 

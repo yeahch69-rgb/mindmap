@@ -938,7 +938,15 @@ export function getDueTodoAlarmsForUser(userId: number): DueTodoAlarmItem[] {
     const targetIds = getTodoTargetUserIds(ev);
     if (!targetIds.includes(userId)) continue;
 
-    const activeOcc = findActiveOverdueOccurrence(ev, nowEpochMin, todayJst);
+    const maxSnoozeRow = db
+      .prepare('SELECT MAX(snoozed_until) as max_snooze FROM calendar_todo_snoozes WHERE event_id = ? AND user_id = ?')
+      .get(Number(ev.id), userId) as { max_snooze?: string | null } | undefined;
+    const activeOcc = findActiveOverdueOccurrence(
+      ev,
+      nowEpochMin,
+      todayJst,
+      parseJstDateTimeToEpochMin(maxSnoozeRow?.max_snooze)
+    );
     if (!activeOcc) continue;
 
     const mode = normalizeTodoCompletionMode(ev.todo_completion_mode);
@@ -1035,7 +1043,15 @@ async function sendCalendarTodoNagAlarms(
     const ignoreQuiet = Boolean(ev.todo_nag_ignore_quiet_hours);
     if (inQuiet && !ignoreQuiet) continue;
 
-    const activeOcc = findActiveOverdueOccurrence(ev, nowEpochMin, todayJst);
+    const maxSnoozeRow = db
+      .prepare('SELECT MAX(snoozed_until) as max_snooze FROM calendar_todo_snoozes WHERE event_id = ?')
+      .get(Number(ev.id)) as { max_snooze?: string | null } | undefined;
+    const activeOcc = findActiveOverdueOccurrence(
+      ev,
+      nowEpochMin,
+      todayJst,
+      parseJstDateTimeToEpochMin(maxSnoozeRow?.max_snooze)
+    );
     if (!activeOcc) continue;
 
     const targetIds = getTodoTargetUserIds(ev);
@@ -1352,7 +1368,15 @@ export function getUpcomingLocalAlarmsForUser(
     };
 
     // 1a. Active overdue occurrence (if any) -> schedule next nag or snooze expiry
-    const activeOcc = findActiveOverdueOccurrence(ev, nowEpochMin, todayJst);
+    const maxSnoozeRow = db
+      .prepare('SELECT MAX(snoozed_until) as max_snooze FROM calendar_todo_snoozes WHERE event_id = ? AND user_id = ?')
+      .get(Number(ev.id), userId) as { max_snooze?: string | null } | undefined;
+    const activeOcc = findActiveOverdueOccurrence(
+      ev,
+      nowEpochMin,
+      todayJst,
+      parseJstDateTimeToEpochMin(maxSnoozeRow?.max_snooze)
+    );
     if (activeOcc && !isTodoCompletedForOccurrence(ev, activeOcc.occurrenceDate)) {
       const snoozeRow = db
         .prepare('SELECT snoozed_until FROM calendar_todo_snoozes WHERE event_id = ? AND occurrence_date = ? AND user_id = ?')
@@ -1389,7 +1413,16 @@ export function getUpcomingLocalAlarmsForUser(
       if (deadline.deadlineEpochMin <= nowEpochMin || deadline.deadlineEpochMin > horizonEpochMin) continue;
       if (isTodoCompletedForOccurrence(ev, occDate)) continue;
 
-      const fireEpochMin = adjustEpochMinOutOfQuietHours(deadline.deadlineEpochMin, ignoreQuiet);
+      const snoozeRow = db
+        .prepare('SELECT snoozed_until FROM calendar_todo_snoozes WHERE event_id = ? AND occurrence_date = ? AND user_id = ?')
+        .get(Number(ev.id), occDate, userId) as { snoozed_until?: string } | undefined;
+      const snoozeEpoch = parseJstDateTimeToEpochMin(snoozeRow?.snoozed_until);
+      const baseFireMin =
+        snoozeEpoch !== null && snoozeEpoch > deadline.deadlineEpochMin
+          ? snoozeEpoch
+          : deadline.deadlineEpochMin;
+
+      const fireEpochMin = adjustEpochMinOutOfQuietHours(baseFireMin, ignoreQuiet);
       if (fireEpochMin > horizonEpochMin) continue;
       const deadlineDisplay = `${deadline.deadlineDate} ${deadline.deadlineTime}`;
       const overdueAtFire = Math.max(0, fireEpochMin - deadline.deadlineEpochMin);

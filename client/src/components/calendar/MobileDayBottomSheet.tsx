@@ -27,7 +27,7 @@ import {
 } from 'lucide-react';
 import { useLanguage } from '../../context/LanguageContext';
 import { triggerHaptic } from '../../utils/nativeBridge';
-import { CalendarEventItem, CalendarSubEventItem, CollabSpace, TodoSnoozePreset } from '../../types/spaces';
+import { CalendarEventItem, CalendarSubEventItem, CollabSpace, TodoSnoozeRequest } from '../../types/spaces';
 import {
   formatSnoozeUntilShort,
   formatTodoNagIntervalLabel,
@@ -52,6 +52,7 @@ import { CountryFlag } from '../common/CountryFlag';
 import { SpaceOriginBadge } from '../spaces/SpaceOriginBadge';
 import { useContentTranslation } from '../../hooks/useContentTranslation';
 import { useModalBackHandler } from '../../utils/modalHistory';
+import { TodoSnoozeControls } from './TodoSnoozeControls';
 
 interface MobileDayBottomSheetProps {
   isOpen: boolean;
@@ -76,7 +77,7 @@ interface MobileDayBottomSheetProps {
     occurrenceDate: string,
     checked: boolean
   ) => void;
-  onSnoozeTodo?: (event: CalendarEventItem, occurrenceDate: string, preset: TodoSnoozePreset) => void;
+  onSnoozeTodo?: (event: CalendarEventItem, occurrenceDate: string, req: TodoSnoozeRequest) => void;
   onOpenAnniversaryDetail: (occ: AnniversaryOccurrence) => void;
   onOpenNewEvent: (ymd: string) => void;
   onOpenRecentCopy: (ymd: string) => void;
@@ -1027,32 +1028,13 @@ export const MobileDayBottomSheet: React.FC<MobileDayBottomSheetProps> = ({
                       </div>
 
                       {todoState && !todoState.isDone && snoozeOpenKey === inst.instanceKey && onSnoozeTodo && (
-                        <div
-                          onClick={(e) => e.stopPropagation()}
-                          className="flex flex-wrap items-center gap-1.5 pt-1.5 border-t border-ivory-200"
-                        >
-                          {(
-                            [
-                              ['10m', L('10분', '10分', '10m')],
-                              ['30m', L('30분', '30分', '30m')],
-                              ['60m', L('1시간', '1時間', '1h')],
-                              ['tomorrow_9am', L('내일 09:00', '明日 09:00', 'Tomorrow 09:00')],
-                            ] as Array<[TodoSnoozePreset, string]>
-                          ).map(([preset, label]) => (
-                            <button
-                              key={preset}
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setSnoozeOpenKey(null);
-                                onSnoozeTodo(ev, inst.startDate, preset);
-                              }}
-                              className="px-2 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-300 text-[11px] font-bold text-amber-950"
-                            >
-                              {label}
-                            </button>
-                          ))}
-                        </div>
+                        <TodoSnoozeControls
+                          onSnooze={(req) => {
+                            setSnoozeOpenKey(null);
+                            onSnoozeTodo(ev, inst.startDate, req);
+                          }}
+                          className="pt-1.5 border-t border-ivory-200"
+                        />
                       )}
 
                       {(() => {

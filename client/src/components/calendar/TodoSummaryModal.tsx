@@ -15,7 +15,7 @@ import { useContentTranslation } from '../../hooks/useContentTranslation';
 import {
   CalendarEventItem,
   CollabSpace,
-  TodoSnoozePreset,
+  TodoSnoozeRequest,
 } from '../../types/spaces';
 import {
   buildPendingTodoSummary,
@@ -29,6 +29,7 @@ import { Modal } from '../common/Modal';
 import { Button } from '../common/Button';
 import { TranslateButton } from '../common/TranslateButton';
 import { SpaceOriginBadge } from '../spaces/SpaceOriginBadge';
+import { TodoSnoozeControls } from './TodoSnoozeControls';
 
 interface TodoSummaryModalProps {
   isOpen: boolean;
@@ -38,7 +39,7 @@ interface TodoSummaryModalProps {
   spacesById?: Map<number, CollabSpace>;
   showSpaceBadge?: boolean;
   onCompleteTodo: (event: CalendarEventItem, occurrenceDate: string, completed: boolean) => Promise<void>;
-  onSnoozeTodo: (event: CalendarEventItem, occurrenceDate: string, preset: TodoSnoozePreset) => Promise<void>;
+  onSnoozeTodo: (event: CalendarEventItem, occurrenceDate: string, req: TodoSnoozeRequest) => Promise<void>;
   onOpenEvent: (event: CalendarEventItem, occurrenceDate: string) => void;
 }
 
@@ -73,12 +74,12 @@ export const TodoSummaryModal: React.FC<TodoSummaryModalProps> = ({
     }
   };
 
-  const handleSnooze = async (item: PendingTodoSummaryItem, preset: TodoSnoozePreset) => {
+  const handleSnooze = async (item: PendingTodoSummaryItem, req: TodoSnoozeRequest) => {
     if (busyKey) return;
     try {
       setBusyKey(item.key);
       setSnoozeOpenKey(null);
-      await onSnoozeTodo(item.event, item.occurrenceDate, preset);
+      await onSnoozeTodo(item.event, item.occurrenceDate, req);
     } finally {
       setBusyKey(null);
     }
@@ -225,26 +226,11 @@ export const TodoSummaryModal: React.FC<TodoSummaryModalProps> = ({
         </div>
 
         {snoozeOpenKey === item.key && (
-          <div className="flex flex-wrap items-center gap-1.5 pl-7 pt-1 border-t border-black/10">
-            {(
-              [
-                ['10m', L('10분', '10分', '10m')],
-                ['30m', L('30분', '30分', '30m')],
-                ['60m', L('1시간', '1時間', '1h')],
-                ['tomorrow_9am', L('내일 09:00', '明日 09:00', 'Tomorrow 09:00')],
-              ] as Array<[TodoSnoozePreset, string]>
-            ).map(([preset, label]) => (
-              <button
-                key={preset}
-                type="button"
-                disabled={isBusy}
-                onClick={() => void handleSnooze(item, preset)}
-                className="px-2.5 py-1 rounded-lg bg-white hover:bg-amber-100 border border-amber-300 text-[11px] font-bold text-amber-950 transition"
-              >
-                {label}
-              </button>
-            ))}
-          </div>
+          <TodoSnoozeControls
+            disabled={isBusy}
+            onSnooze={(req) => handleSnooze(item, req)}
+            className="pl-7 pt-1.5 border-t border-black/10"
+          />
         )}
       </div>
     );

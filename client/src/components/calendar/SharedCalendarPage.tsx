@@ -34,7 +34,7 @@ import {
 import { api } from '../../api/client';
 import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
-import { triggerHaptic } from '../../utils/nativeBridge';
+import { scheduleNativeLocalAlarmsSync, triggerHaptic } from '../../utils/nativeBridge';
 import {
   CalendarEventItem,
   CalendarSubEventItem,
@@ -42,7 +42,7 @@ import {
   ProjectJumpFocusTarget,
   SpaceAnniversary,
   SpaceSelection,
-  TodoSnoozePreset,
+  TodoSnoozeRequest,
 } from '../../types/spaces';
 import {
   applyOptimisticTodoChecklistToggle,
@@ -88,6 +88,7 @@ import { TranslateButton } from '../common/TranslateButton';
 import { useContentTranslation } from '../../hooks/useContentTranslation';
 import { AnniversaryDetailModal } from './AnniversaryDetailModal';
 import { AnniversaryManagerModal } from './AnniversaryManagerModal';
+import { TodoSnoozeControls } from './TodoSnoozeControls';
 import { CalendarAnniversaryBar } from './CalendarAnniversaryBar';
 import { EventEditorModal } from './EventEditorModal';
 import { EventDetailChatModal } from './EventDetailChatModal';
@@ -432,7 +433,7 @@ const CalendarMonthPane = React.memo<CalendarMonthPaneProps>(
 
                 {/* Spanning Event Bars Overlay */}
                 <div className="relative pt-7 sm:pt-8 pb-4 pointer-events-none">
-                  <div className="grid grid-cols-7 gap-y-0.5 px-0.5">
+                  <div className="grid grid-cols-7 gap-y-0.5">
                     {Array.from({
                       length: Math.min(MAX_VISIBLE_LANES, Math.max(0, ...visibleBars.map((b) => b.lane + 1))),
                     }).map((_, laneIdx) => {
@@ -491,9 +492,9 @@ const CalendarMonthPane = React.memo<CalendarMonthPaneProps>(
                                       : `${evSpace ? `[${evSpace.name}] ` : ''}${ev.title}${ev.is_all_day ? '' : ` (${ev.start_time})`}`
                                     : undefined
                                 }
-                                className={`${isActive && !hasPendingAction ? 'pointer-events-auto cursor-pointer hover:brightness-95' : 'pointer-events-none'} mx-[1px] px-1 h-[19px] sm:h-[20px] flex items-center gap-0.5 text-[10px] sm:text-[11px] font-bold overflow-hidden whitespace-nowrap [text-overflow:clip] transition ${
-                                  bar.continuesBefore ? 'rounded-l-none' : 'rounded-l-md'
-                                } ${bar.continuesAfter ? 'rounded-r-none' : 'rounded-r-md'} ${
+                                className={`${isActive && !hasPendingAction ? 'pointer-events-auto cursor-pointer hover:brightness-95' : 'pointer-events-none'} px-1 h-[19px] sm:h-[20px] flex items-center gap-0.5 text-[10px] sm:text-[11px] font-bold overflow-hidden whitespace-nowrap [text-overflow:clip] transition ${
+                                  bar.continuesBefore ? 'ml-0 rounded-l-none' : 'ml-[3px] rounded-l-md'
+                                } ${bar.continuesAfter ? 'mr-0 rounded-r-none' : 'mr-[3px] rounded-r-md'} ${
                                   isProposed ? 'border border-dashed' : ''
                                 } ${todoState?.isDone ? 'opacity-50 line-through' : ''} ${
                                   todoState?.isOverdue ? 'ring-1 ring-rose-500' : ''
@@ -1972,17 +1973,18 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
   );
 
   const handleSnoozeTodo = useCallback(
-    async (ev: CalendarEventItem, occurrenceDate: string, preset: TodoSnoozePreset) => {
+    async (ev: CalendarEventItem, occurrenceDate: string, req: TodoSnoozeRequest) => {
       try {
         const res = await api.post<{ snoozed_until: string; event: CalendarEventItem }>(
           `/spaces/${ev.space_id}/events/${ev.id}/todo/snooze`,
-          { occurrenceDate, preset }
+          { occurrenceDate, ...req }
         );
         if (res.event) {
           setEvents((prev) => prev.map((item) => (item.id === res.event.id ? res.event : item)));
         } else {
           await loadEvents();
         }
+        scheduleNativeLocalAlarmsSync(300);
         showToast(
           L(
             `알람을 ${formatSnoozeUntilShort(res.snoozed_until)}까지 미뤘습니다.`,
@@ -3156,32 +3158,14 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
                         </div>
 
                         {todoState && !todoState.isDone && sidebarSnoozeOpenKey === inst.instanceKey && (
-                          <div
-                            onClick={(e) => e.stopPropagation()}
-                            className="flex flex-wrap items-center gap-1 pt-1 border-t border-ivory-200"
-                          >
-                            {(
-                              [
-                                ['10m', L('10분', '10分', '10m')],
-                                ['30m', L('30분', '30分', '30m')],
-                                ['60m', L('1시간', '1時間', '1h')],
-                                ['tomorrow_9am', L('내일 09:00', '明日 09:00', 'Tomorrow 09:00')],
-                              ] as Array<[TodoSnoozePreset, string]>
-                            ).map(([preset, label]) => (
-                              <button
-                                key={preset}
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setSidebarSnoozeOpenKey(null);
-                                  void handleSnoozeTodo(ev, inst.startDate, preset);
-                                }}
-                                className="px-2 py-0.5 rounded-md bg-amber-50 hover:bg-amber-100 border border-amber-300 text-[10px] font-bold text-amber-950"
-                              >
-                                {label}
-                              </button>
-                            ))}
-                          </div>
+                          <TodoSnoozeControls
+                            compact
+                            onSnooze={(req) => {
+                              setSidebarSnoozeOpenKey(null);
+                              void handleSnoozeTodo(ev, inst.startDate, req);
+                            }}
+                            className="pt-1.5 border-t border-ivory-200"
+                          />
                         )}
 
                         {/* Inline Todo Checklist Preview (for Todo events) */}

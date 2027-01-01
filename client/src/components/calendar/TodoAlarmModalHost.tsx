@@ -9,7 +9,7 @@ import { api } from '../../api/client';
 import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
 import { useContentTranslation } from '../../hooks/useContentTranslation';
-import { DueTodoAlarmItem, TodoSnoozePreset } from '../../types/spaces';
+import { DueTodoAlarmItem, TodoSnoozeRequest } from '../../types/spaces';
 import {
   cancelNativeLocalAlarm,
   scheduleNativeLocalAlarmsSync,
@@ -19,6 +19,7 @@ import { formatTodoNagIntervalLabel, formatTodoOverdueLabel } from '../../utils/
 import { Modal } from '../common/Modal';
 import { Button } from '../common/Button';
 import { TranslateButton } from '../common/TranslateButton';
+import { TodoSnoozeControls } from './TodoSnoozeControls';
 
 function makeAlarmCycleKey(a: DueTodoAlarmItem): string {
   return `${a.event_id}:${a.occurrence_date}:${a.last_nag_at || a.nag_count}`;
@@ -169,13 +170,13 @@ export const TodoAlarmModalHost: React.FC<TodoAlarmModalHostProps> = ({
     }
   };
 
-  const handleSnooze = async (alarm: DueTodoAlarmItem, preset: TodoSnoozePreset) => {
+  const handleSnooze = async (alarm: DueTodoAlarmItem, req: TodoSnoozeRequest) => {
     const key = `${alarm.event_id}:${alarm.occurrence_date}`;
     try {
       setBusyKey(key);
       await api.post(`/spaces/${alarm.space_id}/events/${alarm.event_id}/todo/snooze`, {
         occurrenceDate: alarm.occurrence_date,
-        preset,
+        ...req,
       });
       scheduleNativeLocalAlarmsSync(300);
       removeAlarmLocally(alarm.event_id, alarm.occurrence_date);
@@ -297,38 +298,29 @@ export const TodoAlarmModalHost: React.FC<TodoAlarmModalHostProps> = ({
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-rose-200">
-                  <button
-                    type="button"
-                    disabled={isBusy}
-                    onClick={() => void handleComplete(alarm)}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold shadow-xs transition"
-                  >
-                    <Check className="w-3.5 h-3.5 stroke-[3]" />
-                    {L('완료', '完了', 'Done')}
-                  </button>
-
-                  <span className="text-[11px] font-bold text-charcoal-500 inline-flex items-center gap-0.5 ml-1">
-                    <AlarmClock className="w-3.5 h-3.5 text-amber-700" />
-                  </span>
-                  {(
-                    [
-                      ['10m', L('10분', '10分', '10m')],
-                      ['30m', L('30분', '30分', '30m')],
-                      ['60m', L('1시간', '1時間', '1h')],
-                      ['tomorrow_9am', L('내일 09:00', '明日 09:00', 'Tomorrow 09:00')],
-                    ] as Array<[TodoSnoozePreset, string]>
-                  ).map(([preset, label]) => (
+                <div className="space-y-2 pt-2 border-t border-rose-200">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <button
-                      key={preset}
                       type="button"
                       disabled={isBusy}
-                      onClick={() => void handleSnooze(alarm, preset)}
-                      className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-amber-50 border border-amber-300 text-[11px] font-bold text-amber-950 transition"
+                      onClick={() => void handleComplete(alarm)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold shadow-xs transition"
                     >
-                      {label}
+                      <Check className="w-3.5 h-3.5 stroke-[3]" />
+                      {L('완료', '完了', 'Done')}
                     </button>
-                  ))}
+                  </div>
+
+                  <TodoSnoozeControls
+                    disabled={isBusy}
+                    onSnooze={(req) => handleSnooze(alarm, req)}
+                    prefix={
+                      <span className="text-[11px] font-bold text-charcoal-600 inline-flex items-center gap-1 mr-0.5">
+                        <AlarmClock className="w-3.5 h-3.5 text-amber-700" />
+                        {L('미루기:', 'スヌーズ:', 'Snooze:')}
+                      </span>
+                    }
+                  />
                 </div>
               </div>
             );

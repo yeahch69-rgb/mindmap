@@ -32,9 +32,10 @@ import {
   CalendarEventComment,
   CalendarEventItem,
   CollabSpace,
-  TodoSnoozePreset,
+  TodoSnoozeRequest,
 } from '../../types/spaces';
 import { formatJstTime, getJstDateKey } from '../../utils/dateTime';
+import { scheduleNativeLocalAlarmsSync } from '../../utils/nativeBridge';
 import {
   formatSnoozeUntilShort,
   formatTodoNagIntervalLabel,
@@ -61,6 +62,7 @@ import {
 } from '../../utils/sharedAttachments';
 import { EventSubEventsSection } from './EventSubEventsSection';
 import { TodoChecklistSection } from './TodoChecklistSection';
+import { TodoSnoozeControls } from './TodoSnoozeControls';
 
 interface EventDetailChatModalProps {
   isOpen: boolean;
@@ -245,15 +247,16 @@ export const EventDetailChatModal: React.FC<EventDetailChatModalProps> = ({
     }
   };
 
-  const handleSnoozeTodo = async (preset: TodoSnoozePreset) => {
+  const handleSnoozeTodo = async (req: TodoSnoozeRequest) => {
     if (!space || !event || !todoState || todoActionBusy) return;
     try {
       setTodoActionBusy(true);
       const res = await api.post<{ event: CalendarEventItem }>(
         `/spaces/${space.id}/events/${event.id}/todo/snooze`,
-        { occurrenceDate: todoState.occurrenceDate, preset }
+        { occurrenceDate: todoState.occurrenceDate, ...req }
       );
       setEvent(res.event);
+      scheduleNativeLocalAlarmsSync(300);
       onMutated();
     } finally {
       setTodoActionBusy(false);
@@ -509,30 +512,17 @@ export const EventDetailChatModal: React.FC<EventDetailChatModalProps> = ({
               </div>
 
               {!todoState.isDone && Boolean(event.todo_nag_interval_minutes) && (
-                <div className="flex flex-wrap items-center gap-1.5 pt-1.5 border-t border-black/10">
-                  <span className="text-[11px] font-bold text-charcoal-600 inline-flex items-center gap-1 mr-1">
-                    <AlarmClock className="w-3.5 h-3.5 text-amber-700" />
-                    {L('미루기:', 'スヌーズ:', 'Snooze:')}
-                  </span>
-                  {(
-                    [
-                      ['10m', L('10분', '10分', '10m')],
-                      ['30m', L('30분', '30分', '30m')],
-                      ['60m', L('1시간', '1時間', '1h')],
-                      ['tomorrow_9am', L('내일 09:00', '明日 09:00', 'Tomorrow 09:00')],
-                    ] as Array<[TodoSnoozePreset, string]>
-                  ).map(([preset, label]) => (
-                    <button
-                      key={preset}
-                      type="button"
-                      disabled={todoActionBusy}
-                      onClick={() => void handleSnoozeTodo(preset)}
-                      className="px-2.5 py-1 rounded-lg bg-white hover:bg-amber-50 border border-amber-300 text-[11px] font-bold text-amber-900 transition"
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
+                <TodoSnoozeControls
+                  disabled={todoActionBusy}
+                  onSnooze={(req) => handleSnoozeTodo(req)}
+                  className="pt-1.5 border-t border-black/10"
+                  prefix={
+                    <span className="text-[11px] font-bold text-charcoal-600 inline-flex items-center gap-1 mr-0.5">
+                      <AlarmClock className="w-3.5 h-3.5 text-amber-700" />
+                      {L('미루기:', 'スヌーズ:', 'Snooze:')}
+                    </span>
+                  }
+                />
               )}
 
               {todoState.completions.length > 0 && (
