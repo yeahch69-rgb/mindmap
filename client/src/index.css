@@ -533,28 +533,24 @@ input, select, textarea, button, option, optgroup {
   --cal-slot-h: calc(20px + max(0px, var(--font-offset, 0px) * 0.65));
   --cal-slot-gap: 2px;
   --cal-slot-stride: calc(var(--cal-slot-h) + var(--cal-slot-gap));
+  --cal-bar-fs: clamp(10.5px, calc(11.5px + var(--font-offset, 0px) * 0.6), 16px);
 }
 
 @media (min-width: 640px) {
   .cal-week-row {
     --cal-slot-h: calc(22px + max(0px, var(--font-offset, 0px) * 0.75));
+    --cal-bar-fs: clamp(11px, calc(12px + var(--font-offset, 0px) * 0.65), 16.5px);
   }
 }
 
 .cal-bar-title {
   --cal-line-h: 1.3;
-  font-size: clamp(10.5px, calc(11.5px + var(--font-offset, 0px) * 0.6), 16px);
+  font-size: var(--cal-bar-fs);
   line-height: var(--cal-line-h);
 }
 
-@media (min-width: 640px) {
-  .cal-bar-title {
-    font-size: clamp(11px, calc(12px + var(--font-offset, 0px) * 0.65), 16.5px);
-  }
-}
-
 .cal-bar-meta {
-  font-size: clamp(9.5px, calc(10px + var(--font-offset, 0px) * 0.45), 13.5px);
+  font-size: var(--cal-bar-fs);
   line-height: 1.15;
 }
 

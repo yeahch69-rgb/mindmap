@@ -318,28 +318,31 @@ const CalendarMonthPane = React.memo<CalendarMonthPaneProps>(
                       )}
                       {isProposed && <span className="inline align-baseline mr-0.5">?</span>}
                       {!ev.is_all_day && ev.start_time && !continuesBefore && (
-                        <span className="inline cal-bar-meta opacity-85 font-semibold tabular-nums tracking-tight whitespace-nowrap mr-1">
+                        <span className="inline cal-bar-meta opacity-90 tabular-nums tracking-tight whitespace-nowrap mr-1">
                           {ev.start_time}
                         </span>
                       )}
                       <span>{ev.title}</span>
                       {todoState?.isOverdue && (
-                        <span className="inline-flex align-middle items-center justify-center w-3.5 h-3.5 rounded-full bg-rose-600 text-white cal-bar-meta font-black ring-1 ring-white ml-1">
+                        <span
+                          style={{ fontSize: '0.8em' }}
+                          className="inline-flex align-middle items-center justify-center w-[1.25em] h-[1.25em] rounded-full bg-rose-600 text-white font-black ring-1 ring-white ml-1"
+                        >
                           !
                         </span>
                       )}
                       {ev.recurrence_type !== 'NONE' && (
-                        <Repeat className="w-2.5 h-2.5 hidden sm:inline align-middle opacity-80 ml-1" />
+                        <Repeat className="w-[0.9em] h-[0.9em] hidden sm:inline align-middle opacity-85 ml-1" />
                       )}
                       {checklistLabel && (
-                        <span className="inline-flex align-middle items-center gap-0.5 cal-bar-meta px-0.5 sm:px-1 py-[0.5px] rounded bg-black/15 opacity-95 tabular-nums whitespace-nowrap ml-1">
-                          <ListChecks className="w-2.5 h-2.5 shrink-0" />
+                        <span className="inline-flex align-middle items-center gap-0.5 cal-bar-meta px-1 py-[0.5px] rounded bg-black/15 opacity-95 tabular-nums whitespace-nowrap ml-1">
+                          <ListChecks className="w-[0.95em] h-[0.95em] shrink-0" />
                           <span>{checklistLabel}</span>
                         </span>
                       )}
                       {ev.comment_count > 0 && (
                         <span className="hidden sm:inline-flex align-middle items-center gap-0.5 cal-bar-meta opacity-90 ml-1">
-                          <MessageSquare className="w-2.5 h-2.5" />
+                          <MessageSquare className="w-[0.9em] h-[0.9em]" />
                           {ev.comment_count}
                         </span>
                       )}
@@ -379,7 +382,7 @@ const CalendarMonthPane = React.memo<CalendarMonthPaneProps>(
                   )}
                   {isProposed && <span className="shrink-0">?</span>}
                   {!ev.is_all_day && ev.start_time && !continuesBefore && (
-                    <span className="opacity-85 shrink-0 cal-bar-meta font-semibold tabular-nums tracking-tight whitespace-nowrap">
+                    <span className="opacity-90 shrink-0 cal-bar-meta tabular-nums tracking-tight whitespace-nowrap">
                       {ev.start_time}
                     </span>
                   )}
@@ -387,22 +390,25 @@ const CalendarMonthPane = React.memo<CalendarMonthPaneProps>(
                     {ev.title}
                   </span>
                   {todoState?.isOverdue && (
-                    <span className="shrink-0 inline-flex items-center justify-center w-3.5 h-3.5 rounded-full bg-rose-600 text-white cal-bar-meta font-black ring-1 ring-white">
+                    <span
+                      style={{ fontSize: '0.8em' }}
+                      className="shrink-0 inline-flex items-center justify-center w-[1.25em] h-[1.25em] rounded-full bg-rose-600 text-white font-black ring-1 ring-white"
+                    >
                       !
                     </span>
                   )}
                   {!isCrowded && ev.recurrence_type !== 'NONE' && (
-                    <Repeat className="w-2.5 h-2.5 shrink-0 opacity-80 hidden sm:inline" />
+                    <Repeat className="w-[0.9em] h-[0.9em] shrink-0 opacity-85 hidden sm:inline" />
                   )}
                   {!isCrowded && checklistLabel && (
-                    <span className="inline-flex shrink-0 items-center gap-0.5 cal-bar-meta px-0.5 sm:px-1 py-[0.5px] rounded bg-black/15 opacity-95 tabular-nums whitespace-nowrap">
-                      <ListChecks className="w-2.5 h-2.5 shrink-0" />
+                    <span className="inline-flex shrink-0 items-center gap-0.5 cal-bar-meta px-1 py-[0.5px] rounded bg-black/15 opacity-95 tabular-nums whitespace-nowrap">
+                      <ListChecks className="w-[0.95em] h-[0.95em] shrink-0" />
                       <span>{checklistLabel}</span>
                     </span>
                   )}
                   {!isCrowded && ev.comment_count > 0 && (
                     <span className="ml-auto shrink-0 hidden sm:inline-flex items-center gap-0.5 cal-bar-meta opacity-90">
-                      <MessageSquare className="w-2.5 h-2.5" />
+                      <MessageSquare className="w-[0.9em] h-[0.9em]" />
                       {ev.comment_count}
                     </span>
                   )}
