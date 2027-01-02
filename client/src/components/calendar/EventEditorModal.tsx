@@ -35,6 +35,7 @@ import { SpaceMemberPicker } from '../spaces/SpaceMemberPicker';
 import { SpaceOriginBadge } from '../spaces/SpaceOriginBadge';
 import { AttachmentPicker } from '../common/SharedAttachmentUI';
 import { deleteDraftSharedAttachment, type SharedAttachment } from '../../utils/sharedAttachments';
+import type { QuickEventPrefill } from '../../utils/quickEventParser';
 
 interface EventEditorModalProps {
   isOpen: boolean;
@@ -45,6 +46,7 @@ interface EventEditorModalProps {
   showSpaceBadge?: boolean;
   initialDate: string;
   editingEvent?: CalendarEventItem | null;
+  prefill?: QuickEventPrefill | null;
   onSaved: (event: CalendarEventItem, options?: { openSubEvents?: boolean }) => void;
 }
 
@@ -57,6 +59,7 @@ export const EventEditorModal: React.FC<EventEditorModalProps> = ({
   showSpaceBadge = false,
   initialDate,
   editingEvent,
+  prefill = null,
   onSaved,
 }) => {
   const { user } = useAuth();
@@ -110,7 +113,11 @@ export const EventEditorModal: React.FC<EventEditorModalProps> = ({
     setChecklistInput('');
     const initSpace = editingEvent
       ? availableSpaces.find((s) => s.id === editingEvent.space_id) || space || availableSpaces[0]
-      : space || availableSpaces[0];
+      : (prefill?.spaceId
+          ? availableSpaces.find((s) => s.id === prefill.spaceId)
+          : null) ||
+        space ||
+        availableSpaces[0];
     if (initSpace) {
       setSelectedSpaceId(initSpace.id);
     }
@@ -174,24 +181,31 @@ export const EventEditorModal: React.FC<EventEditorModalProps> = ({
       );
       setAttachments(editingEvent.attachments || []);
     } else {
-      setTitle('');
-      setStartDate(initialDate);
-      setEndDate(initialDate);
-      setIsAllDay(true);
-      setStartTime('10:00');
-      setEndTime('11:00');
-      setLabelKey(initDefaultLabel.key);
-      setColor(initDefaultLabel.color);
+      const pfStart = prefill?.startDate || initialDate;
+      const pfEnd = prefill?.endDate && prefill.endDate >= pfStart ? prefill.endDate : pfStart;
+      const pfAllDay = prefill?.isAllDay !== undefined ? prefill.isAllDay : true;
+      setTitle(prefill?.title || '');
+      setStartDate(pfStart);
+      setEndDate(pfEnd);
+      setIsAllDay(pfAllDay);
+      setStartTime(prefill?.startTime || '10:00');
+      setEndTime(prefill?.endTime || '11:00');
+      setLabelKey(prefill?.labelKey || initDefaultLabel.key);
+      setColor(prefill?.color || initDefaultLabel.color);
       setTextColor('#FFFFFF');
       setLocation('');
       setUrl('');
       setDescription('');
-      setAttendeeIds((initSpace?.members || []).map((m) => m.user_id));
-      setRecurrenceType('NONE');
+      setAttendeeIds(
+        prefill?.attendeeIds && prefill.attendeeIds.length > 0
+          ? prefill.attendeeIds
+          : (initSpace?.members || []).map((m) => m.user_id)
+      );
+      setRecurrenceType(prefill?.recurrenceType || 'NONE');
       setRecurrenceUntil('');
-      setReminders([]);
+      setReminders(prefill?.reminders ? [...prefill.reminders] : []);
       setEventStatus('CONFIRMED');
-      setIsTodo(false);
+      setIsTodo(Boolean(prefill?.isTodo));
       setTodoCompletionMode('SHARED');
       setTodoNagInterval(15);
       setCustomNagMode(false);
@@ -201,7 +215,7 @@ export const EventEditorModal: React.FC<EventEditorModalProps> = ({
       setChecklistDrafts([]);
       setAttachments([]);
     }
-  }, [isOpen, editingEvent, initialDate, space?.id]);
+  }, [isOpen, editingEvent, initialDate, space?.id, prefill]);
 
   const handleChangeTargetSpace = (nextSpaceId: number) => {
     setSelectedSpaceId(nextSpaceId);

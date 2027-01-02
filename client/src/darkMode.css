@@ -750,3 +750,41 @@ html.dark .text-teal-900\/75,
 html.dark .text-teal-950 {
   color: #99f6e4;
 }
+
+/* Quick-Add Mirror Highlight Tokens in Dark Mode */
+html.dark .ms-qa-transparent-input {
+  caret-color: #6BC297;
+}
+html.dark .ms-qa-tok-datetime {
+  color: #7dd3fc;
+  background-color: rgba(56, 189, 248, 0.22);
+  box-shadow: 0 0 0 2.5px rgba(56, 189, 248, 0.22);
+}
+html.dark .ms-qa-tok-recurrence {
+  color: #c4b5fd;
+  background-color: rgba(167, 139, 250, 0.22);
+  box-shadow: 0 0 0 2.5px rgba(167, 139, 250, 0.22);
+}
+html.dark .ms-qa-tok-reminder {
+  color: #fcd34d;
+  background-color: rgba(251, 191, 36, 0.22);
+  box-shadow: 0 0 0 2.5px rgba(251, 191, 36, 0.22);
+}
+html.dark .ms-qa-tok-label {
+  color: #6ee7b7;
+  background-color: rgba(52, 211, 153, 0.2);
+  box-shadow: 0 0 0 2.5px rgba(52, 211, 153, 0.2);
+}
+html.dark .ms-qa-tok-attendee {
+  color: #a5b4fc;
+  background-color: rgba(129, 140, 248, 0.22);
+  box-shadow: 0 0 0 2.5px rgba(129, 140, 248, 0.22);
+}
+html.dark .ms-qa-tok-todo {
+  color: #fde68a;
+  background-color: rgba(251, 191, 36, 0.24);
+  box-shadow: 0 0 0 2.5px rgba(251, 191, 36, 0.24);
+}
+html.dark .bg-white\/92 {
+  background-color: rgba(21, 28, 25, 0.94);
+}

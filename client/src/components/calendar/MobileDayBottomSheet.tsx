@@ -55,6 +55,8 @@ import { useContentTranslation } from '../../hooks/useContentTranslation';
 import { reorderArray, useVerticalPointerDragReorder } from '../../hooks/useVerticalPointerDragReorder';
 import { useModalBackHandler } from '../../utils/modalHistory';
 import { TodoSnoozeControls } from './TodoSnoozeControls';
+import { QuickAddEventBar, QuickAddSubmitPayload } from './QuickAddEventBar';
+import type { QuickEventPrefill } from '../../utils/quickEventParser';
 
 interface MobileDayBottomSheetProps {
   isOpen: boolean;
@@ -62,10 +64,15 @@ interface MobileDayBottomSheetProps {
   onClose: () => void;
   selectedDate: string;
   todayStr: string;
+  viewYear?: number;
+  viewMonth?: number;
   dayEvents: ExpandedEventInstance[];
   dayAnniversaries: AnniversaryOccurrence[];
   dayHolidays?: LocalizedStatutoryHoliday[];
   dayShiftBadge?: CompactShiftBadge | null;
+  activeSpace?: CollabSpace | null;
+  spaces?: CollabSpace[];
+  isAllSpaces?: boolean;
   spacesById?: Map<number, CollabSpace>;
   showSpaceBadge?: boolean;
   currentUserId?: number | null;
@@ -81,7 +88,8 @@ interface MobileDayBottomSheetProps {
   ) => void;
   onSnoozeTodo?: (event: CalendarEventItem, occurrenceDate: string, req: TodoSnoozeRequest) => void;
   onOpenAnniversaryDetail: (occ: AnniversaryOccurrence) => void;
-  onOpenNewEvent: (ymd: string) => void;
+  onOpenNewEvent: (ymd: string, prefill?: QuickEventPrefill) => void;
+  onSubmitQuickEvent?: (payload: QuickAddSubmitPayload) => Promise<boolean>;
   onOpenRecentCopy: (ymd: string) => void;
   onStartMove: (event: CalendarEventItem) => void;
   onStartCopy: (event: CalendarEventItem) => void;
@@ -103,10 +111,15 @@ export const MobileDayBottomSheet: React.FC<MobileDayBottomSheetProps> = ({
   onClose,
   selectedDate,
   todayStr,
+  viewYear,
+  viewMonth,
   dayEvents,
   dayAnniversaries,
   dayHolidays = [],
   dayShiftBadge,
+  activeSpace = null,
+  spaces = [],
+  isAllSpaces = false,
   spacesById,
   showSpaceBadge = false,
   currentUserId,
@@ -118,6 +131,7 @@ export const MobileDayBottomSheet: React.FC<MobileDayBottomSheetProps> = ({
   onSnoozeTodo,
   onOpenAnniversaryDetail,
   onOpenNewEvent,
+  onSubmitQuickEvent,
   onOpenRecentCopy,
   onStartMove,
   onStartCopy,
@@ -1307,6 +1321,27 @@ export const MobileDayBottomSheet: React.FC<MobileDayBottomSheetProps> = ({
             </div>
           )}
         </div>
+
+        {/* Sticky Bottom Chat-Style Quick Add Bar inside Day Detail Sheet */}
+        {onSubmitQuickEvent && (
+          <QuickAddEventBar
+            variant="sheet"
+            baseDate={selectedDate}
+            viewYear={viewYear}
+            viewMonth={viewMonth}
+            activeSpace={activeSpace}
+            spaces={spaces}
+            isAllSpaces={isAllSpaces}
+            onSubmitQuickEvent={onSubmitQuickEvent}
+            onOpenDetailModal={(ymd, prefill) => {
+              onClose();
+              onOpenNewEvent(ymd, prefill);
+            }}
+            onFocusChange={(focused) => {
+              if (focused) setExpanded(true);
+            }}
+          />
+        )}
       </div>
 
       {/* Floating drag preview rendered in body portal so sheet transforms never offset coordinates */}

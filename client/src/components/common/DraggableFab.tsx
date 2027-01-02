@@ -42,6 +42,12 @@ export interface DraggableFabProps {
   badge?: string | number;
   /** Optional data-tour attribute for interactive spotlight tours */
   dataTour?: string;
+  /** When true, show the draggable FAB on desktop viewports as well (defaults to mobile-only) */
+  visibleOnDesktop?: boolean;
+  /** Optional localStorage key to persist the user's dragged FAB coordinates across reloads */
+  storageKey?: string;
+  /** Temporarily hide the FAB (e.g. while composer or modal is open) */
+  hidden?: boolean;
 }
 
 interface SafeBounds {
@@ -113,6 +119,26 @@ function clampPosition(
   };
 }
 
+function getBreakpointStorageKey(storageKey?: string): string | null {
+  if (!storageKey || typeof window === 'undefined') return null;
+  const bucket = window.innerWidth >= 1024 ? 'desktop' : 'mobile';
+  return `${storageKey}:${bucket}`;
+}
+
+function loadStoredFabPosition(storageKey?: string): { left: number; top: number } | null {
+  const key = getBreakpointStorageKey(storageKey);
+  if (!key) return null;
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (typeof parsed?.left === 'number' && typeof parsed?.top === 'number') {
+      return clampPosition(parsed.left, parsed.top, computeSafeBounds(54, 54));
+    }
+  } catch {}
+  return null;
+}
+
 export const DraggableFab: React.FC<DraggableFabProps> = ({
   label,
   icon,
@@ -123,12 +149,21 @@ export const DraggableFab: React.FC<DraggableFabProps> = ({
   disabled = false,
   badge,
   dataTour,
+  visibleOnDesktop = false,
+  storageKey,
+  hidden = false,
 }) => {
   const { L } = useLanguage();
   const isSpeedDial = Array.isArray(actions) && actions.length > 0;
 
-  // Ephemeral drag coordinates (always resets to default bottom-right on reload / tab switch)
-  const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
+  const breakpointBucketRef = useRef<'desktop' | 'mobile'>(
+    typeof window !== 'undefined' && window.innerWidth >= 1024 ? 'desktop' : 'mobile'
+  );
+
+  // Drag coordinates (persisted per desktop/mobile breakpoint when `storageKey` is provided)
+  const [pos, setPos] = useState<{ left: number; top: number } | null>(() =>
+    loadStoredFabPosition(storageKey)
+  );
   const [isDragging, setIsDragging] = useState(false);
   const [isOpen, setIsOpen] = useState(false);
   useModalBackHandler(isOpen, () => setIsOpen(false));
@@ -227,8 +262,17 @@ export const DraggableFab: React.FC<DraggableFabProps> = ({
 
   useEffect(() => {
     const handleResize = () => {
-      if (window.innerWidth >= 640 && isOpen) {
+      if (!visibleOnDesktop && window.innerWidth >= 640 && isOpen) {
         setIsOpen(false);
+      }
+      const nextBucket: 'desktop' | 'mobile' = window.innerWidth >= 1024 ? 'desktop' : 'mobile';
+      if (nextBucket !== breakpointBucketRef.current) {
+        breakpointBucketRef.current = nextBucket;
+        setPos(loadStoredFabPosition(storageKey));
+        if (isOpen) {
+          updateMenuLayout();
+        }
+        return;
       }
       const btn = fabRef.current;
       if (!btn) return;
@@ -249,7 +293,7 @@ export const DraggableFab: React.FC<DraggableFabProps> = ({
       window.removeEventListener('resize', handleResize);
       window.removeEventListener('orientationchange', handleResize);
     };
-  }, [isOpen, updateMenuLayout]);
+  }, [isOpen, updateMenuLayout, visibleOnDesktop, storageKey]);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
     if (e.pointerType === 'mouse' && e.button !== 0) return;
@@ -292,6 +336,12 @@ export const DraggableFab: React.FC<DraggableFabProps> = ({
     const bounds = computeSafeBounds(drag.fabWidth, drag.fabHeight);
     const next = clampPosition(drag.originLeft + dx, drag.originTop + dy, bounds);
     setPos(next);
+    const key = getBreakpointStorageKey(storageKey);
+    if (key) {
+      try {
+        localStorage.setItem(key, JSON.stringify(next));
+      } catch {}
+    }
   };
 
   const finishDrag = (e: React.PointerEvent<HTMLButtonElement>) => {
@@ -336,14 +386,19 @@ export const DraggableFab: React.FC<DraggableFabProps> = ({
     }
   };
 
-  if (typeof document === 'undefined') return null;
+  if (typeof document === 'undefined' || hidden) return null;
 
-  const fabStyle: React.CSSProperties = pos
+  const fabStyle: React.CSSProperties | undefined = pos
     ? { left: `${pos.left}px`, top: `${pos.top}px` }
-    : {
-        right: '14px',
-        bottom: 'calc(68px + env(safe-area-inset-bottom, 0px))',
-      };
+    : undefined;
+
+  const defaultPosClass = pos
+    ? ''
+    : visibleOnDesktop
+      ? 'right-[14px] bottom-[calc(68px+env(safe-area-inset-bottom,0px))] lg:right-6 lg:bottom-6'
+      : 'right-[14px] bottom-[calc(68px+env(safe-area-inset-bottom,0px))]';
+
+  const visibilityClass = visibleOnDesktop ? '' : 'sm:hidden';
 
   const menuContainerStyle: React.CSSProperties = {
     ...(menuLayout.top !== undefined ? { top: `${menuLayout.top}px` } : {}),
@@ -359,7 +414,7 @@ export const DraggableFab: React.FC<DraggableFabProps> = ({
       {isSpeedDial && isOpen && (
         /* modal-backdrop-ignore: Mobile-only FAB speed-dial dismiss overlay */
         <div
-          className="sm:hidden fixed inset-0 z-30 bg-charcoal-900/25 backdrop-blur-[1px]"
+          className={`${visibilityClass} fixed inset-0 z-30 bg-charcoal-900/25 backdrop-blur-[1px]`}
           onClick={() => setIsOpen(false)}
           aria-hidden="true"
         />
@@ -370,7 +425,7 @@ export const DraggableFab: React.FC<DraggableFabProps> = ({
           role="menu"
           aria-label={label}
           style={menuContainerStyle}
-          className={`sm:hidden fixed z-30 flex flex-col gap-2 overflow-y-auto py-0.5 ${
+          className={`${visibilityClass} fixed z-30 flex flex-col gap-2 overflow-y-auto py-0.5 ${
             menuLayout.horizontal === 'left' ? 'items-start' : 'items-end'
           }`}
         >
@@ -432,7 +487,7 @@ export const DraggableFab: React.FC<DraggableFabProps> = ({
         onPointerCancel={finishDrag}
         onClick={handleClick}
         onContextMenu={(e) => e.preventDefault()}
-        className={`sm:hidden fixed z-30 touch-none select-none flex items-center justify-center gap-1.5 transition-transform duration-150 ${
+        className={`${visibilityClass} ${defaultPosClass} fixed z-30 touch-none select-none flex items-center justify-center gap-1.5 transition-transform duration-150 ${
           pillLabel ? 'h-12 px-4 rounded-full text-[13.5px] font-bold' : 'w-[52px] h-[52px] rounded-full'
         } ${FAB_TONE_CLASSES[tone]} ${
           isDragging ? 'scale-105 cursor-grabbing opacity-95' : 'active:scale-[0.95] cursor-grab'

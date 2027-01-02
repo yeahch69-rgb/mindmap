@@ -84,6 +84,32 @@ export const CALENDAR_MANUAL: TabManualData = {
     },
     {
       title: {
+        ko: '채팅형 빠른 일정 추가 & 드래그 가능한 플로팅(+) 버튼',
+        ja: 'チャット式クイック予定追加＆ドラッグ可能な＋ボタン',
+        en: 'Chat-Style Quick Add & Draggable Floating (+) Button',
+      },
+      badge: { ko: '1초 등록', ja: '1秒登録', en: '1-Sec Add' },
+      tone: 'emerald',
+      description: {
+        ko: '우측 하단의 드래그 가능한 (+) 버튼이나 날짜 상세 시트·우측 패널 하단의 입력창에서 텍스트 한 줄로 일정과 할 일을 바로 등록합니다.',
+        ja: '右下のドラッグ移動できる（＋）ボタンや日付詳細シート・右パネル下部の入力欄から、1行テキストで予定やToDoをすぐ登録できます。',
+        en: 'Tap the draggable bottom-right (+) button or use the bottom bar in the Day Sheet / right panel to add events or todos in one line.',
+      },
+      steps: [
+        {
+          ko: '자연어로 날짜·기간·시간·반복·알림·#라벨·@참석자를 입력하면 실시간으로 하이라이트됩니다. 예: "1월15일 오후3시 치과", "매주 월 10시 30분전 #업무 @이름 회의"',
+          ja: '自然文で日付・期間・時刻・繰り返し・通知・#ラベル・@参加者を入力するとリアルタイムに強調表示されます。例:「1月15日 午後3時 歯医者」',
+          en: 'Type natural dates, ranges, times, recurrence, reminders, #labels, or @members for instant highlighting, e.g. "Jan 15 3pm Dentist #work".',
+        },
+        {
+          ko: '입력창 왼쪽 끝의 📅/☑️ 토글로 일반 일정과 할 일(Todo)을 전환할 수 있으며, 내용이 비어 있을 때 우측 + 버튼을 누르면 상세 모달이 열립니다(메인 달력은 오늘 날짜, 날짜 상세는 해당 날짜).',
+          ja: '入力欄左端の📅/☑️で予定とToDoを切り替え可能。空欄のまま右の＋を押すと詳細モーダルが開きます（メインは今日、日付詳細はその日）。',
+          en: 'Switch between Event and Todo via the far-left 📅/☑️ toggle. Tap + while empty to open the full editor (Today on main calendar, selected date inside Day Sheet).',
+        },
+      ],
+    },
+    {
+      title: {
         ko: '일정 등록 · 반복 일정 · 복수 커스텀 리마인더 & 색상 팔레트',
         ja: '予定作成・繰り返し・複数カスタム通知＆カラーパレット',
         en: 'Event Editor, Recurrence, Custom Reminders & Colors',
@@ -378,21 +404,21 @@ export const CALENDAR_TOUR_STEPS: SpotlightTourStep[] = [
   {
     id: 'calendar-add-event-btn',
     selectors: ['[data-tour="calendar-add-event-btn"]'],
-    placement: 'bottom',
+    placement: 'top',
     title: {
-      ko: '새 일정 추가 (반복 · 커스텀 리마인더 · 참석자)',
-      ja: '新規予定追加（繰り返し・カスタム通知・参加者）',
-      en: 'Add Event (Recurrence, Reminders & Attendees)',
+      ko: '드래그 가능한 빠른 일정 추가 (+) 버튼',
+      ja: 'ドラッグ移動できるクイック予定追加（＋）ボタン',
+      en: 'Draggable Quick-Add (+) Button',
     },
     description: {
-      ko: '확정 일정 또는 팀원 투표를 받는 제안 일정을 등록하세요. 최대 20개의 상대/절대 리마인더, 반복 설정, 커스텀 색상, 첨부파일을 함께 지정할 수 있습니다.',
-      ja: '確定予定や投票用の提案予定を登録できます。最大20件の相対／絶対リマインダー、繰り返し、カスタム色、添付ファイルに対応しています。',
-      en: 'Create confirmed or proposed events with up to 20 relative/absolute reminders, recurrence, custom colors, and attachments.',
+      ko: '원하는 위치로 드래그해 둘 수 있는 (+) 버튼을 누르면 채팅형 빠른 입력창이 열립니다. "1월15일 오후3시 치과"처럼 자연어로 바로 등록하거나, 빈 상태에서 우측 +로 오늘의 상세 일정 모달을 열 수 있습니다.',
+      ja: '好きな位置にドラッグできる（＋）ボタンをタップするとチャット式入力欄が開きます。「1月15日 午後3時 歯医者」のように自然文ですぐ登録でき、空欄で右の＋を押すと今日の詳細モーダルが開きます。',
+      en: 'Drag this (+) button anywhere you like and tap to open the chat-style Quick Add bar. Type natural text like "Jan 15 3pm Dentist" or tap + while empty to open today’s full editor.',
     },
     tip: {
-      ko: '리마인더와 변경 알림은 [참석자]로 선택된 멤버에게만 발송됩니다.',
-      ja: 'リマインダーや更新通知は［参加者］に選ばれたメンバーにのみ届きます。',
-      en: 'Reminders and update pushes are delivered only to selected Attendees.',
+      ko: '입력창 왼쪽 끝 📅/☑️ 버튼으로 할 일(Todo)을 바로 만들 수 있고, PC에서는 `/` 또는 `Q` 단축키로도 열립니다.',
+      ja: '左端の📅/☑️ボタンでToDoに切替でき、PCでは「/」や「Q」キーでもすぐ開けます。',
+      en: 'Use the far-left 📅/☑️ toggle for Todos, or press `/` or `Q` on desktop to open Quick Add.',
     },
   },
   {

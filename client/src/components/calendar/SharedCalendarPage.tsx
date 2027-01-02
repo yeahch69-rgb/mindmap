@@ -30,6 +30,7 @@ import {
   Sun,
   ThumbsUp,
   Trash2,
+  Undo2,
   Users,
   X,
 } from 'lucide-react';
@@ -99,9 +100,12 @@ import { EventDetailChatModal } from './EventDetailChatModal';
 import { ProjectDeadlineDetailModal, ProjectSyncModalTarget } from './ProjectDeadlineDetailModal';
 import { MobileDayBottomSheet } from './MobileDayBottomSheet';
 import { QuickAddBottomSheet } from './QuickAddBottomSheet';
+import { QuickAddEventBar, QuickAddSubmitPayload } from './QuickAddEventBar';
 import { TodoSummaryModal } from './TodoSummaryModal';
 import { LinkedProjectsHeaderControl } from '../spaces/LinkedProjectsHeaderControl';
 import { SpaceOriginBadge } from '../spaces/SpaceOriginBadge';
+import { DraggableFab } from '../common/DraggableFab';
+import type { QuickEventPrefill } from '../../utils/quickEventParser';
 
 interface SharedCalendarPageProps {
   spaces: CollabSpace[];
@@ -771,7 +775,15 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
   // Modals & TimeTree Popups
   const [editorOpen, setEditorOpen] = useState(false);
   const [editorInitialDate, setEditorInitialDate] = useState(todayStr);
+  const [editorPrefill, setEditorPrefill] = useState<QuickEventPrefill | null>(null);
   const [editingEvent, setEditingEvent] = useState<CalendarEventItem | null>(null);
+  const [quickComposerOpen, setQuickComposerOpen] = useState(false);
+  const [quickCreatedToast, setQuickCreatedToast] = useState<{
+    event: CalendarEventItem;
+    summary: string;
+  } | null>(null);
+  const [undoingQuickEvent, setUndoingQuickEvent] = useState(false);
+  const quickToastTimerRef = useRef<number | null>(null);
   const [detailEventId, setDetailEventId] = useState<number | null>(null);
   const [detailEventSpaceId, setDetailEventSpaceId] = useState<number | null>(null);
   const [detailOccurrenceDate, setDetailOccurrenceDate] = useState<string | null>(null);
@@ -1988,11 +2000,202 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
     });
   }, []);
 
-  const openNewEventForDate = (ymd: string) => {
+  const openNewEventForDate = useCallback((ymd: string, prefill?: QuickEventPrefill) => {
     setEditingEvent(null);
     setEditorInitialDate(ymd);
+    setEditorPrefill(prefill ?? null);
     setEditorOpen(true);
-  };
+  }, []);
+
+  const dismissQuickCreatedToast = useCallback(() => {
+    if (quickToastTimerRef.current !== null) {
+      window.clearTimeout(quickToastTimerRef.current);
+      quickToastTimerRef.current = null;
+    }
+    setQuickCreatedToast(null);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (quickToastTimerRef.current !== null) {
+        window.clearTimeout(quickToastTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleQuickCreateEvent = useCallback(
+    async (payload: QuickAddSubmitPayload): Promise<boolean> => {
+      const targetSp =
+        spacesById.get(payload.spaceId) || activeSpace || defaultWriteSpace || spaces[0];
+      if (!targetSp) return false;
+
+      const { parsed, isTodo } = payload;
+      if (!parsed.title.trim()) return false;
+
+      const defaultLabel = targetSp.labels?.[0] || {
+        key: 'emerald',
+        color: '#1B4D3E',
+        name: '기본 일정',
+      };
+      const chosenLabel = parsed.matchedLabel || defaultLabel;
+      const attendeeIds =
+        parsed.matchedAttendees.length > 0
+          ? parsed.matchedAttendees.map((m) => m.user_id)
+          : (targetSp.members || []).map((m) => m.user_id);
+      const firstRelReminder = parsed.reminders.find(
+        (r): r is { type: 'RELATIVE'; minutes: number } => r.type === 'RELATIVE'
+      );
+
+      try {
+        const res = await api.post<{ event: CalendarEventItem }>(
+          `/spaces/${targetSp.id}/events`,
+          {
+            title: parsed.title.trim(),
+            start_date: parsed.startDate,
+            end_date: parsed.endDate < parsed.startDate ? parsed.startDate : parsed.endDate,
+            is_all_day: parsed.isAllDay,
+            start_time: parsed.isAllDay ? null : parsed.startTime,
+            end_time: parsed.isAllDay
+              ? null
+              : isTodo && !parsed.hasExplicitEndTime
+                ? parsed.startTime
+                : parsed.endTime,
+            label_key: chosenLabel.key,
+            color: chosenLabel.color,
+            text_color: '#FFFFFF',
+            location: '',
+            url: '',
+            description: '',
+            attendee_ids: attendeeIds,
+            recurrence_type: parsed.recurrenceType,
+            recurrence_until: null,
+            reminders: parsed.reminders,
+            reminder_minutes: firstRelReminder ? firstRelReminder.minutes : null,
+            event_status: 'CONFIRMED',
+            is_todo: isTodo,
+            todo_completion_mode: 'SHARED',
+            todo_nag_interval_minutes: isTodo ? 15 : null,
+            todo_nag_ignore_quiet_hours: false,
+          }
+        );
+
+        const created = res.event;
+        if (created) {
+          setEvents((prev) => {
+            const filtered = prev.filter((item) => item.id !== created.id);
+            return [...filtered, created];
+          });
+          setSelectedDate(created.start_date);
+
+          const sp = parseYmd(created.start_date);
+          const timeSuffix = created.is_all_day
+            ? L('종일', '終日', 'All day')
+            : created.start_time || '';
+          const summary = L(
+            `${sp.month}월 ${sp.day}일 ${timeSuffix} "${created.title}" 추가됨`,
+            `${sp.month}月${sp.day}日 ${timeSuffix}「${created.title}」を追加`,
+            `Added "${created.title}" (${sp.month}/${sp.day} ${timeSuffix})`
+          );
+
+          if (quickToastTimerRef.current !== null) {
+            window.clearTimeout(quickToastTimerRef.current);
+          }
+          setToastMsg('');
+          setQuickCreatedToast({ event: created, summary });
+          quickToastTimerRef.current = window.setTimeout(() => {
+            quickToastTimerRef.current = null;
+            setQuickCreatedToast(null);
+          }, 5500);
+        }
+
+        void loadEvents();
+        onSpacesNeedRefresh();
+        scheduleNativeLocalAlarmsSync(300);
+        return true;
+      } catch (err: any) {
+        showToast(
+          err?.message ||
+            L('일정 추가에 실패했습니다.', '予定の追加に失敗しました。', 'Failed to create event.')
+        );
+        return false;
+      }
+    },
+    [spacesById, activeSpace, defaultWriteSpace, spaces, loadEvents, onSpacesNeedRefresh, showToast, L]
+  );
+
+  const handleUndoQuickCreatedEvent = useCallback(async () => {
+    if (!quickCreatedToast || undoingQuickEvent) return;
+    const ev = quickCreatedToast.event;
+    setUndoingQuickEvent(true);
+    try {
+      await api.delete(`/spaces/${ev.space_id}/events/${ev.id}`);
+      setEvents((prev) => prev.filter((item) => item.id !== ev.id));
+      dismissQuickCreatedToast();
+      void loadEvents();
+      onSpacesNeedRefresh();
+      scheduleNativeLocalAlarmsSync(300);
+      showToast(
+        L(
+          `"${ev.title}" 일정을 취소했습니다.`,
+          `「${ev.title}」を取り消しました。`,
+          `Undid "${ev.title}".`
+        )
+      );
+    } catch (err: any) {
+      showToast(
+        err?.message || L('취소에 실패했습니다.', '取り消しに失敗しました。', 'Failed to undo.')
+      );
+    } finally {
+      setUndoingQuickEvent(false);
+    }
+  }, [quickCreatedToast, undoingQuickEvent, dismissQuickCreatedToast, loadEvents, onSpacesNeedRefresh, showToast, L]);
+
+  // Desktop keyboard shortcut ('/' or 'q') to open Quick-Add Chat Composer
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key !== '/' && e.key.toLowerCase() !== 'q') return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (
+        quickComposerOpen ||
+        editorOpen ||
+        mobileDaySheetOpen ||
+        Boolean(detailEventId) ||
+        Boolean(detailAnniversary) ||
+        anniversaryManagerOpen ||
+        todoSummaryOpen ||
+        Boolean(quickAddDate) ||
+        Boolean(eventActionTarget) ||
+        Boolean(projectSyncDetailTarget)
+      ) {
+        return;
+      }
+      e.preventDefault();
+      setQuickComposerOpen(true);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    quickComposerOpen,
+    editorOpen,
+    mobileDaySheetOpen,
+    detailEventId,
+    detailAnniversary,
+    anniversaryManagerOpen,
+    todoSummaryOpen,
+    quickAddDate,
+    eventActionTarget,
+    projectSyncDetailTarget,
+  ]);
 
   const handleToggleTodoComplete = useCallback(
     async (ev: CalendarEventItem, occurrenceDate: string, completed: boolean) => {
@@ -2246,13 +2449,51 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
       </div>
 
       {/* Toast feedback */}
-      {toastMsg && (
+      {toastMsg && !quickCreatedToast && (
         <div
           role="status"
           aria-live="polite"
-          className="ms-toast fixed bottom-20 lg:bottom-6 left-4 right-4 sm:left-auto sm:max-w-sm z-50 px-4 py-2.5 rounded-xl bg-charcoal-900 text-white text-xs font-bold shadow-ms-modal flex items-center gap-2 break-words"
+          className="ms-toast fixed bottom-20 lg:bottom-6 left-4 right-4 sm:left-auto sm:max-w-sm z-[60] px-4 py-2.5 rounded-xl bg-charcoal-900 text-white text-xs font-bold shadow-ms-modal flex items-center gap-2 break-words"
         >
           <span>{toastMsg}</span>
+        </div>
+      )}
+
+      {/* Interactive Quick-Created Event Toast (Edit + Undo) */}
+      {quickCreatedToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="ms-toast fixed bottom-20 lg:bottom-6 left-3 right-3 sm:left-auto sm:right-6 sm:max-w-md z-[60] px-3.5 py-2.5 rounded-2xl bg-charcoal-900 text-white text-xs font-bold shadow-ms-modal flex items-center justify-between gap-2.5"
+        >
+          <span className="min-w-0 truncate">{quickCreatedToast.summary}</span>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                const ev = quickCreatedToast.event;
+                dismissQuickCreatedToast();
+                setMobileDaySheetOpen(false);
+                setEditorPrefill(null);
+                setEditingEvent(ev);
+                setEditorInitialDate(ev.start_date);
+                setEditorOpen(true);
+              }}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-white text-[11px] font-bold transition whitespace-nowrap"
+            >
+              <Edit2 className="w-3 h-3" />
+              <span>{L('상세 편집', '詳細編集', 'Edit')}</span>
+            </button>
+            <button
+              type="button"
+              disabled={undoingQuickEvent}
+              onClick={() => void handleUndoQuickCreatedEvent()}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-500/85 hover:bg-rose-500 disabled:opacity-50 text-white text-[11px] font-bold transition whitespace-nowrap"
+            >
+              <Undo2 className="w-3 h-3" />
+              <span>{L('취소', '取消', 'Undo')}</span>
+            </button>
+          </div>
         </div>
       )}
 
@@ -2438,11 +2679,6 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
               </span>
             </button>
           )}
-
-          <Button size="sm" data-tour="calendar-add-event-btn" onClick={() => openNewEventForDate(selectedDate)}>
-            <Plus className="w-4 h-4 sm:mr-1" />
-            <span className="hidden sm:inline">{L('일정 추가', '予定追加', 'Add Event')}</span>
-          </Button>
         </div>
       </div>
 
@@ -3414,6 +3650,19 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
               })
             )}
           </div>
+
+          {/* Desktop Right Panel Bottom Chat-Style Quick Add Bar */}
+          <QuickAddEventBar
+            variant="panel"
+            baseDate={selectedDate}
+            viewYear={viewYear}
+            viewMonth={viewMonth0 + 1}
+            activeSpace={activeSpace}
+            spaces={spaces}
+            isAllSpaces={isAllSpaces}
+            onSubmitQuickEvent={handleQuickCreateEvent}
+            onOpenDetailModal={(ymd, prefill) => openNewEventForDate(ymd, prefill)}
+          />
         </div>
       </div>
 
@@ -3531,6 +3780,7 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
         onClose={() => {
           setEditorOpen(false);
           setEditingEvent(null);
+          setEditorPrefill(null);
         }}
         space={
           editingEvent
@@ -3542,7 +3792,9 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
         showSpaceBadge={isAllSpaces}
         initialDate={editorInitialDate}
         editingEvent={editingEvent}
+        prefill={editorPrefill}
         onSaved={(saved, opts) => {
+          setEditorPrefill(null);
           setSelectedDate(saved.start_date);
           void loadEvents();
           onSpacesNeedRefresh();
@@ -3561,10 +3813,15 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
         onClose={() => setMobileDaySheetOpen(false)}
         selectedDate={selectedDate}
         todayStr={todayStr}
+        viewYear={viewYear}
+        viewMonth={viewMonth0 + 1}
         dayEvents={selectedDayEvents}
         dayAnniversaries={selectedDayAnniversaries}
         dayHolidays={selectedDayHolidays}
         dayShiftBadge={selectedDayShiftBadge}
+        activeSpace={activeSpace}
+        spaces={spaces}
+        isAllSpaces={isAllSpaces}
         spacesById={spacesById}
         showSpaceBadge={isAllSpaces}
         currentUserId={user?.id}
@@ -3586,7 +3843,8 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
         onOpenAnniversaryDetail={(occ) =>
           setDetailAnniversary({ anniversary: occ.anniversary, occurrence: occ })
         }
-        onOpenNewEvent={(ymd) => openNewEventForDate(ymd)}
+        onOpenNewEvent={(ymd, prefill) => openNewEventForDate(ymd, prefill)}
+        onSubmitQuickEvent={handleQuickCreateEvent}
         onOpenRecentCopy={(ymd) => setQuickAddDate(ymd)}
         onStartMove={(ev) => setPendingAction({ type: 'move', event: ev })}
         onStartCopy={(ev) => setPendingAction({ type: 'copy', event: ev, selectedDates: [] })}
@@ -3771,6 +4029,44 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
           void loadEvents();
           onSpacesNeedRefresh();
         }}
+      />
+
+      {/* Draggable Floating Action Button for Quick-Add Chat Composer (Mobile & Desktop) */}
+      <DraggableFab
+        visibleOnDesktop
+        storageKey="mindsync-calendar-quick-fab-pos"
+        dataTour="calendar-add-event-btn"
+        tone="primary"
+        label={L('빠른 일정 추가 (드래그로 위치 이동)', 'クイック予定追加（ドラッグで移動）', 'Quick Add Event (drag to move)')}
+        onClick={() => setQuickComposerOpen(true)}
+        hidden={
+          quickComposerOpen ||
+          mobileDaySheetOpen ||
+          editorOpen ||
+          Boolean(detailEventId) ||
+          Boolean(detailAnniversary) ||
+          anniversaryManagerOpen ||
+          todoSummaryOpen ||
+          Boolean(quickAddDate) ||
+          Boolean(eventActionTarget) ||
+          Boolean(pendingAction) ||
+          Boolean(projectSyncDetailTarget)
+        }
+      />
+
+      {/* Quick-Add Chat Overlay opened from Calendar Main Draggable FAB (Always targets Today by default) */}
+      <QuickAddEventBar
+        variant="overlay"
+        isOpen={quickComposerOpen}
+        onClose={() => setQuickComposerOpen(false)}
+        baseDate={todayStr}
+        viewYear={viewYear}
+        viewMonth={viewMonth0 + 1}
+        activeSpace={activeSpace}
+        spaces={spaces}
+        isAllSpaces={isAllSpaces}
+        onSubmitQuickEvent={handleQuickCreateEvent}
+        onOpenDetailModal={(ymd, prefill) => openNewEventForDate(ymd, prefill)}
       />
 
       {/* Floating Mobile Quick Close for Move/Copy if needed */}
