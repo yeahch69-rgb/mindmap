@@ -10,6 +10,9 @@ const __dirname = path.dirname(__filename);
 
 let resolvedBucketName: string | null = null;
 let bucketResolvePromise: Promise<string | null> | null = null;
+const STORAGE_META_TIMEOUT_MS = 10_000;
+const STORAGE_UPLOAD_TIMEOUT_MS = 60_000;
+const STORAGE_STREAM_CONNECT_TIMEOUT_MS = 20_000;
 
 async function resolveStorageBucket(projectId: string, accessToken: string): Promise<string | null> {
   const explicit = (
@@ -33,6 +36,7 @@ async function resolveStorageBucket(projectId: string, accessToken: string): Pro
           {
             method: 'GET',
             headers: { Authorization: `Bearer ${accessToken}` },
+            signal: AbortSignal.timeout(STORAGE_META_TIMEOUT_MS),
           }
         );
         if (res.ok) {
@@ -88,6 +92,7 @@ export async function uploadBufferToStorage(
         'Content-Length': String(buffer.length),
       },
       body: new Uint8Array(buffer),
+      signal: AbortSignal.timeout(STORAGE_UPLOAD_TIMEOUT_MS),
     });
 
     if (!res.ok) {
@@ -120,6 +125,7 @@ export async function deleteStorageFile(storagePath: string): Promise<boolean> {
     const res = await fetch(deleteUrl, {
       method: 'DELETE',
       headers: { Authorization: `Bearer ${auth.accessToken}` },
+      signal: AbortSignal.timeout(STORAGE_META_TIMEOUT_MS),
     });
     return res.ok || res.status === 404;
   } catch (err: any) {
@@ -156,10 +162,18 @@ export async function streamFromStorageWithLocalCache(
       bucket
     )}/o/${encodeURIComponent(cleanPath)}?alt=media`;
 
-    const cloudRes = await fetch(mediaUrl, {
-      method: 'GET',
-      headers: { Authorization: `Bearer ${auth.accessToken}` },
-    });
+    const connectController = new AbortController();
+    const connectTimer = setTimeout(() => connectController.abort(), STORAGE_STREAM_CONNECT_TIMEOUT_MS);
+    let cloudRes: globalThis.Response;
+    try {
+      cloudRes = await fetch(mediaUrl, {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${auth.accessToken}` },
+        signal: connectController.signal,
+      });
+    } finally {
+      clearTimeout(connectTimer);
+    }
 
     if (!cloudRes.ok || !cloudRes.body) {
       return false;
@@ -235,6 +249,7 @@ export async function syncLocalUploadsToFirebaseStorage(): Promise<void> {
         const existsRes = await fetch(metaUrl, {
           method: 'GET',
           headers: { Authorization: `Bearer ${auth.accessToken}` },
+          signal: AbortSignal.timeout(STORAGE_META_TIMEOUT_MS),
         });
         if (existsRes.ok) continue;
         const buf = fs.readFileSync(path.join(folderPath, dirent.name));

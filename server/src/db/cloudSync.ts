@@ -72,6 +72,9 @@ const CHUNK_SIZE = 700_000; // Well under Firestore's 1 MiB document limit
 const MAX_RECENT_GENERATIONS = 15;
 const MAX_DAILY_GENERATIONS = 30;
 const RESTORE_RETRY_DELAYS_MS = [0, 1500, 3000, 5000];
+const OAUTH_FETCH_TIMEOUT_MS = 12_000;
+const CLOUD_FETCH_TIMEOUT_MS = 15_000;
+const SHUTDOWN_FLUSH_TIMEOUT_MS = 8_000;
 
 let cachedServiceAccount: ServiceAccountConfig | null | undefined = undefined;
 let cachedAccessToken: { token: string; expiresAtMs: number } | null = null;
@@ -234,6 +237,7 @@ async function getGoogleAccessToken(sa: ServiceAccountConfig): Promise<string> {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: body.toString(),
+    signal: AbortSignal.timeout(OAUTH_FETCH_TIMEOUT_MS),
   });
 
   if (!tokenRes.ok) {
@@ -299,6 +303,7 @@ async function firestoreGetDoc(sa: ServiceAccountConfig, docId: string, token: s
   const res = await fetch(getFirestoreDocUrl(sa.projectId, docId), {
     method: 'GET',
     headers: { Authorization: `Bearer ${token}` },
+    signal: AbortSignal.timeout(CLOUD_FETCH_TIMEOUT_MS),
   });
   if (res.status === 404) return null;
   if (!res.ok) {
@@ -321,6 +326,7 @@ async function firestoreUpsertDoc(
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({ fields }),
+    signal: AbortSignal.timeout(CLOUD_FETCH_TIMEOUT_MS),
   });
   if (!res.ok) {
     const txt = await res.text();
@@ -332,6 +338,7 @@ async function firestoreDeleteDoc(sa: ServiceAccountConfig, docId: string, token
   const res = await fetch(getFirestoreDocUrl(sa.projectId, docId), {
     method: 'DELETE',
     headers: { Authorization: `Bearer ${token}` },
+    signal: AbortSignal.timeout(CLOUD_FETCH_TIMEOUT_MS),
   });
   if (!res.ok && res.status !== 404) {
     const txt = await res.text();
@@ -346,6 +353,7 @@ async function rtdbGetJson(rtdbUrl: string, subPath: string, token: string): Pro
   const res = await fetch(`${rtdbUrl}/${RTDB_ROOT_PATH}/${subPath}.json`, {
     method: 'GET',
     headers: { Authorization: `Bearer ${token}` },
+    signal: AbortSignal.timeout(CLOUD_FETCH_TIMEOUT_MS),
   });
   if (res.status === 404) return null;
   if (!res.ok) {
@@ -363,6 +371,7 @@ async function rtdbPutJson(rtdbUrl: string, subPath: string, payload: unknown, t
       'Content-Type': 'application/json',
     },
     body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(CLOUD_FETCH_TIMEOUT_MS),
   });
   if (!res.ok) {
     const txt = await res.text();
@@ -374,6 +383,7 @@ async function rtdbDeletePath(rtdbUrl: string, subPath: string, token: string): 
   const res = await fetch(`${rtdbUrl}/${RTDB_ROOT_PATH}/${subPath}.json`, {
     method: 'DELETE',
     headers: { Authorization: `Bearer ${token}` },
+    signal: AbortSignal.timeout(CLOUD_FETCH_TIMEOUT_MS),
   });
   if (!res.ok && res.status !== 404) {
     const txt = await res.text();
@@ -1310,21 +1320,33 @@ function ensureShutdownHooks(): void {
   shutdownHooksRegistered = true;
 
   const handleShutdown = async (signal: string) => {
+    const uptimeSec = Math.floor(process.uptime());
     const sa = loadServiceAccountConfig();
     if (!sa) {
+      console.log(`[Process] Received ${signal} (uptime=${uptimeSec}s), exiting.`);
       process.exit(0);
       return;
     }
     if (syncState.restoreStatus !== 'RESTORED' && syncState.restoreStatus !== 'NO_REMOTE_SNAPSHOT') {
       console.warn(
-        `☁️ [CloudSync] Skipping shutdown backup (restoreStatus=${syncState.restoreStatus}) to protect remote data.`
+        `☁️ [CloudSync] Received ${signal} (uptime=${uptimeSec}s); skipping shutdown backup (restoreStatus=${syncState.restoreStatus}) to protect remote data.`
       );
       process.exit(0);
       return;
     }
-    console.log(`☁️ [CloudSync] Received ${signal}, flushing final DB backup to Firebase...`);
+    console.log(
+      `☁️ [CloudSync] Received ${signal} (uptime=${uptimeSec}s), flushing final DB backup to Firebase...`
+    );
+    const deadlineMs = Date.now() + SHUTDOWN_FLUSH_TIMEOUT_MS;
     try {
-      await backupDatabaseToFirebase(`shutdown_${signal}`, false);
+      while (isSyncInProgress && Date.now() < deadlineMs - 1500) {
+        await sleep(150);
+      }
+      const remainingMs = Math.max(500, deadlineMs - Date.now());
+      await Promise.race([
+        backupDatabaseToFirebase(`shutdown_${signal}`, false),
+        sleep(remainingMs),
+      ]);
     } catch {}
     process.exit(0);
   };

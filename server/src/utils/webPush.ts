@@ -542,7 +542,15 @@ async function sendTurnWaitOverdueReminders(todayJst: string, nowJst: string) {
   }
 }
 
+let isReminderCheckRunning = false;
+
 async function runJournalReminderChecks() {
+  if (isReminderCheckRunning) {
+    console.warn('[WebPush] Skipping overlapping reminder check because previous run is still active.');
+    return;
+  }
+  isReminderCheckRunning = true;
+
   const todayJst = getJstDateStr();
   const tomorrowJst = getJstDateStrWithDayOffset(1);
   const nowHHMM = getJstTimeStr();
@@ -640,6 +648,8 @@ async function runJournalReminderChecks() {
     await sendAnniversaryReminders(todayJst, nowHHMM, nowJst);
   } catch (err: any) {
     console.warn('Mindmap push reminder check error:', err?.message || err);
+  } finally {
+    isReminderCheckRunning = false;
   }
 }
 

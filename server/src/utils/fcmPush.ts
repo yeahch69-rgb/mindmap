@@ -9,6 +9,8 @@ import {
 
 export type AndroidNotificationChannelId = 'mindsync_general' | 'mindsync_todo_alarm';
 
+const FCM_FETCH_TIMEOUT_MS = 15_000;
+
 export interface FcmPushDispatchInput {
   category: NotificationCategoryId;
   itemId: NotificationItemId;
@@ -154,6 +156,7 @@ export async function sendFcmPushToUsersDetailed(
             'Content-Type': 'application/json',
           },
           body: JSON.stringify(fcmMessage),
+          signal: AbortSignal.timeout(FCM_FETCH_TIMEOUT_MS),
         });
 
         if (res.ok) {

@@ -37,6 +37,17 @@ import { cleanupOrphanDraftAttachments } from './services/sharedAttachments.js';
 
 const app = express();
 const PORT = Number(process.env.PORT) || 4100;
+const HOST = process.env.HOST || '0.0.0.0';
+const SERVER_STARTED_AT = new Date().toISOString();
+
+process.on('unhandledRejection', (reason) => {
+  console.error(`[Process] Unhandled promise rejection (${new Date().toISOString()}):`, reason);
+});
+
+process.on('uncaughtException', (err) => {
+  console.error(`[Process] Uncaught exception (${new Date().toISOString()}):`, err);
+  process.exit(1);
+});
 
 app.use(
   cors({
@@ -69,7 +80,14 @@ const sqliteRestoreUpload = multer({
 });
 
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true });
+  const cloudStatus = getCloudSyncStatus();
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({
+    ok: true,
+    uptimeSec: Math.floor(process.uptime()),
+    startedAt: SERVER_STARTED_AT,
+    restoreStatus: cloudStatus.restoreStatus,
+  });
 });
 
 app.get('/api/system/cloud-sync', authenticateToken, requireAdmin, (_req, res) => {
@@ -274,6 +292,20 @@ if (fs.existsSync(clientDistPath)) {
   });
 }
 
+app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
+  console.error(`[Express] Unhandled error on ${req.method} ${req.originalUrl}:`, err);
+  if (res.headersSent) {
+    next(err);
+    return;
+  }
+  const status = typeof err?.status === 'number' && err.status >= 400 && err.status < 600 ? err.status : 500;
+  if (req.path.startsWith('/api')) {
+    res.status(status).json({ error: err?.message || 'Internal server error' });
+    return;
+  }
+  res.status(status).send('Internal Server Error');
+});
+
 async function bootstrap() {
   const restoreStatus = await restoreDatabaseFromFirebaseOnStartup();
   if (restoreStatus === 'FAILED' && process.env.ALLOW_BOOT_WITHOUT_CLOUD_RESTORE !== 'true') {
@@ -294,8 +326,10 @@ async function bootstrap() {
     void cleanupOrphanDraftAttachments();
   }, 6 * 60 * 60 * 1000);
 
-  app.listen(PORT, () => {
-    console.log(`Project Mindmap server listening on http://localhost:${PORT}`);
+  app.listen(PORT, HOST, () => {
+    console.log(
+      `Project Mindmap server listening on http://${HOST}:${PORT} (startedAt=${SERVER_STARTED_AT})`
+    );
   });
 }
 
