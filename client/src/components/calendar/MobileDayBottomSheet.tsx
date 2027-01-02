@@ -24,6 +24,7 @@ import {
   Repeat,
   Sun,
   ThumbsUp,
+  Trash2,
   X,
 } from 'lucide-react';
 import { useLanguage } from '../../context/LanguageContext';
@@ -93,6 +94,7 @@ interface MobileDayBottomSheetProps {
   onOpenRecentCopy: (ymd: string) => void;
   onStartMove: (event: CalendarEventItem) => void;
   onStartCopy: (event: CalendarEventItem) => void;
+  onDeleteEvent?: (event: CalendarEventItem) => void;
   onReorderEvents?: (orderedEvents: CalendarEventItem[]) => void;
   onStartCardDragMove: (
     event: CalendarEventItem,
@@ -135,6 +137,7 @@ export const MobileDayBottomSheet: React.FC<MobileDayBottomSheetProps> = ({
   onOpenRecentCopy,
   onStartMove,
   onStartCopy,
+  onDeleteEvent,
   onReorderEvents,
   onStartCardDragMove,
   onUpdateCardDragMove,
@@ -911,6 +914,20 @@ export const MobileDayBottomSheet: React.FC<MobileDayBottomSheetProps> = ({
                             >
                               <Copy className="w-3.5 h-3.5" />
                             </button>
+                            {onDeleteEvent && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onDeleteEvent(ev);
+                                }}
+                                aria-label={L('일정 삭제', '予定を削除', 'Delete event')}
+                                className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 active:bg-rose-200 text-rose-600 transition"
+                                title={L('삭제', '削除', 'Delete')}
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                             {canReorder && (
                               <button
                                 type="button"

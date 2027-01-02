@@ -1563,11 +1563,20 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
       L(`'${event.title}' 일정을 삭제할까요?`, `「${event.title}」を削除しますか？`, `Delete '${event.title}'?`)
     );
     if (!ok) return;
-    await api.delete(`/spaces/${targetSpaceId}/events/${event.id}`);
-    setEventActionTarget(null);
-    await loadEvents();
-    onSpacesNeedRefresh();
-    showToast(L('일정을 삭제했습니다.', '予定を削除しました。', 'Event deleted.'));
+    try {
+      await api.delete(`/spaces/${targetSpaceId}/events/${event.id}`);
+      setEvents((prev) => prev.filter((item) => item.id !== event.id));
+      setEventActionTarget(null);
+      void loadEvents();
+      onSpacesNeedRefresh();
+      scheduleNativeLocalAlarmsSync(300);
+      showToast(L('일정을 삭제했습니다.', '予定を削除しました。', 'Event deleted.'));
+    } catch (err: any) {
+      showToast(
+        err?.message ||
+          L('일정 삭제에 실패했습니다.', '予定の削除に失敗しました。', 'Failed to delete event.')
+      );
+    }
   };
 
   // Long-press helpers
@@ -3244,6 +3253,20 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
                                 >
                                   <Copy className="w-3.5 h-3.5" />
                                 </button>
+                                <button
+                                  type="button"
+                                  disabled={copyingMulti}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    if (copyingMultiRef.current) return;
+                                    void handleDeleteEventQuick(ev);
+                                  }}
+                                  aria-label={L('일정 삭제', '予定を削除', 'Delete event')}
+                                  className="p-1 rounded hover:bg-rose-100 disabled:opacity-40 text-rose-600"
+                                  title={L('삭제', '削除', 'Delete')}
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
                               </div>
                               {canSidebarReorder && (
                                 <button
@@ -3848,6 +3871,7 @@ export const SharedCalendarPage: React.FC<SharedCalendarPageProps> = ({
         onOpenRecentCopy={(ymd) => setQuickAddDate(ymd)}
         onStartMove={(ev) => setPendingAction({ type: 'move', event: ev })}
         onStartCopy={(ev) => setPendingAction({ type: 'copy', event: ev, selectedDates: [] })}
+        onDeleteEvent={(ev) => void handleDeleteEventQuick(ev)}
         onReorderEvents={(ordered) => void handleReorderDayEvents(ordered)}
         onStartCardDragMove={handleStartCardDragMove}
         onUpdateCardDragMove={handleUpdateCardDragMove}
